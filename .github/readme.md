@@ -4,7 +4,7 @@ This repository uses shared workflows [`operator_pull_request.yaml`](https://git
 
 ## Steps
 
-Following steps are performed by both `pull_request` and `push` workflows. Tag generation step have slightly different inputs depending on the workflow
+Following steps are performed by both `pull_request` and `push` workflows. Tag generation step has slightly different inputs depending on the workflow
 
 1. Checkout code
 1. Run `make lint`

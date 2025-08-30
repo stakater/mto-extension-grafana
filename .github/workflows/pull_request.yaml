@@ -7,6 +7,7 @@ on:
       - release
     paths-ignore:
       - '*.md'
+      - '.github/*.md'
       - 'docs/'
       - 'examples/'
       - 'hack/'

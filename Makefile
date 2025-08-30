@@ -302,6 +302,24 @@ OPM = $(shell which opm)
 endif
 endif
 
+.PHONY: yq
+YQ_VERSION := v4.13.0
+YQ_BIN := $(LOCALBIN)/yq
+yq:
+ifeq (,$(wildcard $(YQ_BIN)))
+ifeq (,$(shell which yq 2>/dev/null))
+	@{ \
+	set -e ;\
+	mkdir -p $(dir $(YQ_BIN)) ;\
+	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
+	curl -sSLo $(YQ_BIN) https://github.com/mikefarah/yq/releases/download/$(YQ_VERSION)/yq_$${OS}-$${ARCH} ;\
+	chmod +x $(YQ_BIN) ;\
+	}
+else
+YQ_BIN = $(shell which yq)
+endif
+endif
+
 # A comma-separated list of bundle images (e.g. make catalog-build BUNDLE_IMGS=example.com/operator-bundle:v0.1.0,example.com/operator-bundle:v0.2.0).
 # These images MUST exist in a registry and be pull-able.
 BUNDLE_IMGS ?= $(BUNDLE_IMG)

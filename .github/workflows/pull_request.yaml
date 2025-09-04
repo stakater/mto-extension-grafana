@@ -15,12 +15,14 @@ on:
 jobs:
   operator-pull-request:
     name: Operator Pull Request
-    uses: stakater/.github/.github/workflows/operator_pull_request.yaml@main
+    uses: stakater/.github/.github/workflows/operator_pull_request.yaml@configure-private-repo
     secrets:
       CONTAINER_REGISTRY_URL: ghcr.io/stakater
       CONTAINER_REGISTRY_USERNAME: stakater-user
       CONTAINER_REGISTRY_PASSWORD: ${{ secrets.GHCR_TOKEN }}
       SLACK_WEBHOOK_URL: ${{ secrets.STAKATER_DELIVERY_SLACK_WEBHOOK }}
+      STAKATER_AB_REPOS: ${{ secrets.STAKATER_AB_REPOS }}
     with:
       ENABLE_LINTING: true
       ENABLE_UNIT_TESTS: true
+      CONFIGURE_PRIVATE_REPO: false

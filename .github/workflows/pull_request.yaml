@@ -25,4 +25,4 @@ jobs:
     with:
       ENABLE_LINTING: true
       ENABLE_UNIT_TESTS: true
-      CONFIGURE_PRIVATE_REPO: false
+      CONFIGURE_PRIVATE_REPO: true

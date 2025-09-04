@@ -22,7 +22,6 @@ jobs:
       CONTAINER_REGISTRY_PASSWORD: ${{ secrets.GHCR_TOKEN }}
       STAKATER_AB_REPOS: ${{ secrets.STAKATER_AB_REPOS }}
     with:
-      CONFIGURE_PRIVATE_REPO: true
       ENABLE_LINTING: true
       ENABLE_UNIT_TESTS: true
       ENABLE_STAKATER_AB_GIT_AUTH: true

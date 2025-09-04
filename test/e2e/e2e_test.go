@@ -25,12 +25,9 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/stakater-ab/mto-extension-grafana/test/utils"
-	"github.com/stakater-ab/tenant-operator/api/v1beta3"
 )
 
 const namespace = "mto-extension-grafana-system"
-
-var Tenant = &v1beta3.Tenant{}
 
 var _ = Describe("controller", Ordered, func() {
 	BeforeAll(func() {

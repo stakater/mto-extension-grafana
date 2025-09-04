@@ -7,7 +7,6 @@ toolchain go1.24.3
 require (
 	github.com/onsi/ginkgo/v2 v2.22.2
 	github.com/onsi/gomega v1.36.2
-	github.com/stakater-ab/tenant-operator v1.4.1-0.20250903103519-472aeae94fed
 	k8s.io/apimachinery v0.32.7
 	k8s.io/client-go v0.32.7
 	sigs.k8s.io/controller-runtime v0.20.4

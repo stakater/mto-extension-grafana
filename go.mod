@@ -4,6 +4,8 @@ go 1.23.10
 
 toolchain go1.24.6
 
+replace github.com/stakater-ab/tenant-operator => ../tenant-operator
+
 require (
 	github.com/onsi/ginkgo/v2 v2.22.2
 	github.com/onsi/gomega v1.36.2

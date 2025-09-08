@@ -10,4 +10,14 @@ plugins:
   scorecard.sdk.operatorframework.io/v2: {}
 projectName: mto-extension-grafana
 repo: github.com/stakater-ab/mto-extension-grafana
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: stakater.cloud
+  group: grafana
+  kind: GrafanaExtension
+  path: github.com/stakater-ab/mto-extension-grafana/api/v1alpha1
+  version: v1alpha1
 version: "3"

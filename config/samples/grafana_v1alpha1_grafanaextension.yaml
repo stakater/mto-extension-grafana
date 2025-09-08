@@ -1,0 +1,9 @@
+apiVersion: grafana.stakater.cloud/v1alpha1
+kind: GrafanaExtension
+metadata:
+  labels:
+    app.kubernetes.io/name: mto-extension-grafana
+    app.kubernetes.io/managed-by: kustomize
+  name: grafanaextension-sample
+spec:
+  # TODO(user): Add fields here

@@ -36,9 +36,7 @@ var _ = Describe("GrafanaExtension controller", Ordered, func() {
 			Namespace: "default", // TODO(user):Modify as needed
 		}
 
-		cr := utils.CreateGrafanaExtension(typeNamespacedName)
-
-		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		utils.CreateGrafanaExtension(k8sClient, typeNamespacedName)
 
 		Eventually(func() error {
 			dep := &appsv1.Deployment{}

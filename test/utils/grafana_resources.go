@@ -1,100 +1,171 @@
 package utils
 
 import (
-	"context"
 	"time"
 
-	gink "github.com/onsi/ginkgo/v2"
-	gomega "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1 "k8s.io/api/core/v1"
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	grafanav1beta5 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 )
 
-var (
-	namespace = "telemetry"
-	instance  = "grafana-instance"
-	admin     = "admin"
-	password  = "admin123"
+/*
+const (
+	GrafanaURL                    = "http://fake-grafana:3000"
+	GrafanaNamespace              = "telemetry"
+	GrafanaInstanceName           = "grafana-instance"
+	GrafanaAdminCredentialsSecret = GrafanaInstanceName + "-admin-credentials"
+	GrafanaAdminUser              = "admin"
+	GrafanaAdminPassword          = "admin123"
 )
+*/
 
-func CreateGrafanaResource(k8sClient client.Client, ctx context.Context) error {
-	gink.By("creating namespace for Grafana")
-	// we need to create a namespace in the cluster
-	ns := corev1.Namespace{
-		ObjectMeta: v1.ObjectMeta{
-			Name: namespace,
-		},
-	}
-	err := k8sClient.Create(ctx, &ns)
-	if err != nil && !errors.IsAlreadyExists(err) {
-		return err
-	}
-
-	gink.By("creating Grafana Admin Credentials Secret for GrafanaExtension")
-	// Server auth secret
-	serverSecret := CreateSecret(
-		types.NamespacedName{
-			Name:      instance + "-admin-credentials",
-			Namespace: namespace,
-		},
-		map[string][]byte{
-			"username": []byte(admin),
-			"password": []byte(password),
-		},
-	)
-	err = k8sClient.Create(ctx, serverSecret)
-	if err != nil && !errors.IsAlreadyExists(err) {
-		return err
-	}
-
-	return nil
+func ptrToBool(b bool) *bool {
+	return &b
 }
 
-func DeleteGrafanaResource(k8sClient client.Client, ctx context.Context) {
-	gink.By("deleting Grafana Admin Credentials Secret for GrafanaExtension")
+func ptrToInt32(i int32) *int32 {
+	return &i
+}
+
+func CreateGrafana(name types.NamespacedName, patchFns ...func(*grafanav1beta5.Grafana)) *grafanav1beta5.Grafana {
+	ge := &grafanav1beta5.Grafana{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name.Name,
+			Namespace: name.Namespace,
+		},
+		Spec: grafanav1beta5.GrafanaSpec{
+			Config: CreateGrafanaSpecConfig(),
+			//Ingress: CreateGrafanaSpecIngress(),
+			Route:          CreateGrafanaSpecRoute(),
+			Service:        CreateGrafanaSpecService(),
+			Deployment:     CreateGrafanaSpecDeployment(),
+			ServiceAccount: CreateGrafanaSpecServiceAccount(),
+			Client:         CreateGrafanaSpecClient(),
+		},
+	}
+	for _, fn := range patchFns {
+		fn(ge)
+	}
+	return ge
+}
+
+func CreateGrafanaSpecConfig() map[string]map[string]string {
+	return map[string]map[string]string{
+		"auth.generic_oauth": {
+			"enabled": "true",
+			"name":    "SSO",
+		},
+	}
+}
+
+func CreateGrafanaSpecRoute() *grafanav1beta5.RouteOpenshiftV1 {
+	return &grafanav1beta5.RouteOpenshiftV1{
+		ObjectMeta: grafanav1beta5.ObjectMeta{},
+		Spec: &grafanav1beta5.RouteOpenShiftV1Spec{
+			Port: &grafanav1beta5.RoutePort{
+				TargetPort: intstr.FromString("grafana-instance-service"),
+			},
+			TLS: &grafanav1beta5.OpenshiftTLSConfig{
+				Termination: "edge",
+			},
+			To: &grafanav1beta5.RouteTargetReference{
+				Kind:   "Service",
+				Name:   "grafana-service",
+				Weight: ptrToInt32(100),
+			},
+			WildcardPolicy: "None",
+		},
+	}
+}
+
+func CreateGrafanaSpecService() *grafanav1beta5.ServiceV1 {
+	return &grafanav1beta5.ServiceV1{
+		ObjectMeta: grafanav1beta5.ObjectMeta{
+			Annotations: map[string]string{
+				"service.beta.openshift.io/serving-cert-secret-name": "grafana-tls",
+			},
+		},
+		Spec: &corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{
+				{
+					Name:       "http",
+					Port:       3000,
+					Protocol:   corev1.ProtocolTCP,
+					TargetPort: intstr.FromString("grafana-http"),
+				},
+			},
+		},
+	}
+}
+
+func CreateGrafanaSpecDeployment() *grafanav1beta5.DeploymentV1 {
+	return &grafanav1beta5.DeploymentV1{
+		Spec: &grafanav1beta5.DeploymentV1Spec{
+			Template: &grafanav1beta5.DeploymentV1PodTemplateSpec{
+				Spec: &grafanav1beta5.PodSpec{
+					Containers: []grafanav1beta5.Container{
+						{
+							Name: "grafana",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func CreateGrafanaSpecServiceAccount() *grafanav1beta5.ServiceAccountV1 {
+	return &grafanav1beta5.ServiceAccountV1{
+		ObjectMeta: grafanav1beta5.ObjectMeta{
+			Annotations: map[string]string{
+				"serviceaccounts.openshift.io/oauth-redirectreference.primary": "{\"kind\":\"OAuthRedirectReference\",\"apiVersion\":\"v1\",\"reference\":{\"kind\":\"Route\",\"name\":\"grafana-instance-route\"}}",
+			},
+		},
+	}
+}
+
+func CreateGrafanaSpecClient() *grafanav1beta5.GrafanaClient {
+	return &grafanav1beta5.GrafanaClient{
+		PreferIngress: ptrToBool(false),
+	}
+}
+
+func DeleteGrafanaInstance(k8sClient client.Client) {
+	By("deleting Grafana Admin Credentials Secret for GrafanaExtension")
 
 	secretName := types.NamespacedName{
-		Name:      instance + "-admin-credentials",
-		Namespace: namespace,
+		Name:      GrafanaAdminCredentialsSecret,
+		Namespace: GrafanaNamespace,
 	}
 	// Server auth secret
 	serverSecret := &corev1.Secret{}
 	err := k8sClient.Get(ctx, secretName, serverSecret)
 	if err == nil {
-		gomega.Eventually(func() error {
+		Eventually(func() error {
 			return k8sClient.Delete(ctx, serverSecret)
 		}).
 			WithTimeout(30 * time.Second).
 			WithPolling(2 * time.Second).
-			Should(gomega.Succeed())
+			Should(Succeed())
 	}
 
-	gink.By("deleting namespace for Grafana")
+	By("deleting namespace for Grafana")
 
 	ns := &corev1.Namespace{}
-	err = k8sClient.Get(ctx, types.NamespacedName{Name: namespace}, ns)
+	err = k8sClient.Get(ctx, types.NamespacedName{Name: GrafanaNamespace}, ns)
 	if err == nil {
-		gomega.Eventually(func() error {
+		Eventually(func() error {
 			return k8sClient.Delete(ctx, ns)
 		}).
 			WithTimeout(30 * time.Second).
 			WithPolling(2 * time.Second).
-			Should(gomega.Succeed())
+			Should(Succeed())
 	}
-}
-
-func CleanupGrafanaResources(k8sClient client.Client, ctx context.Context) {
-	DeleteGrafanaResource(k8sClient, ctx)
-}
-
-func GetGrafanaNamespace() string {
-	return namespace
-}
-
-func GetGrafanaInstanceName() string {
-	return instance
 }

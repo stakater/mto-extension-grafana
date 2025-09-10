@@ -133,6 +133,7 @@ spec:
                       from SSO claims.
                     properties:
                       claim:
+                        default: roles
                         description: Claim is the name of the claim in the SSO token
                           to use for role resolution.
                         type: string

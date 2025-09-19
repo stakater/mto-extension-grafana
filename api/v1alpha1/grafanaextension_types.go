@@ -37,14 +37,7 @@ type ServerSpec struct {
 	Namespace string `json:"namespace,omitempty"`
 	// Reference to the secret containing Grafana authentication details
 	// +required
-	AuthSecretRef SecretRef `json:"authSecretRef,omitempty"`
-}
-
-// The the custom resource will fetch the configuration from the SSOExtension from within the 'cluster'.
-type ClusterRef struct {
-	// Reference to the custom resource that is containing the configuration.
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:io.kubernetes:SSOExtension"
-	Name string `json:"name,omitempty"`
+	AuthSecretRef *SecretRef `json:"authSecretRef"`
 }
 
 // Define the SSO configuration directly within the custom resource when mode is set to 'inline'.
@@ -53,70 +46,104 @@ type Inline struct {
 	ClientID     string `json:"clientId,omitempty"`
 	ClientSecret string `json:"clientSecret,omitempty"`
 	RedirectURI  string `json:"redirectUri,omitempty"`
-}
 
-// RoleResolution defines how user roles are determined from SSO claims.
-type RoleResolution struct {
-	// Claim is the name of the claim in the SSO token to use for role resolution.
-	// +default="roles"
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="SSO Role Claim"
-	Claim string `json:"claim,omitempty"`
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=10
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="SSO Role Patterns"
-	Patterns []RolePattern `json:"patterns,omitempty"`
-	// +default="highest"
-	TieBreakStrategy TieBreakStrategyType `json:"tieBreakStrategy,omitempty"`
-	// +default="deny"
-	Fallback FallbackStrategyType `json:"fallback,omitempty"`
-}
-
-// Patterns is a list of role patterns to match against the claim value.
-type RolePattern struct {
-	// The TenantRole to match if the pattern matches.
+	// List of comma- or space-separated OAuth2 scopes.
 	// +optional
-	Role TenantRoleType `json:"role,omitempty"`
-	// The pattern to match against the claim value.
+	// +default="openid email profile groups offline_access"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	Scope string `json:"scope,omitempty"`
+	// The name of the key used to extract the ID token from the returned OAuth2 token.
 	// +optional
-	// +default="tenant-{{ .tenant }}-{{ .role }}s"
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="SSO Role Match Pattern"
-	Match string `json:"match,omitempty"`
+	// +default="id_token"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	IdTokenAttributeName string `json:"idTokenAttributeName,omitempty"`
+	// JMESPath expression to use for user login lookup from the user ID token.
+	// +optional
+	// +default="email"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	EmailAttributePath string `json:"emailAttributePath,omitempty"`
+	// JMESPath expression to use for user name lookup from the user ID token.
+	// +optional
+	// +default="preferred_username"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	LoginAttributePath string `json:"loginAttributePath,omitempty"`
+	// JMESPath expression to use for user full name lookup from the user ID token.
+	// +optional
+	// +default="full_name"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	NameAttributePath string `json:"nameAttributePath,omitempty"`
+	// JMESPath expression to use for user email lookup from the user information.
+	// +optional
+	// +default="email:primary"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	EmailAttributeName string `json:"emailAttributeName,omitempty"`
+	// Name of the key to use for user email lookup within the attributes map of OAuth2 ID token.
+	// +optional
+	// +default="{{ issuer }}/dex/auth"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	AuthUrl string `json:"authUrl,omitempty"`
+	// +optional
+	// +default="{{ issuer }}/dex/token"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	TokenUrl string `json:"tokenUrl,omitempty"`
+	// +optional
+	// +default="{{ issuer }}/dex/api"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	ApiUrl string `json:"apiUrl,omitempty"`
 }
 
 // Defines the Single Sign-On configuration for the Grafana extension.
 type SsoSpec struct {
 	// +optional
-	// +default="cluster"
+	// +default="secret"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	Mode ClusterModeType `json:"mode,omitempty"`
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:cluster"
-	ClusterRef ClusterRef `json:"clusterRef,omitempty"`
+	Mode ClusterModeType `json:"mode"`
 	// Reference to a Kubernetes secret within the same namespace containing the configuration when mode is set to 'secret'.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:io.kubernetes:Secret","urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:secret"}
-	SecretRef SecretRef `json:"secretRef,omitempty"`
+	SecretRef *SecretRef `json:"secretRef"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:inline"}
-	Idp Inline `json:"idp,omitempty"`
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="SSO Role Resolution"
-	RoleResolution RoleResolution `json:"roleResolution,omitempty"`
+	Idp *Inline `json:"idp"`
+}
+
+// Patterns is a list of role patterns to match against the claim value.
+type TenantRoleMappingEntry struct {
+	// The Grafana role to assign to users with this MTO role.
+	// +optional
+	// +default="tenant-{{ .tenant }}-{{ .role }}s"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Grafana Role"
+	GrafanaRole *GrafanaRoleType `json:"grafanaRole,omitempty"`
+	// The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+	//
+	// +optional
+	// +default="tenant-{{ .tenant }}-{{ .role }}s"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Claim Pattern"
+	Pattern string `json:"pattern,omitempty"`
 }
 
 // Mapping of Tenant roles to Grafana roles.
-type TenantRoleMappingEntry struct {
-	// Owner is the Grafana role to assign to users with the 'owner' MTO role.
+type TenantRoleMapping struct {
+	// Admin is where you assign which users that shall receive the Grafana 'GrafanaAdmin' role.
 	//
 	// +optional
 	// +default="admin"
-	Owner GrafanaRoleType `json:"owner,omitempty"`
-	// Editor is the Grafana role to assign to users with the 'editor' MTO role.
+	Admin *TenantRoleMappingEntry `json:"admin,omitempty"`
+	// Owner is where you assign which users that shall receive the Grafana 'Admin' role.
 	//
 	// +optional
-	// +default="editor"
-	Editor GrafanaRoleType `json:"editor,omitempty"`
-	// Viewer is the Grafana role to assign to users with the 'viewer' MTO role.
+	Owner *TenantRoleMappingEntry `json:"owner,omitempty"`
+	// Editor is is where you assign which users that shall receive the Grafana 'Editor' role.
 	//
 	// +optional
-	// +default="viewer"
-	Viewer GrafanaRoleType `json:"viewer,omitempty"`
+	Editor *TenantRoleMappingEntry `json:"editor,omitempty"`
+	// Viewer is where you assign which users that shall receive the Grafana 'Viewer' role.
+	//
+	// +optional
+	Viewer *TenantRoleMappingEntry `json:"viewer,omitempty"`
+
+	// +default="highest"
+	TieBreakStrategy *TieBreakStrategyType `json:"tieBreakStrategy,omitempty"`
+	// +default="deny"
+	Fallback *FallbackStrategyType `json:"fallback,omitempty"`
 }
 
 // Additional configuration for scaffolding resources.
@@ -124,7 +151,7 @@ type ScaffoldingSpec struct {
 	// +optional
 	// +default="OnAnnotation"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Scaffolding Mode"
-	Mode ScaffoldingModeType `json:"mode,omitempty"`
+	Mode *ScaffoldingModeType `json:"mode,omitempty"`
 	// Annotations to add to the namespaces created for tenants when scaffolding mode is set to 'scaffold-with-tenant' or 'scaffold-with-tenant-and-role-mapping'.
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Namespace Annotations"
@@ -133,17 +160,17 @@ type ScaffoldingSpec struct {
 
 type GrafanaExtensionSpec struct {
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	Server ServerSpec `json:"server,omitempty"`
+	Server *ServerSpec `json:"server,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	Sso SsoSpec `json:"sso,omitempty"`
+	Sso *SsoSpec `json:"sso,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	TenantRoleMapping TenantRoleMappingEntry `json:"tenantRoleMapping,omitempty"`
+	TenantRoleMapping *TenantRoleMapping `json:"tenantRoleMapping,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Scaffolding Configuration"
-	Scaffolding ScaffoldingSpec `json:"scaffolding,omitempty"`
+	Scaffolding *ScaffoldingSpec `json:"scaffolding,omitempty"`
 	// +optional
 	// +default="Delete"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	DeletionPolicy DeletionPolicyType `json:"deletionPolicy,omitempty"`
+	DeletionPolicy *DeletionPolicyType `json:"deletionPolicy,omitempty"`
 }
 
 type StatusDetails struct {

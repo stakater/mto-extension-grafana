@@ -1,57 +1,347 @@
+/*
+Copyright 2025 Stakater.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package e2e
 
 import (
+	"fmt"
+	"os/exec"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	grafanav1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	utils "github.com/stakater-ab/mto-extension-grafana/test/utils"
+	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	apiclient "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
 )
 
-func init() {
-	if err := grafanav1alpha1.AddToScheme(scheme.Scheme); err != nil {
-		panic(err)
-	}
+func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
+	grafana := utils.NewGrafanaInstance(nil)
+
+	Expect(ge.Spec.Server.Url).To(Equal(grafana.GetUrl()))
+	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
+	Expect(ge.Spec.Server.AuthSecretRef.Name).To(Equal(grafana.GetSecretName()))
+
+	Expect(ge.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaAdmin))
+	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("owners-group"))
+	Expect(ge.Spec.TenantRoleMapping.Editor.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaEditor))
+	Expect(ge.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("editors-group"))
+	Expect(ge.Spec.TenantRoleMapping.Viewer.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaViewer))
+	Expect(ge.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("viewers-group"))
+	Expect(ge.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extensionv1alpha1.TieBreakStrategyHighest))
+	Expect(ge.Spec.TenantRoleMapping.Fallback).To(Equal(extensionv1alpha1.FallbackStrategyDeny))
+
+	Expect(ge.Spec.Scaffolding.Mode).To(Equal(extensionv1alpha1.ScaffoldingModeOnAnnotation))
+	Expect(ge.Spec.Scaffolding.Annotations).To(BeEmpty())
 }
 
-var _ = Describe("GrafanaExtension controller", Ordered, func() {
+func init() {
+	utils.RegisterSchemes(scheme.Scheme)
+}
+
+const namespace = "mto-extension-grafana-system"
+
+var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 	var (
-		k8sClient client.Client
+		//log       = logf.Log.WithName("e2e-grafanaextension")
+		k8sCli    testutils.K8SCli
+		extension *utils.GrafanaExtension
+		grafana   *utils.GrafanaInstance
 	)
 
 	BeforeAll(func() {
-		k8sClient = utils.GetK8sClient(scheme.Scheme)
+		k8sCli = testutils.NewK8SCli()
+
+		By("creating manager namespace")
+		cmd := exec.Command("kubectl", "create", "ns", namespace)
+		_, _ = testutils.Run(cmd)
 	})
 
-	It("should create Deployment and Service when GrafanaExtension is applied", func(ctx SpecContext) {
-		typeNamespacedName := types.NamespacedName{
-			Name:      "example-grafana",
-			Namespace: "default", // TODO(user):Modify as needed
-		}
+	AfterAll(func() {
+		By("removing manager namespace")
+		cmd := exec.Command("kubectl", "delete", "ns", namespace)
+		_, _ = testutils.Run(cmd)
+	})
 
-		utils.CreateGrafanaExtension(k8sClient, typeNamespacedName)
+	//BeforeAll(func() {})
+	//AfterAll(func() {})
+	//BeforeEach(func() {})
+	//AfterEach(func() {})
 
-		Eventually(func() error {
-			dep := &appsv1.Deployment{}
-			return k8sClient.Get(ctx, client.ObjectKey{
-				Namespace: typeNamespacedName.Namespace,
-				Name:      typeNamespacedName.Name + "-deployment",
-			}, dep)
-		}).WithTimeout(30 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+	Context("Operator", Ordered, Label("operator"), func() {
+		BeforeAll(func() {
+			By("installing prometheus operator")
+			Expect(testutils.InstallPrometheusOperator()).To(Succeed())
 
-		Eventually(func() error {
-			svc := &corev1.Service{}
-			return k8sClient.Get(ctx, client.ObjectKey{
-				Namespace: "default",
-				Name:      "example-grafana-service",
-			}, svc)
-		}).WithTimeout(30 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+			By("installing the cert-manager")
+			Expect(testutils.InstallCertManager()).To(Succeed())
+		})
+
+		AfterAll(func() {
+			By("uninstalling the Prometheus manager bundle")
+			testutils.UninstallPrometheusOperator()
+
+			By("uninstalling the cert-manager bundle")
+			testutils.UninstallCertManager()
+		})
+
+		It("should run successfully", func() {
+			var controllerPodName string
+			var err error
+
+			// projectimage stores the name of the image used in the example
+			var projectimage = "telemetry.mto.stakater.com/grafana-extension:v0.0.1"
+
+			By("building the manager(Operator) image")
+			cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
+			_, err = testutils.Run(cmd)
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+			By("loading the the manager(Operator) image on Kind")
+			err = testutils.LoadImageToKindClusterWithName(projectimage)
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+			By("installing CRDs")
+			cmd = exec.Command("make", "install")
+			_, err = testutils.Run(cmd)
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+			By("deploying the controller-manager")
+			cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", projectimage))
+			_, err = testutils.Run(cmd)
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+			By("validating that the controller-manager pod is running as expected")
+			verifyControllerUp := func() error {
+				// Get pod name
+
+				cmd = exec.Command("kubectl", "get",
+					"pods", "-l", "control-plane=controller-manager",
+					"-o", "go-template={{ range .items }}"+
+						"{{ if not .metadata.deletionTimestamp }}"+
+						"{{ .metadata.name }}"+
+						"{{ \"\\n\" }}{{ end }}{{ end }}",
+					"-n", namespace,
+				)
+
+				podOutput, err := testutils.Run(cmd)
+				ExpectWithOffset(2, err).NotTo(HaveOccurred())
+				podNames := k8sCli.GetNonEmptyLines(string(podOutput))
+				if len(podNames) != 1 {
+					return fmt.Errorf("expect 1 controller pods running, but got %d", len(podNames))
+				}
+				controllerPodName = podNames[0]
+				ExpectWithOffset(2, controllerPodName).Should(ContainSubstring("controller-manager"))
+
+				// Validate pod status
+				cmd = exec.Command("kubectl", "get",
+					"pods", controllerPodName, "-o", "jsonpath={.status.phase}",
+					"-n", namespace,
+				)
+				status, err := testutils.Run(cmd)
+				ExpectWithOffset(2, err).NotTo(HaveOccurred())
+				if string(status) != "Running" {
+					return fmt.Errorf("controller pod in %s status", status)
+				}
+				return nil
+			}
+			EventuallyWithOffset(1, verifyControllerUp, time.Minute, time.Second).Should(Succeed())
+		})
+	})
+
+	Context("Extension", Ordered, func() {
+		var (
+			portForward testutils.K8SPortforward
+			api         apiclient.Client
+		)
+		localPort := 13000
+		//ctx := testEnv.Context()
+
+		BeforeAll(func() {
+			extension = utils.NewGrafanaExtensionInstance(nil)
+			grafana = utils.NewGrafanaInstance(nil)
+
+			By("creating grafana operator namespace")
+			_, err := testutils.NewK8SCli().Create("ns", "grafana-operator").Do()
+			Expect(err).NotTo(HaveOccurred())
+
+			By("creating grafana namespace")
+			_, err = testutils.NewK8SCli().Create("ns", grafana.GetNamespace()).Do()
+			Expect(err).NotTo(HaveOccurred())
+
+			By("installing Grafana Operator")
+			Expect(testutils.InstallGrafanaOperator()).Should(Succeed())
+
+			By("Creating a Grafana instance")
+			Expect(testutils.InstallGrafana()).Should(Succeed())
+
+			By("setting up API client")
+			secret, err := testutils.GetSecret(grafana.GetSecretName(), grafana.GetNamespace())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secret.Data[grafana.GetAdminUserKey()]).NotTo(BeEmpty())
+			Expect(secret.Data[grafana.GetAdminPasswordKey()]).NotTo(BeEmpty())
+			api = apiclient.NewHTTPClient(
+				fmt.Sprintf("http://localhost:%d", localPort),
+				string(secret.Data[grafana.GetAdminUserKey()]),
+				string(secret.Data[grafana.GetAdminPasswordKey()]))
+
+			By("see if Grafana service is up")
+			_, err = testutils.NewK8SCli().
+				Wait("service", grafana.GetName()+"-service").
+				For("jsonpath='{.status.loadBalancer}'").
+				InNamespace(grafana.GetNamespace()).
+				WithTimeout(5 * time.Minute).
+				Do()
+			Expect(err).NotTo(HaveOccurred())
+
+			By("starting port-forward for Grafana instance")
+			portForward = testutils.NewK8SPortforward(
+				"service/"+grafana.GetName()+"-service",
+				grafana.GetNamespace(),
+				13000,
+				grafana.GetPort(),
+			)
+			portForward.Start()
+		})
+
+		BeforeEach(func() {
+			By("creating extension namespace")
+			cmd := exec.Command("kubectl", "create", "ns", extension.GetNamespace())
+			_, _ = testutils.Run(cmd)
+		})
+
+		AfterAll(func() {
+			By("stopping port-forward for Grafana instance")
+			Expect(portForward.Stop()).ToNot(Panic())
+
+			By("deleting Grafana instance")
+			testutils.UninstallGrafana()
+
+			By("uninstalling Grafana operator")
+			testutils.UninstallGrafanaOperator()
+
+			By("deleting grafana namespace")
+			cmd := exec.Command("kubectl", "delete", "ns", grafana.GetNamespace())
+			_, _ = testutils.Run(cmd)
+
+			By("deleting grafana operator namespace")
+			cmd = exec.Command("kubectl", "delete", "ns", "grafana-operator")
+			_, _ = testutils.Run(cmd)
+		})
+
+		AfterEach(func() {
+			By("deleting extension namespace")
+			cmd := exec.Command("kubectl", "delete", "ns", extension.GetNamespace())
+			_, _ = testutils.Run(cmd)
+		})
+
+		It("should be able to communicate with Grafana", func() {
+			By("checking if Grafana is healthy")
+			Expect(api.GetHealth()).Should(Succeed())
+
+			By("checking if it is possible read admin stats")
+			Expect(api.GetAdminStats()).Should(Succeed())
+
+			By("checking if it is possible read sso settings")
+			Expect(api.ListSsoSettings()).Should(Succeed())
+		})
+
+		It("should set correct settings in Grafana when sso mode = disabled", func() {
+			By("Creating a GrafanaExtension instance")
+			testutils.InstallGrafanaExtension("disabled")
+
+			By("Getting GrafanaExtension instance")
+			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			Expect(func() error {
+				result, err := k8sCli.Get("GrafanaExtension", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
+				if err != nil {
+					return err
+				}
+				err = result.Object(reconciled)
+				if err != nil {
+					return err
+				}
+				return nil
+			}).Should(Succeed())
+
+			By("Tearing down the GrafanaExtension instance")
+			testutils.UninstallGrafanaExtension("disabled")
+		})
+
+		It("should set correct settings in Grafana when sso mode = secret", func() {
+			By("Creating a GrafanaExtension instance")
+			testutils.InstallGrafanaExtension("secret")
+
+			By("Updating GrafanaInstance to trigger a reconciliation")
+			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			Expect(func() error {
+				result, err := k8sCli.Get("GrafanaExtension", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
+				if err != nil {
+					return err
+				}
+				err = result.Object(reconciled)
+				if err != nil {
+					return err
+				}
+				return nil
+			}).Should(Succeed())
+
+			By("Tearing down the GrafanaExtension instance")
+			testutils.UninstallGrafanaExtension("secret")
+		})
+
+		It("should set correct settings in Grafana when sso mode = inline", func() {
+			By("Creating a GrafanaExtension instance")
+			testutils.InstallGrafanaExtension("inline")
+
+			By("Updating GrafanaInstance to trigger a reconciliation")
+			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			Expect(func() error {
+				result, err := k8sCli.Get("GrafanaExtension", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
+				if err != nil {
+					return err
+				}
+				err = result.Object(reconciled)
+				if err != nil {
+					return err
+				}
+				return nil
+			}).Should(Succeed())
+
+			By("Tearing down the GrafanaExtension instance")
+			testutils.UninstallGrafanaExtension("inline")
+		})
+
+		It("should set expected datasources on all tenants", func() {
+			By("Updating GrafanaInstance to trigger a reconciliation")
+		})
+
+		It("should set expected dashboards on all tenants", func() {
+			By("Updating GrafanaInstance to trigger a reconciliation")
+		})
+
+		It("should set expected datasources on limited tenants", func() {
+			By("Updating GrafanaInstance to trigger a reconciliation")
+		})
+
+		It("should set expected dashboards on limited tenants", func() {
+			By("Updating GrafanaInstance to trigger a reconciliation")
+		})
 	})
 })

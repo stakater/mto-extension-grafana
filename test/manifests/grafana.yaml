@@ -1,0 +1,97 @@
+apiVersion: grafana.integreatly.org/v1beta1
+kind: Grafana
+metadata:
+  labels:
+    dashboards: grafana
+    datasource: grafana
+    folders: grafana
+  name: grafana
+spec:
+  client:
+    preferIngress: false
+  config:
+    log:
+      level: info # debug, info, warn, error, critical
+      mode: console # console, file, syslog
+    analytics:
+      check_for_updates: 'False'
+      reporting_enabled: 'False'
+    auth.anonymous:
+      enabled: 'False'
+    auth.basic:
+      enabled: 'True'
+    auth:
+      disable_login_form: 'False'
+      disable_signout_menu: 'False'
+    users:
+      allow_org_create: 'True'
+      auto_assign_org: 'True'
+      auto_assign_org_role: Admin
+    log.console:
+      format: json
+    correlations:
+      enabled: 'True'
+    explore:
+      enabled: 'True'
+    feature_toggles:
+      enable: 'traceToMetrics,newTraceViewHeader,correlations'
+  deployment:
+    metadata: {}
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+            - env:
+                - name: GF_USERS_ALLOW_ORG_CREATE
+                  value: 'true'
+                - name: CONFIGMAP_NAME
+                  value: grafana-oauth-mappings
+              name: grafana
+              resources: {}
+              #volumeMounts:
+              #  - mountPath: /etc/tls/private
+              #    name: grafana-tls
+              #    readOnly: true
+              #  - mountPath: /etc/proxy/secrets
+              #    name: grafana-proxy
+              #    readOnly: true
+          #volumes:
+          #  - name: grafana-tls
+          #    secret:
+          #      defaultMode: 420
+          #      secretName: grafana-tls
+          #  - name: grafana-proxy
+          #    secret:
+          #      optional: true
+          #      secretName: grafana-proxy
+  route:
+    metadata: {}
+    spec:
+      port:
+        targetPort: grafana-http
+      tls:
+        termination: edge
+      to:
+        kind: Service
+        name: grafana-service
+        weight: 100
+      wildcardPolicy: None
+  service:
+    #metadata:
+    #  annotations:
+    #    service.beta.openshift.io/serving-cert-secret-name: grafana-tls
+    spec:
+      #type: ClusterIP
+      #type: NodePort
+      ports:
+        - name: grafana-http
+          port: 3000
+          protocol: TCP
+          targetPort: grafana-http
+          #nodePort: 0
+  serviceAccount:
+    automountServiceAccountToken: true
+    metadata:
+      annotations:
+        serviceaccounts.openshift.io/oauth-redirectreference.primary: '{"kind":"OAuthRedirectReference","apiVersion":"v1","reference":{"kind":"Route","name":"grafana-route"}}'

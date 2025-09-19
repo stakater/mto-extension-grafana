@@ -17,6 +17,35 @@ limitations under the License.
 package controller
 
 import (
+	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/stakater-ab/mto-extension-grafana/test/utils"
+)
+
+var testEnv utils.TestEnvironment
+
+func TestControllers(t *testing.T) {
+	RegisterFailHandler(Fail)
+
+	RunSpecs(t, "Controller Suite")
+}
+
+var _ = BeforeSuite(func() {
+	testEnv = utils.NewTestEnvironment()
+	By("bootstrapping test environment")
+	err := testEnv.SetUp(func() []any {
+		return []any{
+			GrafanaExtensionReconciler{},
+		}
+	})
+	Expect(err).NotTo(HaveOccurred())
+})
+
+/*
+import (
 	"context"
 	"os"
 	"path/filepath"
@@ -25,6 +54,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -32,9 +62,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-
-	grafanav1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	// +kubebuilder:scaffold:imports
 )
 
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
@@ -59,11 +86,9 @@ var _ = BeforeSuite(func() {
 
 	ctx, cancel = context.WithCancel(context.TODO())
 
-	var err error
-	err = grafanav1alpha1.AddToScheme(scheme.Scheme)
-	Expect(err).NotTo(HaveOccurred())
+	utils.RegisterSchemes(scheme.Scheme)
 
-	// +kubebuilder:scaffold:scheme
+	var err error
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
@@ -134,3 +159,4 @@ func getFirstFoundEnvTestBinaryDir() string {
 	}
 	return ""
 }
+*/

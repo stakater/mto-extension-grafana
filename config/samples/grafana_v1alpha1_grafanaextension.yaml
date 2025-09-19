@@ -1,4 +1,4 @@
-apiVersion: grafana.stakater.cloud/v1alpha1
+apiVersion: telemetry.mto.stakater.com/v1alpha1
 kind: GrafanaExtension
 metadata:
   labels:

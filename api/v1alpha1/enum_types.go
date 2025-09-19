@@ -2,15 +2,11 @@ package v1alpha1
 
 // SSO modes in which extension will be configured.
 //
-// +kubebuilder:validation:Enum=cluster;secret;inline;disabled
-// "urn:alm:descriptor:com.tectonic.ui:select:cluster","urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
+// +kubebuilder:validation:Enum=secret;inline;disabled
+// "urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
 type ClusterModeType string
 
 const (
-	// The extension will look for a SSOExtension CR in the cluster with the name defined in the `clusterRef` field.
-	// If found, it will configure Grafana to use the SSO provider defined in that CR.
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	ClusterModeCluster ClusterModeType = "cluster"
 	// Use a Kubernetes Secret to store the SSO configuration.
 	// The secret must be in the same namespace as the GrafanaExtension CR.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec

@@ -3,10 +3,10 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.16.1
-  name: grafanaextensions.grafana.stakater.cloud
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: grafanaextensions.telemetry.mto.stakater.com
 spec:
-  group: grafana.stakater.cloud
+  group: telemetry.mto.stakater.com
   names:
     kind: GrafanaExtension
     listKind: GrafanaExtensionList
@@ -94,90 +94,70 @@ spec:
                 description: Defines the Single Sign-On configuration for the Grafana
                   extension.
                 properties:
-                  clusterRef:
-                    description: The the custom resource will fetch the configuration
-                      from the SSOExtension from within the 'cluster'.
-                    properties:
-                      name:
-                        description: Reference to the custom resource that is containing
-                          the configuration.
-                        type: string
-                    type: object
                   idp:
                     description: Define the SSO configuration directly within the
                       custom resource when mode is set to 'inline'.
                     properties:
+                      apiUrl:
+                        default: '{{ issuer }}/dex/api'
+                        type: string
+                      authUrl:
+                        default: '{{ issuer }}/dex/auth'
+                        description: Name of the key to use for user email lookup
+                          within the attributes map of OAuth2 ID token.
+                        type: string
                       clientId:
                         type: string
                       clientSecret:
                         type: string
+                      emailAttributeName:
+                        default: email:primary
+                        description: JMESPath expression to use for user email lookup
+                          from the user information.
+                        type: string
+                      emailAttributePath:
+                        default: email
+                        description: JMESPath expression to use for user login lookup
+                          from the user ID token.
+                        type: string
+                      idTokenAttributeName:
+                        default: id_token
+                        description: The name of the key used to extract the ID token
+                          from the returned OAuth2 token.
+                        type: string
                       issuer:
+                        type: string
+                      loginAttributePath:
+                        default: preferred_username
+                        description: JMESPath expression to use for user name lookup
+                          from the user ID token.
+                        type: string
+                      nameAttributePath:
+                        default: full_name
+                        description: JMESPath expression to use for user full name
+                          lookup from the user ID token.
                         type: string
                       redirectUri:
                         type: string
+                      scope:
+                        default: openid email profile groups offline_access
+                        description: List of comma- or space-separated OAuth2 scopes.
+                        type: string
+                      tokenUrl:
+                        default: '{{ issuer }}/dex/token'
+                        type: string
                     type: object
                   mode:
-                    default: cluster
+                    default: secret
                     description: |-
                       SSO modes in which extension will be configured.
 
-                      "urn:alm:descriptor:com.tectonic.ui:select:cluster","urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
+                      "urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
                     enum:
-                    - cluster
                     - secret
                     - inline
                     - disabled
                     type: string
-                  roleResolution:
-                    description: RoleResolution defines how user roles are determined
-                      from SSO claims.
-                    properties:
-                      claim:
-                        default: roles
-                        description: Claim is the name of the claim in the SSO token
-                          to use for role resolution.
-                        type: string
-                      fallback:
-                        default: deny
-                        description: Strategy for resolving multiple role matches.
-                        enum:
-                        - deny
-                        - allow
-                        - viewer
-                        - editor
-                        - admin
-                        type: string
-                      patterns:
-                        items:
-                          description: Patterns is a list of role patterns to match
-                            against the claim value.
-                          properties:
-                            match:
-                              default: tenant-{{ .tenant }}-{{ .role }}s
-                              description: The pattern to match against the claim
-                                value.
-                              type: string
-                            role:
-                              description: The TenantRole to match if the pattern
-                                matches.
-                              enum:
-                              - owner
-                              - editor
-                              - viewer
-                              type: string
-                          type: object
-                        maxItems: 10
-                        minItems: 1
-                        type: array
-                      tieBreakStrategy:
-                        default: highest
-                        description: Strategy for resolving multiple role matches.
-                        enum:
-                        - highest
-                        - lowest
-                        - deny
-                        type: string
-                    type: object
                   secretRef:
                     description: Reference to a Kubernetes secret within the same
                       namespace containing the configuration when mode is set to 'secret'.
@@ -187,43 +167,120 @@ spec:
                           details
                         type: string
                     type: object
+                required:
+                - idp
+                - secretRef
                 type: object
               tenantRoleMapping:
                 description: Mapping of Tenant roles to Grafana roles.
                 properties:
+                  admin:
+                    default: admin
+                    description: Admin is where you assign which users that shall
+                      receive the Grafana 'GrafanaAdmin' role.
+                    properties:
+                      grafanaRole:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The Grafana role to assign to users with this
+                          MTO role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The pattern to match against the claim value.
+                          The match is if any of the group claims contains the value
+                          it will be a match.
+                        type: string
+                    type: object
                   editor:
-                    default: editor
-                    description: Editor is the Grafana role to assign to users with
-                      the 'editor' MTO role.
+                    description: Editor is is where you assign which users that shall
+                      receive the Grafana 'Editor' role.
+                    properties:
+                      grafanaRole:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The Grafana role to assign to users with this
+                          MTO role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The pattern to match against the claim value.
+                          The match is if any of the group claims contains the value
+                          it will be a match.
+                        type: string
+                    type: object
+                  fallback:
+                    default: deny
+                    description: Strategy for resolving multiple role matches.
                     enum:
-                    - grafanaadmin
-                    - admin
-                    - editor
+                    - deny
+                    - allow
                     - viewer
-                    - none
+                    - editor
+                    - admin
                     type: string
                   owner:
-                    default: admin
-                    description: Owner is the Grafana role to assign to users with
-                      the 'owner' MTO role.
+                    description: Owner is where you assign which users that shall
+                      receive the Grafana 'Admin' role.
+                    properties:
+                      grafanaRole:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The Grafana role to assign to users with this
+                          MTO role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The pattern to match against the claim value.
+                          The match is if any of the group claims contains the value
+                          it will be a match.
+                        type: string
+                    type: object
+                  tieBreakStrategy:
+                    default: highest
+                    description: Strategy for resolving multiple role matches.
                     enum:
-                    - grafanaadmin
-                    - admin
-                    - editor
-                    - viewer
-                    - none
+                    - highest
+                    - lowest
+                    - deny
                     type: string
                   viewer:
-                    default: viewer
-                    description: Viewer is the Grafana role to assign to users with
-                      the 'viewer' MTO role.
-                    enum:
-                    - grafanaadmin
-                    - admin
-                    - editor
-                    - viewer
-                    - none
-                    type: string
+                    description: Viewer is where you assign which users that shall
+                      receive the Grafana 'Viewer' role.
+                    properties:
+                      grafanaRole:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The Grafana role to assign to users with this
+                          MTO role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .tenant }}-{{ .role }}s
+                        description: The pattern to match against the claim value.
+                          The match is if any of the group claims contains the value
+                          it will be a match.
+                        type: string
+                    type: object
                 type: object
             type: object
           status:

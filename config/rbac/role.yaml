@@ -5,7 +5,7 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
-  - grafana.stakater.cloud
+  - telemetry.mto.stakater.com
   resources:
   - grafanaextensions
   verbs:
@@ -17,13 +17,13 @@ rules:
   - update
   - watch
 - apiGroups:
-  - grafana.stakater.cloud
+  - telemetry.mto.stakater.com
   resources:
   - grafanaextensions/finalizers
   verbs:
   - update
 - apiGroups:
-  - grafana.stakater.cloud
+  - telemetry.mto.stakater.com
   resources:
   - grafanaextensions/status
   verbs:

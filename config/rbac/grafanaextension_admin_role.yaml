@@ -1,7 +1,7 @@
 # This rule is not used by the project mto-extension-grafana itself.
 # It is provided to allow the cluster admin to help manage permissions for users.
 #
-# Grants full permissions ('*') over grafana.stakater.cloud.
+# Grants full permissions ('*') over telemetry.mto.stakater.com.
 # This role is intended for users authorized to modify roles and bindings within the cluster,
 # enabling them to delegate specific permissions to other users or groups as needed.
 
@@ -14,13 +14,13 @@ metadata:
   name: grafanaextension-admin-role
 rules:
 - apiGroups:
-  - grafana.stakater.cloud
+  - telemetry.mto.stakater.com
   resources:
   - grafanaextensions
   verbs:
   - '*'
 - apiGroups:
-  - grafana.stakater.cloud
+  - telemetry.mto.stakater.com
   resources:
   - grafanaextensions/status
   verbs:

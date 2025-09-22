@@ -3,15 +3,12 @@ package utils
 import (
 	"context"
 	"fmt"
-	"os"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	yaml "sigs.k8s.io/yaml"
 
 	"github.com/go-logr/logr"
-	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 )
 
 type GrafanaInstance struct {
@@ -31,59 +28,60 @@ func NewGrafanaInstance(k8sClient client.Client) *GrafanaInstance {
 	}
 }
 
-func (c *GrafanaInstance) Build() (*grafanav1beta1.Grafana, error) {
-	ge := &grafanav1beta1.Grafana{}
+/*
+	func (c *GrafanaInstance) Build() (*grafanav1beta1.Grafana, error) {
+		ge := &grafanav1beta1.Grafana{}
 
-	data, err := os.ReadFile(c.GetFilePath())
-	if err != nil {
-		c.log.Error(err, "failed to read file")
-		return nil, err
+		data, err := os.ReadFile(c.GetFilePath())
+		if err != nil {
+			c.log.Error(err, "failed to read file")
+			return nil, err
+		}
+
+		err = yaml.Unmarshal([]byte(data), &ge)
+		if err != nil {
+			c.log.Error(err, "failed to unmarshal grafana resource")
+			return nil, err
+		}
+		return ge, nil
 	}
 
-	err = yaml.Unmarshal([]byte(data), &ge)
-	if err != nil {
-		c.log.Error(err, "failed to unmarshal grafana resource")
-		return nil, err
+	func (c *GrafanaInstance) Create(patchFns ...func(*grafanav1beta1.Grafana)) (*grafanav1beta1.Grafana, error) {
+		ge, err := c.Build()
+		if err != nil {
+			return nil, err
+		}
+
+		// we need to create a namespace in the cluster
+		//CreateNamespace(c.client, c.name.Namespace)
+
+		for _, fn := range patchFns {
+			fn(ge)
+		}
+
+		err = c.client.Create(context.TODO(), ge)
+		if err != nil {
+			return nil, err
+		}
+		return ge, nil
 	}
-	return ge, nil
-}
 
-func (c *GrafanaInstance) Create(patchFns ...func(*grafanav1beta1.Grafana)) (*grafanav1beta1.Grafana, error) {
-	ge, err := c.Build()
-	if err != nil {
-		return nil, err
+	func (c *GrafanaInstance) Delete() error {
+		g := &grafanav1beta1.Grafana{}
+		err := c.client.Get(context.TODO(), c.name, g)
+		if err != nil {
+			return err
+		}
+		return c.client.Delete(context.TODO(), g)
 	}
 
-	// we need to create a namespace in the cluster
-	//CreateNamespace(c.client, c.name.Namespace)
+	func (c *GrafanaInstance) Cleanup() error {
+		c.Delete()
 
-	for _, fn := range patchFns {
-		fn(ge)
+		//DeleteNamespace(c.client, c.name.Namespace)
+		return nil
 	}
-
-	err = c.client.Create(context.TODO(), ge)
-	if err != nil {
-		return nil, err
-	}
-	return ge, nil
-}
-
-func (c *GrafanaInstance) Delete() error {
-	g := &grafanav1beta1.Grafana{}
-	err := c.client.Get(context.TODO(), c.name, g)
-	if err != nil {
-		return err
-	}
-	return c.client.Delete(context.TODO(), g)
-}
-
-func (c *GrafanaInstance) Cleanup() error {
-	c.Delete()
-
-	//DeleteNamespace(c.client, c.name.Namespace)
-	return nil
-}
-
+*/
 func (c *GrafanaInstance) GetNamespacedName() types.NamespacedName {
 	return c.name
 }

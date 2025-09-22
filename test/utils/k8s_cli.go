@@ -5,7 +5,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,6 +17,7 @@ limitations under the License.
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,39 +29,22 @@ import (
 	"unicode"
 
 	"github.com/go-logr/logr"
-	"sigs.k8s.io/yaml"
-
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/yaml"
 )
 
-type K8SPortforward interface {
-	Start() *k8SPortforward
-	Stop() *k8SPortforward
+// --- K8SClient interface ---
+type K8SUtils interface {
+	// Utility functions
+	RemoveWhitespace(str string) string
+	GetNonEmptyLines(output string) []string
+	MinimizeOutput(s string) string
 }
 
-type k8SPortforward struct {
-	resourceName string
-	namespace    string
-	localPort    int
-	remotePort   int
-	cmd          *exec.Cmd
-	log          logr.Logger
-}
-
-type K8SCliOutput interface {
-	// Output functions
-	Bytes() []byte
-	String() string
-	Object(obj any) error
-}
-
-type k8SCliOutput struct {
-	format string
-	output []byte
-	log    logr.Logger
-}
-
-type K8SCli interface {
+// --- K8SClient interface ---
+type K8SClient interface {
+	K8SUtils
 	// Entry functions
 	Create(resource, name string) *k8SCli
 	Apply(resource, name string) *k8SCli
@@ -80,33 +64,100 @@ type K8SCli interface {
 	InAllNamespaces() *k8SCli
 	UseCluster(cluster string) *k8SCli
 	UseContext(context string) *k8SCli
-	// Utility functions
-	RemoveWhitespace(str string) string
-	GetNonEmptyLines(output string) []string
 	// Execute the command
 	Do() (*k8SCliOutput, error)
 }
 
+// --- K8SCliOutput interface ---
+type K8SCliOutput interface {
+	K8SUtils
+	// Output functions
+	Bytes() []byte
+	String() string
+	Object(obj any) error
+}
+
+// --- K8SPortforward interface ---
+type K8SPortforward interface {
+	K8SUtils
+	Start() *k8SPortforward
+	Stop() *k8SPortforward
+}
+
+// --- K8SPortforward structure ---
+type k8SPortforward struct {
+	utils        k8SUtilities
+	resourceName string
+	namespace    string
+	localPort    int
+	remotePort   int
+	cmd          *exec.Cmd
+}
+
+// --- k8SClientWrapper structure ---
+type k8SClientWrapper struct {
+	utils     k8SUtilities
+	client    client.Client
+	namespace string
+	timeout   time.Duration
+}
+
+// --- K8SCliOutput structure ---
+type k8SCliOutput struct {
+	utils  k8SUtilities
+	format string
+	output []byte
+}
+
 type k8SCli struct {
+	utils   k8SUtilities
 	format  string
 	args    map[string]string
 	_errors []error
 	output  []byte
-	log     logr.Logger
 }
 
-// --- k8SPortforward functions ---
+type k8SUtilities struct {
+	log logr.Logger
+}
 
+// --- k8SClientWrapper constructor ---
+func NewK8SClientWrapper(c client.Client, namespace string) *k8SClientWrapper {
+	return &k8SClientWrapper{
+		client:    c,
+		namespace: namespace,
+		timeout:   30 * time.Second,
+		utils: k8SUtilities{
+			log: logf.Log.WithName("k8s-client-wrapper"),
+		},
+	}
+}
+
+// --- k8SPortforward constructor ---
 func NewK8SPortforward(resourceName string, namespace string, localPort int, remotePort int) *k8SPortforward {
 	return &k8SPortforward{
 		resourceName: resourceName,
 		namespace:    namespace,
 		localPort:    localPort,
 		remotePort:   remotePort,
-		log:          logf.Log.WithName("k8s-portforward"),
+		utils: k8SUtilities{
+			log: logf.Log.WithName("k8s-portforward"),
+		},
 	}
 }
 
+// --- k8SCli constructor ---
+func NewK8SCli() *k8SCli {
+	return &k8SCli{
+		format: "json",
+		args:   map[string]string{},
+		utils: k8SUtilities{
+			log: logf.Log.WithName("k8s-cli"),
+		},
+	}
+}
+
+// --- k8SPortforward implementation ---
 func (p *k8SPortforward) Start() *k8SPortforward {
 	p.cmd = exec.Command("kubectl", "port-forward",
 		"--namespace", p.namespace,
@@ -115,40 +166,44 @@ func (p *k8SPortforward) Start() *k8SPortforward {
 	)
 	p.cmd.Stdout = os.Stdout
 	p.cmd.Stderr = os.Stderr
-	p.log.Info(fmt.Sprintf("running: %s", strings.Join(p.cmd.Args, " ")))
+	p.utils.log.Info(fmt.Sprintf("running: %s", strings.Join(p.cmd.Args, " ")))
 
 	err := p.cmd.Start()
 	if err != nil {
-		p.log.Error(err, "failed to start port-forward")
+		p.utils.log.Error(err, "failed to start port-forward")
 	}
-	p.log.Info("Started port-forward", "pid", p.cmd.Process.Pid)
+	p.utils.log.Info("Started port-forward", "pid", p.cmd.Process.Pid)
 	go p.cmd.Wait()
 	return p
 }
 
 func (p *k8SPortforward) Stop() *k8SPortforward {
 	if p.cmd == nil || p.cmd.Process == nil {
-		p.log.Info("Port-forward is not running")
+		p.utils.log.Info("Port-forward is not running")
 		return p
 	}
 	if p.cmd.ProcessState != nil && p.cmd.ProcessState.Exited() {
-		p.log.Info("Port-forward is not running")
+		p.utils.log.Info("Port-forward is not running")
 		return p
 	}
 	p.cmd.Cancel()
-	p.log.Info("Stopped port-forward", "pid", p.cmd.Process.Pid)
+	p.utils.log.Info("Stopped port-forward", "pid", p.cmd.Process.Pid)
 	return p
 }
 
-// --- k8SCli functions ---
-
-func NewK8SCli() *k8SCli {
-	return &k8SCli{
-		format: "json",
-		log:    logf.Log.WithName("k8s-cli"),
-		args:   map[string]string{},
-	}
+func (k *k8SPortforward) RemoveWhitespace(str string) string {
+	return k.utils.RemoveWhitespace(str)
 }
+
+func (k *k8SPortforward) MinimizeOutput(str string) string {
+	return k.utils.MinimizeOutput(str)
+}
+
+func (k *k8SPortforward) GetNonEmptyLines(output string) []string {
+	return k.utils.GetNonEmptyLines(output)
+}
+
+// --- k8SCli implementation ---
 
 func (k *k8SCli) Create(resource, name string) *k8SCli {
 	r := NewK8SCli()
@@ -337,28 +392,15 @@ func (k *k8SCli) UseContext(context string) *k8SCli {
 }
 
 func (k *k8SCli) RemoveWhitespace(str string) string {
-	var b strings.Builder
-	b.Grow(len(str))
-	for _, ch := range str {
-		if !unicode.IsSpace(ch) {
-			b.WriteRune(ch)
-		}
-	}
-	return b.String()
+	return k.utils.RemoveWhitespace(str)
 }
 
-// GetNonEmptyLines converts given command output string into individual objects
-// according to line breakers, and ignores the empty elements in it.
-func (k *k8SCli) GetNonEmptyLines(output string) []string {
-	var res []string
-	elements := strings.SplitSeq(output, "\n")
-	for element := range elements {
-		if k.RemoveWhitespace(element) != "" {
-			res = append(res, element)
-		}
-	}
+func (k *k8SCli) MinimizeOutput(str string) string {
+	return k.utils.MinimizeOutput(str)
+}
 
-	return res
+func (k *k8SCli) GetNonEmptyLines(output string) []string {
+	return k.utils.GetNonEmptyLines(output)
 }
 
 func (k *k8SCli) Do() (*k8SCliOutput, error) {
@@ -373,16 +415,16 @@ func (k *k8SCli) Do() (*k8SCliOutput, error) {
 	output, err := k.executeCommand(cmd)
 
 	if err != nil {
-		k.log.Error(
+		k.utils.log.Error(
 			err,
 			"failed to execute command",
 			"command", strings.Join(cmd.Args, " "),
 			//"output", strings.Trim(string(output), " \n\t"),
-			"output", k.minimizeOutput(string(output)),
+			"output", k.utils.MinimizeOutput(string(output)),
 		)
 		return nil, fmt.Errorf("failed to execute command: %v", err)
 	}
-	k.log.Info(
+	k.utils.log.Info(
 		"Command executed successfully",
 		"command", strings.Join(cmd.Args, " "),
 		// Disable since it is a very verbose output
@@ -394,7 +436,9 @@ func (k *k8SCli) Do() (*k8SCliOutput, error) {
 	o := &k8SCliOutput{
 		format: k.format,
 		output: output,
-		log:    k.log,
+		utils: k8SUtilities{
+			log: k.utils.log,
+		},
 	}
 	return o, nil
 }
@@ -476,23 +520,11 @@ func (k *k8SCli) getResourceName(action, resource, name string) map[string]strin
 }
 
 func (k *k8SCli) executeCommand(cmd *exec.Cmd) ([]byte, error) {
-	k.log.Info(fmt.Sprintf("running: %s", strings.Join(cmd.Args, " ")))
+	k.utils.log.Info(fmt.Sprintf("running: %s", strings.Join(cmd.Args, " ")))
 	return cmd.CombinedOutput()
 }
 
-// Try to unprettify JSON, otherwise just trim whitespace
-func (k *k8SCli) minimizeOutput(s string) string {
-	var obj interface{}
-	if err := json.Unmarshal([]byte(s), &obj); err == nil {
-		b, err := json.Marshal(obj)
-		if err == nil {
-			return string(b)
-		}
-	}
-	return strings.TrimSpace(s)
-}
-
-// --- k8SCliOutput functions ---
+// --- k8SCliOutput implementation ---
 
 func (o *k8SCliOutput) Bytes() []byte {
 	return o.output
@@ -503,7 +535,7 @@ func (o *k8SCliOutput) String() string {
 }
 
 func (o *k8SCliOutput) Object(obj any) error {
-	o.log.Info("Unmarshalling output", "format", o.format, "type", reflect.TypeOf(obj).String())
+	o.utils.log.Info("Unmarshalling output", "format", o.format, "type", reflect.TypeOf(obj).String())
 	switch o.format {
 	case "yaml":
 		return yaml.Unmarshal(o.output, obj)
@@ -512,4 +544,168 @@ func (o *k8SCliOutput) Object(obj any) error {
 		return json.Unmarshal(o.output, obj)
 	}
 	return fmt.Errorf("unsupported format: %s", o.format)
+}
+
+func (k *k8SCliOutput) RemoveWhitespace(str string) string {
+	return k.utils.RemoveWhitespace(str)
+}
+
+func (k *k8SCliOutput) MinimizeOutput(str string) string {
+	return k.utils.MinimizeOutput(str)
+}
+
+func (k *k8SCliOutput) GetNonEmptyLines(output string) []string {
+	return k.utils.GetNonEmptyLines(output)
+}
+
+// --- K8SClientWrapper implementation ---
+
+func (k *k8SClientWrapper) Create(resource, name string) *k8SClientWrapper {
+	// Not implemented: requires object type
+	return k
+}
+
+func (k *k8SClientWrapper) Apply(resource, name string) *k8SClientWrapper {
+	// Not implemented: requires patch logic
+	return k
+}
+
+func (k *k8SClientWrapper) Replace(resource, name string) *k8SClientWrapper {
+	// Not implemented: requires replace logic
+	return k
+}
+
+func (k *k8SClientWrapper) Delete(resource, name string) *k8SClientWrapper {
+	// Not implemented: requires object type
+	return k
+}
+
+func (k *k8SClientWrapper) Get(resource, name string) *k8SClientWrapper {
+	// Not implemented: requires object type
+	return k
+}
+
+func (k *k8SClientWrapper) Describe(resource, name string) *k8SClientWrapper {
+	// Not implemented: describe is not a native client.Client operation
+	return k
+}
+
+func (k *k8SClientWrapper) GetResource(obj any, name string) *k8SClientWrapper {
+	// Example: get resource by name
+	key := client.ObjectKey{Name: name, Namespace: k.namespace}
+	if co, ok := obj.(client.Object); ok {
+		err := k.client.Get(context.TODO(), key, co)
+		if err != nil {
+			k.utils.log.Error(err, "failed to get resource", "name", name)
+		}
+	} else {
+		k.utils.log.Error(nil, "object does not implement client.Object", "name", name)
+	}
+	return k
+}
+
+func (k *k8SClientWrapper) Wait(resource, name string) *k8SClientWrapper {
+	// Not implemented: would require polling logic
+	return k
+}
+
+func (k *k8SClientWrapper) WithSelector(selectors ...string) *k8SClientWrapper {
+	// Not implemented: would require ListOptions
+	return k
+}
+
+func (k *k8SClientWrapper) For(condition string) *k8SClientWrapper {
+	// Not implemented: would require custom wait logic
+	return k
+}
+
+func (k *k8SClientWrapper) WithTimeout(timeout time.Duration) *k8SClientWrapper {
+	k.timeout = timeout
+	return k
+}
+
+func (k *k8SClientWrapper) ShowAll() *k8SClientWrapper {
+	// Not implemented: would require ListOptions
+	return k
+}
+
+func (k *k8SClientWrapper) WithFormat(format string) *k8SClientWrapper {
+	k.utils.log.Info("Not implemented: format is not relevant for client.Client")
+	return k
+}
+
+func (k *k8SClientWrapper) InNamespace(namespace string) *k8SClientWrapper {
+	k.namespace = namespace
+	return k
+}
+
+func (k *k8SClientWrapper) InAllNamespaces() *k8SClientWrapper {
+	k.namespace = ""
+	return k
+}
+
+func (k *k8SClientWrapper) UseCluster(cluster string) *k8SClientWrapper {
+	k.utils.log.Info("Not implemented: client.Client does not support cluster switching")
+	return k
+}
+
+func (k *k8SClientWrapper) UseContext(context string) *k8SClientWrapper {
+	k.utils.log.Info("Not implemented: client.Client does not support context switching")
+	return k
+}
+
+func (k *k8SClientWrapper) Do() (*k8SCliOutput, error) {
+	// Not implemented: would require tracking last operation
+	return nil, nil
+}
+
+func (k *k8SClientWrapper) RemoveWhitespace(str string) string {
+	return k.utils.RemoveWhitespace(str)
+}
+
+func (k *k8SClientWrapper) MinimizeOutput(str string) string {
+	return k.utils.MinimizeOutput(str)
+}
+
+func (k *k8SClientWrapper) GetNonEmptyLines(output string) []string {
+	return k.utils.GetNonEmptyLines(output)
+}
+
+// Support functions
+
+func (k *k8SUtilities) RemoveWhitespace(str string) string {
+	var b strings.Builder
+	b.Grow(len(str))
+	for _, ch := range str {
+		if !unicode.IsSpace(ch) {
+			b.WriteRune(ch)
+		}
+	}
+	return b.String()
+}
+
+// GetNonEmptyLines converts given command output string into individual objects
+// according to line breakers, and ignores the empty elements in it.
+func (k *k8SUtilities) GetNonEmptyLines(output string) []string {
+	var res []string
+	elements := strings.SplitSeq(output, "\n")
+	for element := range elements {
+		if k.RemoveWhitespace(element) != "" {
+			res = append(res, element)
+		}
+	}
+
+	return res
+}
+
+// Try to unprettify JSON, otherwise just trim whitespace
+func (k *k8SUtilities) MinimizeOutput(s string) string {
+	var obj interface{}
+	if err := json.Unmarshal([]byte(s), &obj); err == nil {
+		b, err := json.Marshal(obj)
+		if err == nil {
+			return string(b)
+		}
+	}
+	return strings.TrimSpace(s)
 }

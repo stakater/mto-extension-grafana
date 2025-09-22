@@ -5,10 +5,8 @@ metadata:
   namespace: mto-system
 spec:
   server:
-    url: http://grafana.telemetry.svc.cluster.local:3000
+    name: grafana
     namespace: telemetry
-    authSecretRef:
-      name: grafana-admin-credentials
 
   sso:
     mode: inline

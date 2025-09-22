@@ -21,19 +21,22 @@ import (
 	"flag"
 	"os"
 
-	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
-	// to ensure that exec-entrypoint and run can make use of them.
+	mtov1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
-	"github.com/stakater-ab/mto-extension-grafana/internal/controller"
-	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
+
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	controller "github.com/stakater-ab/mto-extension-grafana/internal/controller"
+	// +kubebuilder:scaffold:imports
 )
 
 var (
@@ -42,7 +45,10 @@ var (
 )
 
 func init() {
-	utils.RegisterSchemes(scheme)
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(extv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(mtov1beta3.AddToScheme(scheme))
+	// +kubebuilder:scaffold:scheme
 }
 
 func main() {

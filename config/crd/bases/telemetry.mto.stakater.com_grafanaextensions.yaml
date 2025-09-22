@@ -69,26 +69,15 @@ spec:
               server:
                 description: Reference to the Grafana server details
                 properties:
-                  authSecretRef:
-                    description: Reference to the secret containing Grafana authentication
-                      details
-                    properties:
-                      name:
-                        description: Name of the secret containing Grafana authentication
-                          details
-                        type: string
-                    type: object
-                  namespace:
-                    description: Namespace where the secret containing Grafana authentication
-                      details is located
+                  name:
+                    description: Name of the Grafana instance
                     type: string
-                  url:
-                    description: Url of the Grafana server
+                  namespace:
+                    description: Namespace of the Grafana instance.
                     type: string
                 required:
-                - authSecretRef
+                - name
                 - namespace
-                - url
                 type: object
               sso:
                 description: Defines the Single Sign-On configuration for the Grafana
@@ -167,20 +156,15 @@ spec:
                           details
                         type: string
                     type: object
-                required:
-                - idp
-                - secretRef
                 type: object
               tenantRoleMapping:
                 description: Mapping of Tenant roles to Grafana roles.
                 properties:
                   admin:
-                    default: admin
                     description: Admin is where you assign which users that shall
                       receive the Grafana 'GrafanaAdmin' role.
                     properties:
                       grafanaRole:
-                        default: tenant-{{ .tenant }}-{{ .role }}s
                         description: The Grafana role to assign to users with this
                           MTO role.
                         enum:
@@ -202,7 +186,6 @@ spec:
                       receive the Grafana 'Editor' role.
                     properties:
                       grafanaRole:
-                        default: tenant-{{ .tenant }}-{{ .role }}s
                         description: The Grafana role to assign to users with this
                           MTO role.
                         enum:
@@ -234,7 +217,6 @@ spec:
                       receive the Grafana 'Admin' role.
                     properties:
                       grafanaRole:
-                        default: tenant-{{ .tenant }}-{{ .role }}s
                         description: The Grafana role to assign to users with this
                           MTO role.
                         enum:
@@ -264,7 +246,6 @@ spec:
                       receive the Grafana 'Viewer' role.
                     properties:
                       grafanaRole:
-                        default: tenant-{{ .tenant }}-{{ .role }}s
                         description: The Grafana role to assign to users with this
                           MTO role.
                         enum:

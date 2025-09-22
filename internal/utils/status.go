@@ -48,7 +48,7 @@ func FindCond(conds []metav1.Condition, typ string) *metav1.Condition {
 
 func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, string, string) {
 	auth := FindCond(conds, extv1alpha1.CondAuthConfigured)
-	ten := FindCond(conds, extv1alpha1.CondTenantsReconciled)
+	ten := FindCond(conds, extv1alpha1.CondReconciled)
 
 	if auth == nil || ten == nil || auth.Status == metav1.ConditionUnknown || ten.Status == metav1.ConditionUnknown {
 		return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
@@ -56,7 +56,7 @@ func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, string, str
 	if auth.Status == metav1.ConditionTrue && ten.Status == metav1.ConditionTrue {
 		return metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "All dependencies healthy."
 	}
-	if (auth != nil && auth.Reason == extv1alpha1.ReasonError) || (ten != nil && ten.Reason == extv1alpha1.ReasonError) {
+	if (auth.Reason == extv1alpha1.ReasonError) || (ten.Reason == extv1alpha1.ReasonError) {
 		return metav1.ConditionFalse, extv1alpha1.ReasonError, "Dependency error."
 	}
 	return metav1.ConditionFalse, extv1alpha1.ReasonWaitingDependencies, "Dependencies not ready."

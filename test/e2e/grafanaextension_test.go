@@ -34,9 +34,8 @@ import (
 func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
 	grafana := utils.NewGrafanaInstance(nil)
 
-	Expect(ge.Spec.Server.Url).To(Equal(grafana.GetUrl()))
+	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
 	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
-	Expect(ge.Spec.Server.AuthSecretRef.Name).To(Equal(grafana.GetSecretName()))
 
 	Expect(ge.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaAdmin))
 	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("owners-group"))
@@ -52,7 +51,9 @@ func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
 }
 
 func init() {
-	utils.RegisterSchemes(scheme.Scheme)
+	if err := extensionv1alpha1.AddToScheme(scheme.Scheme); err != nil {
+		panic(err)
+	}
 }
 
 const namespace = "mto-extension-grafana-system"
@@ -60,7 +61,7 @@ const namespace = "mto-extension-grafana-system"
 var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 	var (
 		//log       = logf.Log.WithName("e2e-grafanaextension")
-		k8sCli    testutils.K8SCli
+		k8sCli    testutils.K8SClient
 		extension *utils.GrafanaExtension
 		grafana   *utils.GrafanaInstance
 	)

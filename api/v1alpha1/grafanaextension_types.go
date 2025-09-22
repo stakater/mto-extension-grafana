@@ -29,15 +29,12 @@ type SecretRef struct {
 
 // Reference to the Grafana server details
 type ServerSpec struct {
-	// Url of the Grafana server
+	// Name of the Grafana instance
 	// +required
-	Url string `json:"url,omitempty"`
-	// Namespace where the secret containing Grafana authentication details is located
+	Name string `json:"name,omitempty"`
+	// Namespace of the Grafana instance.
 	// +required
 	Namespace string `json:"namespace,omitempty"`
-	// Reference to the secret containing Grafana authentication details
-	// +required
-	AuthSecretRef *SecretRef `json:"authSecretRef"`
 }
 
 // Define the SSO configuration directly within the custom resource when mode is set to 'inline'.
@@ -100,18 +97,17 @@ type SsoSpec struct {
 	Mode ClusterModeType `json:"mode"`
 	// Reference to a Kubernetes secret within the same namespace containing the configuration when mode is set to 'secret'.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:io.kubernetes:Secret","urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:secret"}
-	SecretRef *SecretRef `json:"secretRef"`
+	SecretRef SecretRef `json:"secretRef,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:inline"}
-	Idp *Inline `json:"idp"`
+	Idp Inline `json:"idp,omitempty"`
 }
 
 // Patterns is a list of role patterns to match against the claim value.
 type TenantRoleMappingEntry struct {
 	// The Grafana role to assign to users with this MTO role.
 	// +optional
-	// +default="tenant-{{ .tenant }}-{{ .role }}s"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Grafana Role"
-	GrafanaRole *GrafanaRoleType `json:"grafanaRole,omitempty"`
+	GrafanaRole GrafanaRoleType `json:"grafanaRole,omitempty"`
 	// The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 	//
 	// +optional
@@ -125,25 +121,24 @@ type TenantRoleMapping struct {
 	// Admin is where you assign which users that shall receive the Grafana 'GrafanaAdmin' role.
 	//
 	// +optional
-	// +default="admin"
-	Admin *TenantRoleMappingEntry `json:"admin,omitempty"`
+	Admin TenantRoleMappingEntry `json:"admin,omitempty"`
 	// Owner is where you assign which users that shall receive the Grafana 'Admin' role.
 	//
 	// +optional
-	Owner *TenantRoleMappingEntry `json:"owner,omitempty"`
+	Owner TenantRoleMappingEntry `json:"owner,omitempty"`
 	// Editor is is where you assign which users that shall receive the Grafana 'Editor' role.
 	//
 	// +optional
-	Editor *TenantRoleMappingEntry `json:"editor,omitempty"`
+	Editor TenantRoleMappingEntry `json:"editor,omitempty"`
 	// Viewer is where you assign which users that shall receive the Grafana 'Viewer' role.
 	//
 	// +optional
-	Viewer *TenantRoleMappingEntry `json:"viewer,omitempty"`
+	Viewer TenantRoleMappingEntry `json:"viewer,omitempty"`
 
 	// +default="highest"
-	TieBreakStrategy *TieBreakStrategyType `json:"tieBreakStrategy,omitempty"`
+	TieBreakStrategy TieBreakStrategyType `json:"tieBreakStrategy,omitempty"`
 	// +default="deny"
-	Fallback *FallbackStrategyType `json:"fallback,omitempty"`
+	Fallback FallbackStrategyType `json:"fallback,omitempty"`
 }
 
 // Additional configuration for scaffolding resources.
@@ -151,7 +146,7 @@ type ScaffoldingSpec struct {
 	// +optional
 	// +default="OnAnnotation"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Scaffolding Mode"
-	Mode *ScaffoldingModeType `json:"mode,omitempty"`
+	Mode ScaffoldingModeType `json:"mode,omitempty"`
 	// Annotations to add to the namespaces created for tenants when scaffolding mode is set to 'scaffold-with-tenant' or 'scaffold-with-tenant-and-role-mapping'.
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Namespace Annotations"
@@ -160,17 +155,17 @@ type ScaffoldingSpec struct {
 
 type GrafanaExtensionSpec struct {
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	Server *ServerSpec `json:"server,omitempty"`
+	Server ServerSpec `json:"server,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	Sso *SsoSpec `json:"sso,omitempty"`
+	Sso SsoSpec `json:"sso,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	TenantRoleMapping *TenantRoleMapping `json:"tenantRoleMapping,omitempty"`
+	TenantRoleMapping TenantRoleMapping `json:"tenantRoleMapping,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Scaffolding Configuration"
-	Scaffolding *ScaffoldingSpec `json:"scaffolding,omitempty"`
+	Scaffolding ScaffoldingSpec `json:"scaffolding,omitempty"`
 	// +optional
 	// +default="Delete"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	DeletionPolicy *DeletionPolicyType `json:"deletionPolicy,omitempty"`
+	DeletionPolicy DeletionPolicyType `json:"deletionPolicy,omitempty"`
 }
 
 type StatusDetails struct {

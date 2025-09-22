@@ -2,12 +2,13 @@ package v1alpha1
 
 // Condition types for OpenBaoExtension.
 const (
+	CondInvalid               = "Error"
+	CondReconciled            = "Reconciled"
 	CondReady                 = "Ready"
 	CondAuthConfigured        = "AuthConfigured"
 	CondOrgsConfigured        = "OrganisationsConfigured"
 	CondDatasourcesConfigured = "DatasourcesConfigured"
 	CondDashboardsConfigured  = "DashboardsConfigured"
-	CondTenantsReconciled     = "TenantsReconciled"
 )
 
 // Standard reasons used across controllers when setting conditions.

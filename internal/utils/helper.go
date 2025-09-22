@@ -29,7 +29,7 @@ func GetSsoDetails(c client.Client, ctx context.Context, ext *extv1alpha1.Grafan
 			RedirectURI:  string(secret.Data["RedirectURI"]),
 		}
 	case extv1alpha1.ClusterModeInline:
-		o = ext.Spec.Sso.Idp
+		o = &ext.Spec.Sso.Idp
 	case extv1alpha1.ClusterModeDisabled:
 		o = &extv1alpha1.Inline{}
 	default:

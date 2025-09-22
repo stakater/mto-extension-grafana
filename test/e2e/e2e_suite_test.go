@@ -22,11 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	controller "github.com/stakater-ab/mto-extension-grafana/internal/controller"
-	"github.com/stakater-ab/mto-extension-grafana/test/utils"
 )
-
-var testEnv utils.TestEnvironment
 
 // Run e2e tests using the Ginkgo runner.
 func TestE2E(t *testing.T) {
@@ -34,14 +30,3 @@ func TestE2E(t *testing.T) {
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting mto-extension-grafana suite\n")
 	RunSpecs(t, "e2e suite")
 }
-
-var _ = BeforeSuite(func() {
-	testEnv = utils.NewTestEnvironment()
-	By("bootstrapping test environment")
-	err := testEnv.SetUp(func() []any {
-		return []any{
-			controller.GrafanaExtensionReconciler{},
-		}
-	})
-	Expect(err).NotTo(HaveOccurred())
-})

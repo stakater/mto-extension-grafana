@@ -312,27 +312,70 @@ func (c *httpClient) GetHealth() error {
 
 // DELETE /api/orgs/:orgId
 func (c *httpClient) DeleteOrganization(orgId int) error {
-	return nil
+	req, err := c.authReq("DELETE", fmt.Sprintf("/api/orgs/%d", orgId), nil)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(req, true)
+	return err
 }
 
 // POST /api/orgs
 func (c *httpClient) CreateOrganization(payload any) error {
-	return nil
+	req, err := c.authReq("POST", "/api/orgs", payload)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(req, true)
+	return err
 }
 
 // PUT /api/orgs/:orgId
 func (c *httpClient) UpdateOrganization(orgId int) error {
-	return nil
+	// This method should accept a payload, but the signature does not. Add if needed.
+	req, err := c.authReq("PUT", fmt.Sprintf("/api/orgs/%d", orgId), nil)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(req, true)
+	return err
 }
 
 // GET /api/org/:orgId
 func (c *httpClient) GetOrganization(orgId int) (*GrafanaOrganization, error) {
-	return nil, nil
+	req, err := c.authReq("GET", fmt.Sprintf("/api/org/%d", orgId), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req, true)
+	if err != nil {
+		return nil, err
+	}
+	var org GrafanaOrganization
+	err = json.Unmarshal(resp, &org)
+	if err != nil {
+		return nil, err
+	}
+	return &org, nil
 }
 
 // GET /api/orgs?perpage=10&page=1
 func (c *httpClient) GetAllOrganizations(provider string) (*[]GrafanaOrganization, error) {
-	return nil, nil
+	// provider is not used in the API path, but could be used for filtering if needed
+	req, err := c.authReq("GET", "/api/orgs?perpage=100&page=1", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req, true)
+	if err != nil {
+		return nil, err
+	}
+	var orgs []GrafanaOrganization
+	err = json.Unmarshal(resp, &orgs)
+	if err != nil {
+		return nil, err
+	}
+	return &orgs, nil
 }
 
 // --- SSO Settings ---
@@ -435,35 +478,99 @@ func (c *httpClient) DeleteDatasource(uid string) error {
 
 // PUT /api/datasources/uid/:uid
 func (c *httpClient) UpdateDatasource(uid string, payload any) error {
-	return nil
+	var (
+		req *http.Request
+		err error
+	)
+	if uid == "" {
+		// Create new datasource
+		req, err = c.authReq("POST", "/api/datasources", payload)
+	} else {
+		// Update existing datasource
+		req, err = c.authReq("PUT", "/api/datasources/uid/"+uid, payload)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = c.do(req, true)
+	return err
 }
 
 // GET /api/datasources/uid/:uid
 func (c *httpClient) GetDatasource(uid string) (*GrafanaDataSource, error) {
-	return nil, nil
+	req, err := c.authReq("GET", "/api/datasources/uid/"+uid, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req, true)
+	if err != nil {
+		return nil, err
+	}
+	var ds GrafanaDataSource
+	err = json.Unmarshal(resp, &ds)
+	if err != nil {
+		return nil, err
+	}
+	return &ds, nil
 }
 
 // GET /api/datasources
 func (c *httpClient) GetAllDatasources() (*[]GrafanaDataSource, error) {
-	return nil, nil
+	req, err := c.authReq("GET", "/api/datasources", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req, true)
+	if err != nil {
+		return nil, err
+	}
+	var datasources []GrafanaDataSource
+	err = json.Unmarshal(resp, &datasources)
+	if err != nil {
+		return nil, err
+	}
+	return &datasources, nil
 }
 
 // --- Dashboards ---
 
 // DELETE /api/dashboards/uid/:uid
 func (c *httpClient) DeleteDashboard(uid string) error {
-	return nil
+	req, err := c.authReq("DELETE", "/api/dashboards/uid/"+uid, nil)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(req, true)
+	return err
 }
 
 // POST /api/dashboards/db
 // Creates a new dashboard or updates an existing dashboard.
 func (c *httpClient) CreateUpdateDashboards(payload any) error {
-	return nil
+	req, err := c.authReq("POST", "/api/dashboards/db", payload)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(req, true)
+	return err
 }
 
 // GET /api/dashboards/uid/:uid
 func (c *httpClient) GetDashboard(uid string) (*GrafanaDashboard, error) {
-	return &GrafanaDashboard{}, nil
+	req, err := c.authReq("GET", "/api/dashboards/uid/"+uid, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req, true)
+	if err != nil {
+		return nil, err
+	}
+	var dashboard GrafanaDashboard
+	err = json.Unmarshal(resp, &dashboard)
+	if err != nil {
+		return nil, err
+	}
+	return &dashboard, nil
 }
 
 // GET /api/search/
@@ -481,5 +588,23 @@ func (c *httpClient) GetDashboard(uid string) (*GrafanaDashboard, error) {
 //     limit param acts as page size.
 //     Only available in Grafana v6.2+.
 func (c *httpClient) GetAllDashboards(searchType GrafanaSearchType, query string) (*[]GrafanaDashboard, error) {
-	return nil, nil
+	// Compose query string
+	q := fmt.Sprintf("/api/search/?type=%s", string(searchType))
+	if query != "" {
+		q += "&query=" + query
+	}
+	req, err := c.authReq("GET", q, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req, true)
+	if err != nil {
+		return nil, err
+	}
+	var dashboards []GrafanaDashboard
+	err = json.Unmarshal(resp, &dashboards)
+	if err != nil {
+		return nil, err
+	}
+	return &dashboards, nil
 }

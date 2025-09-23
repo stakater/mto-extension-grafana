@@ -96,8 +96,10 @@ spec:
                           within the attributes map of OAuth2 ID token.
                         type: string
                       clientId:
+                        description: Client Id for OIDC/OAuth2
                         type: string
                       clientSecret:
+                        description: Client Secret for OIDC/OAuth2
                         type: string
                       emailAttributeName:
                         default: email:primary
@@ -115,6 +117,7 @@ spec:
                           from the returned OAuth2 token.
                         type: string
                       issuer:
+                        description: URL to OIDC provider
                         type: string
                       loginAttributePath:
                         default: preferred_username
@@ -127,6 +130,8 @@ spec:
                           lookup from the user ID token.
                         type: string
                       redirectUri:
+                        description: Public acccessible URL to Grafana instance with
+                          the appended path `/login/generic_oauth`
                         type: string
                       scope:
                         default: openid email profile groups offline_access
@@ -135,6 +140,11 @@ spec:
                       tokenUrl:
                         default: '{{ issuer }}/dex/token'
                         type: string
+                    required:
+                    - clientId
+                    - clientSecret
+                    - issuer
+                    - redirectUri
                     type: object
                   mode:
                     default: secret
@@ -148,8 +158,9 @@ spec:
                     - disabled
                     type: string
                   secretRef:
-                    description: Reference to a Kubernetes secret within the same
-                      namespace containing the configuration when mode is set to 'secret'.
+                    description: Reference to a Kubernetes secret within **the same
+                      namespace as the extension** containing the configuration when
+                      mode is set to 'secret'.
                     properties:
                       name:
                         description: Name of the secret containing Grafana authentication

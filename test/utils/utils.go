@@ -275,9 +275,9 @@ func UninstallGrafanaOperator() {
 
 // InstallGrafana installs the grafana bundle.
 func InstallGrafana() error {
-	g := utils.NewGrafanaInstance(nil)
+	g := utils.NewGrafanaInstance()
 	cli := NewK8SCli()
-	if _, err := cli.Create(g.GetFilePath(), "").InNamespace(g.GetNamespace()).Do(); err != nil {
+	if _, err := cli.Create(g.GetFilePath(""), "").InNamespace(g.GetNamespace()).Do(); err != nil {
 		warnError(err)
 		return err
 	}
@@ -303,8 +303,8 @@ func InstallGrafana() error {
 
 // UninstallGrafana uninstalls the grafana bundle.
 func UninstallGrafana() {
-	g := utils.NewGrafanaInstance(nil)
-	if _, err := NewK8SCli().Delete(g.GetFilePath(), "").InNamespace(g.GetNamespace()).Do(); err != nil {
+	g := utils.NewGrafanaInstance()
+	if _, err := NewK8SCli().Delete(g.GetFilePath(""), "").InNamespace(g.GetNamespace()).Do(); err != nil {
 		warnError(err)
 	}
 }
@@ -313,7 +313,7 @@ func UninstallGrafana() {
 
 // InstallGrafanaExtension installs the extension bundle.
 func InstallGrafanaExtension(mode string) error {
-	g := utils.NewGrafanaExtensionInstance(nil)
+	g := utils.NewGrafanaExtensionInstance()
 	cli := NewK8SCli()
 	if _, err := cli.Create(g.GetFilePath(mode), "").InNamespace(g.GetNamespace()).Do(); err != nil {
 		warnError(err)
@@ -325,7 +325,7 @@ func InstallGrafanaExtension(mode string) error {
 
 // UninstallGrafanaExtension uninstalls the extension bundle.
 func UninstallGrafanaExtension(mode string) {
-	g := utils.NewGrafanaExtensionInstance(nil)
+	g := utils.NewGrafanaExtensionInstance()
 	if _, err := NewK8SCli().Delete(g.GetFilePath(mode), "").InNamespace(g.GetNamespace()).Do(); err != nil {
 		warnError(err)
 	}

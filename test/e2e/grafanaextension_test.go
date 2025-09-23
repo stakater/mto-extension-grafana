@@ -32,7 +32,7 @@ import (
 )
 
 func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
-	grafana := utils.NewGrafanaInstance(nil)
+	grafana := utils.NewGrafanaInstance()
 
 	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
 	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
@@ -62,8 +62,8 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 	var (
 		//log       = logf.Log.WithName("e2e-grafanaextension")
 		k8sCli    testutils.K8SClient
-		extension *utils.GrafanaExtension
-		grafana   *utils.GrafanaInstance
+		extension utils.Application
+		grafana   utils.Application
 	)
 
 	BeforeAll(func() {
@@ -175,8 +175,8 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 		//ctx := testEnv.Context()
 
 		BeforeAll(func() {
-			extension = utils.NewGrafanaExtensionInstance(nil)
-			grafana = utils.NewGrafanaInstance(nil)
+			extension = utils.NewGrafanaExtensionInstance()
+			grafana = utils.NewGrafanaInstance()
 
 			By("creating grafana operator namespace")
 			_, err := testutils.NewK8SCli().Create("ns", "grafana-operator").Do()
@@ -195,12 +195,12 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 			By("setting up API client")
 			secret, err := testutils.GetSecret(grafana.GetSecretName(), grafana.GetNamespace())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(secret.Data[grafana.GetAdminUserKey()]).NotTo(BeEmpty())
-			Expect(secret.Data[grafana.GetAdminPasswordKey()]).NotTo(BeEmpty())
+			Expect(secret.Data[utils.GrafanaAdminUserKey]).NotTo(BeEmpty())
+			Expect(secret.Data[utils.GrafanaAdminPasswordKey]).NotTo(BeEmpty())
 			api = apiclient.NewHTTPClient(
 				fmt.Sprintf("http://localhost:%d", localPort),
-				string(secret.Data[grafana.GetAdminUserKey()]),
-				string(secret.Data[grafana.GetAdminPasswordKey()]))
+				string(secret.Data[utils.GrafanaAdminUserKey]),
+				string(secret.Data[utils.GrafanaAdminPasswordKey]))
 
 			By("see if Grafana service is up")
 			_, err = testutils.NewK8SCli().
@@ -216,7 +216,7 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 				"service/"+grafana.GetName()+"-service",
 				grafana.GetNamespace(),
 				13000,
-				grafana.GetPort(),
+				grafana.GetServicePort(),
 			)
 			portForward.Start()
 		})

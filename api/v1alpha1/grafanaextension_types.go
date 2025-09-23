@@ -20,6 +20,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+type OperatorReconcileVars struct {
+	Idp Inline `json:"idp,omitempty"`
+}
+
 // Reference to a Kubernetes secret in the same namespace containing one or more key/value pairs.
 type SecretRef struct {
 	// Name of the secret containing Grafana authentication details
@@ -39,10 +43,22 @@ type ServerSpec struct {
 
 // Define the SSO configuration directly within the custom resource when mode is set to 'inline'.
 type Inline struct {
-	Issuer       string `json:"issuer,omitempty"`
-	ClientID     string `json:"clientId,omitempty"`
+	// URL to OIDC provider
+	// +required
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	Issuer string `json:"issuer,omitempty"`
+	// Client Id for OIDC/OAuth2
+	// +required
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	ClientID string `json:"clientId,omitempty"`
+	// Client Secret for OIDC/OAuth2
+	// +required
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	ClientSecret string `json:"clientSecret,omitempty"`
-	RedirectURI  string `json:"redirectUri,omitempty"`
+	// Public acccessible URL to Grafana instance with the appended path `/login/generic_oauth`
+	// +required
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	RedirectURI string `json:"redirectUri,omitempty"`
 
 	// List of comma- or space-separated OAuth2 scopes.
 	// +optional
@@ -95,7 +111,7 @@ type SsoSpec struct {
 	// +default="secret"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	Mode ClusterModeType `json:"mode"`
-	// Reference to a Kubernetes secret within the same namespace containing the configuration when mode is set to 'secret'.
+	// Reference to a Kubernetes secret within **the same namespace as the extension** containing the configuration when mode is set to 'secret'.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:io.kubernetes:Secret","urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:secret"}
 	SecretRef SecretRef `json:"secretRef,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:inline"}

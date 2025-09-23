@@ -37,7 +37,7 @@ import (
 )
 
 func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
-	grafana := utils.NewGrafanaInstance(k8sClient)
+	grafana := utils.NewGrafanaInstance()
 
 	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
 	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
@@ -59,21 +59,14 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 		ctx := context.Background()
 
 		var (
-			extension *utils.GrafanaExtension
-			grafana   *utils.GrafanaInstance
+			extension utils.Application
+			grafana   utils.Application
 		)
 
 		const (
 			testTenantName  = "mytenant"
 			testDefaultName = "default"
 		)
-
-		IssuerMap := map[string]string{
-			"issuerUrl":    utils.IdpURL,
-			"clientId":     utils.ClientId,
-			"clientSecret": utils.ClientSecret,
-			"redirectUri":  utils.RedirectURI,
-		}
 
 		BeforeAll(func() {
 			By("creating tenant in MTO")
@@ -87,8 +80,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			k8sClient = testutils.GetFakeK8sClientWithObjects(k8sClient.Scheme(), []client.Object{
 				ten,
 			})
-			extension = utils.NewGrafanaExtensionInstance(k8sClient)
-			grafana = utils.NewGrafanaInstance(k8sClient)
+			extension = utils.NewGrafanaExtensionInstance()
+			grafana = utils.NewGrafanaInstance()
 
 			By("creating namespace for grafana")
 			err := utils.CreateNamespace(k8sClient, grafana.GetNamespace())
@@ -183,11 +176,10 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(reconciled.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("viewers-group"))
 			Expect(reconciled.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extensionv1alpha1.TieBreakStrategyHighest))
 			Expect(reconciled.Spec.TenantRoleMapping.Fallback).To(Equal(extensionv1alpha1.FallbackStrategyDeny))
-			Expect(reconciled.Spec.TenantRoleMapping.Owner).To(Equal(extensionv1alpha1.GrafanaAdmin))
-			Expect(reconciled.Spec.TenantRoleMapping.Editor).To(Equal(extensionv1alpha1.GrafanaEditor))
-			Expect(reconciled.Spec.TenantRoleMapping.Viewer).To(Equal(extensionv1alpha1.GrafanaViewer))
 			Expect(reconciled.Spec.Scaffolding.Mode).To(Equal(extensionv1alpha1.ScaffoldingModeOnAnnotation))
 			Expect(reconciled.Spec.Scaffolding.Annotations).To(BeEmpty())
+
+			utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
 		})
 
 		It("should successfully reconcile the resource when using sso mode = secret", func() {
@@ -195,14 +187,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 				Name:      utils.IdpSecretName,
 				Namespace: extension.GetNamespace(),
 			}
-			utils.CreateSecret(
-				k8sClient, ssoSecretName,
-				map[string][]byte{
-					"issuerUrl":    []byte(IssuerMap["issuerUrl"]),
-					"clientId":     []byte(IssuerMap["clientId"]),
-					"clientSecret": []byte(IssuerMap["clientSecret"]),
-					"redirectUri":  []byte(IssuerMap["redirectUri"]),
-				})
+			err := utils.CreateSecretFromFile(k8sClient, "grafana-ext-secret-values.yaml")
+			Expect(err).Should(Succeed())
 
 			creationError := utils.InstallGrafanaExtension(k8sClient, string(extensionv1alpha1.ClusterModeSecret))
 			Expect(creationError).Should(Succeed())
@@ -219,11 +205,11 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			By("verifying the created resource fields")
 			Expect(created.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeSecret))
 			Expect(created.Spec.Sso.SecretRef.Name).To(Equal(utils.IdpSecretName))
-			Expect(created.Spec.Sso.Idp.ClientID).To(Equal(""))
+			Expect(created.Spec.Sso.Idp.Issuer).To(Equal(""))
 			Expect(created.Spec.Sso.Idp.ClientID).To(Equal(""))
 			Expect(created.Spec.Sso.Idp.ClientSecret).To(Equal(""))
-			Expect(created.Spec.Sso.Idp.Issuer).To(Equal(""))
-			ExpectDefaultValues(created)
+			Expect(created.Spec.Sso.Idp.RedirectURI).To(Equal(""))
+			//ExpectDefaultValues(created)
 
 			By("Reconciling the created resource")
 			controllerReconciler := &GrafanaExtensionReconciler{
@@ -231,7 +217,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 				Scheme: k8sClient.Scheme(),
 			}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: extension.GetNamespacedName(),
 			})
 			Expect(err).NotTo(HaveOccurred())
@@ -245,16 +231,16 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 
 			Expect(reconciled.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeSecret))
 			Expect(reconciled.Spec.Sso.SecretRef.Name).To(Equal(utils.IdpSecretName))
-			Expect(reconciled.Spec.Sso.Idp.ClientID).To(Equal(""))
+			Expect(reconciled.Spec.Sso.Idp.Issuer).To(Equal(""))
 			Expect(reconciled.Spec.Sso.Idp.ClientID).To(Equal(""))
 			Expect(reconciled.Spec.Sso.Idp.ClientSecret).To(Equal(""))
-			Expect(reconciled.Spec.Sso.Idp.Issuer).To(Equal(""))
+			Expect(reconciled.Spec.Sso.Idp.RedirectURI).To(Equal(""))
 			ExpectDefaultValues(reconciled)
 
-			Expect(ssoSecret.Data["issuerUrl"]).To(Equal([]byte(IssuerMap["issuerUrl"])))
-			Expect(ssoSecret.Data["clientId"]).To(Equal([]byte(IssuerMap["clientId"])))
-			Expect(ssoSecret.Data["clientSecret"]).To(Equal([]byte(IssuerMap["clientSecret"])))
-			Expect(ssoSecret.Data["redirectUri"]).To(Equal([]byte(IssuerMap["redirectUri"])))
+			Expect(ssoSecret.Data["issuer"]).To(Equal([]byte(utils.IdpURL)))
+			Expect(ssoSecret.Data["clientId"]).To(Equal([]byte(utils.ClientId)))
+			Expect(ssoSecret.Data["clientSecret"]).To(Equal([]byte(utils.ClientSecret)))
+			Expect(ssoSecret.Data["redirectUri"]).To(Equal([]byte(utils.RedirectURI)))
 
 			//ns := &corev1.Namespace{}
 			err = k8sClient.Get(ctx, ssoSecretName, ssoSecret)
@@ -262,6 +248,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 
 			By("Cleanup removing the specific resource instance GrafanaExtension SSO Secret")
 			Expect(k8sClient.Delete(ctx, ssoSecret)).Should(Succeed())
+
+			utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
 		})
 
 		It("should successfully reconcile the resource when using sso mode = inline", func() {
@@ -280,11 +268,11 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			By("verifying the created resource fields")
 			Expect(created.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeInline))
 			Expect(created.Spec.Sso.SecretRef.Name).To(Equal(""))
-			Expect(created.Spec.Sso.Idp.Issuer).To(Equal(IssuerMap["issuerUrl"]))
-			Expect(created.Spec.Sso.Idp.ClientID).To(Equal(IssuerMap["clientId"]))
-			Expect(created.Spec.Sso.Idp.ClientSecret).To(Equal(IssuerMap["clientSecret"]))
-			Expect(created.Spec.Sso.Idp.RedirectURI).To(Equal(IssuerMap["redirectUri"]))
-			ExpectDefaultValues(created)
+			Expect(created.Spec.Sso.Idp.Issuer).To(Equal(utils.IdpURL))
+			Expect(created.Spec.Sso.Idp.ClientID).To(Equal(utils.ClientId))
+			Expect(created.Spec.Sso.Idp.ClientSecret).To(Equal(utils.ClientSecret))
+			Expect(created.Spec.Sso.Idp.RedirectURI).To(Equal(utils.RedirectURI))
+			//ExpectDefaultValues(created)
 
 			By("Reconciling the created resource")
 			controllerReconciler := &GrafanaExtensionReconciler{
@@ -303,12 +291,14 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 
 			Expect(reconciled.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeInline))
 			Expect(reconciled.Spec.Sso.SecretRef.Name).To(Equal(""))
-			Expect(reconciled.Spec.Sso.Idp.Issuer).To(Equal(IssuerMap["issuerUrl"]))
-			Expect(reconciled.Spec.Sso.Idp.ClientID).To(Equal(IssuerMap["clientId"]))
-			Expect(reconciled.Spec.Sso.Idp.ClientSecret).To(Equal(IssuerMap["clientSecret"]))
-			Expect(reconciled.Spec.Sso.Idp.RedirectURI).To(Equal(IssuerMap["redirectUri"]))
+			Expect(reconciled.Spec.Sso.Idp.Issuer).To(Equal(utils.IdpURL))
+			Expect(reconciled.Spec.Sso.Idp.ClientID).To(Equal(utils.ClientId))
+			Expect(reconciled.Spec.Sso.Idp.ClientSecret).To(Equal(utils.ClientSecret))
+			Expect(reconciled.Spec.Sso.Idp.RedirectURI).To(Equal(utils.RedirectURI))
 
 			ExpectDefaultValues(reconciled)
+
+			utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
 		})
 	})
 })

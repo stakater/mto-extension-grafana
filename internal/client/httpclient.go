@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
-	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -175,18 +174,6 @@ type httpClient struct {
 	username string
 	password string
 	log      logr.Logger
-}
-
-func NewHTTPClientFromGrafana(g *utils.GrafanaInstance) *httpClient {
-	username, err := g.GetApiUsername()
-	if err != nil {
-		panic(err)
-	}
-	password, err := g.GetApiPassword()
-	if err != nil {
-		panic(err)
-	}
-	return NewHTTPClient(g.GetUrl(), username, password)
 }
 
 func NewHTTPClient(baseUrl, username, password string) *httpClient {

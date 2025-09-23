@@ -15,8 +15,8 @@ import (
 // sets it, and stamps ObservedGeneration.
 func RecomputeReadyInPlace(ext *extv1alpha1.GrafanaExtension) {
 	s, reason, msg := ComputeReady(ext.Status.Conditions)
-	SetCond(&ext.Status.Conditions, extv1alpha1.CondReady, s, reason, msg)
-	if c := FindCond(ext.Status.Conditions, extv1alpha1.CondReady); c != nil {
+	SetCond(&ext.Status.Conditions, extv1alpha1.OperatorStageReady, s, reason, msg)
+	if c := FindCond(ext.Status.Conditions, extv1alpha1.OperatorStageReady); c != nil {
 		c.ObservedGeneration = ext.GetGeneration()
 	}
 }
@@ -33,31 +33,42 @@ func RecomputeReadyAndPatch(ctx context.Context, c client.Client, key types.Name
 }
 
 // SetCond updates or inserts a metav1.Condition.
-func SetCond(conds *[]metav1.Condition, typ string, st metav1.ConditionStatus, reason, msg string) {
-	meta.SetStatusCondition(conds, metav1.Condition{
-		Type:    typ,
+func SetCond(conds *[]metav1.Condition, conditionType extv1alpha1.OperatorStageName, st metav1.ConditionStatus, reasonType extv1alpha1.OperatorReason, msg string) bool {
+	return meta.SetStatusCondition(conds, metav1.Condition{
+		Type:    string(conditionType),
 		Status:  st,
-		Reason:  reason,
+		Reason:  string(reasonType),
 		Message: msg,
 	})
 }
 
-func FindCond(conds []metav1.Condition, typ string) *metav1.Condition {
-	return meta.FindStatusCondition(conds, typ)
+func FindCond(conds []metav1.Condition, conditionType extv1alpha1.OperatorStageName) *metav1.Condition {
+	return meta.FindStatusCondition(conds, string(conditionType))
 }
 
-func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, string, string) {
-	auth := FindCond(conds, extv1alpha1.CondAuthConfigured)
-	ten := FindCond(conds, extv1alpha1.CondReconciled)
+func RemoveCond(conds *[]metav1.Condition, conditionType extv1alpha1.OperatorStageName) bool {
+	return meta.RemoveStatusCondition(conds, string(conditionType))
+}
 
-	if auth == nil || ten == nil || auth.Status == metav1.ConditionUnknown || ten.Status == metav1.ConditionUnknown {
+func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, extv1alpha1.OperatorReason, string) {
+	operatorConfig := FindCond(conds, extv1alpha1.OperatorStageOperatorConfig)
+	grafanaConfig := FindCond(conds, extv1alpha1.OperatorStageGrafanaConfig)
+	orgs := FindCond(conds, extv1alpha1.OperatorStageOrganisations)
+	dash := FindCond(conds, extv1alpha1.OperatorStageSyncDatasources)
+	data := FindCond(conds, extv1alpha1.OperatorStageSyncDashboards)
+
+	if operatorConfig == nil || grafanaConfig == nil || orgs == nil || dash == nil || data == nil {
 		return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
 	}
-	if auth.Status == metav1.ConditionTrue && ten.Status == metav1.ConditionTrue {
+	if operatorConfig.Status == metav1.ConditionUnknown || grafanaConfig.Status == metav1.ConditionUnknown || orgs.Status == metav1.ConditionUnknown || dash.Status == metav1.ConditionUnknown || data.Status == metav1.ConditionUnknown {
+		return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
+	}
+	if operatorConfig.Status == metav1.ConditionTrue || grafanaConfig.Status == metav1.ConditionTrue || orgs.Status == metav1.ConditionTrue || dash.Status == metav1.ConditionTrue || data.Status == metav1.ConditionTrue {
 		return metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "All dependencies healthy."
 	}
-	if (auth.Reason == extv1alpha1.ReasonError) || (ten.Reason == extv1alpha1.ReasonError) {
+	if operatorConfig.Reason == string(extv1alpha1.ReasonError) || grafanaConfig.Reason == string(extv1alpha1.ReasonError) || orgs.Reason == string(extv1alpha1.ReasonError) || dash.Reason == string(extv1alpha1.ReasonError) || data.Reason == string(extv1alpha1.ReasonError) {
 		return metav1.ConditionFalse, extv1alpha1.ReasonError, "Dependency error."
 	}
+
 	return metav1.ConditionFalse, extv1alpha1.ReasonWaitingDependencies, "Dependencies not ready."
 }

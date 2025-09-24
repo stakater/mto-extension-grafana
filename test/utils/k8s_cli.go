@@ -173,7 +173,12 @@ func (p *k8SPortforward) Start() *k8SPortforward {
 		p.utils.log.Error(err, "failed to start port-forward")
 	}
 	p.utils.log.Info("Started port-forward", "pid", p.cmd.Process.Pid)
-	go p.cmd.Wait()
+	go func() {
+		if err := p.cmd.Wait(); err != nil {
+			p.utils.log.Error(err, "command finished with error")
+		}
+	}()
+
 	return p
 }
 
@@ -186,7 +191,9 @@ func (p *k8SPortforward) Stop() *k8SPortforward {
 		p.utils.log.Info("Port-forward is not running")
 		return p
 	}
-	p.cmd.Cancel()
+	if err := p.cmd.Cancel(); err != nil {
+		p.utils.log.Error(err, "cancel command failed")
+	}
 	p.utils.log.Info("Stopped port-forward", "pid", p.cmd.Process.Pid)
 	return p
 }

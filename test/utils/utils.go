@@ -45,6 +45,8 @@ const (
 		"releases/download/%s/kustomize-cluster_scoped.yaml"
 	//    "releases/latest/download/kustomize-cluster_scoped.yaml"
 	//    "releases/download/%s/kustomize-namespace_scoped.yaml"
+
+	strKind = "kind"
 )
 
 // --- Prometheus related utils ---
@@ -121,7 +123,7 @@ func UninstallCertManager() {
 
 // CreateKindClusterWithName creates a kind cluster
 func CreateKindClusterWithName() error {
-	cluster := "kind"
+	cluster := strKind
 	clusterConfig := "kind-config"
 
 	if v, ok := os.LookupEnv("KIND_CONFIG"); ok {
@@ -153,9 +155,17 @@ func CreateKindClusterWithName() error {
 			"- role: worker\n" +
 			"- role: worker"
 
-		defer os.Remove(f.Name()) // clean up
+		// clean up
+		defer func() {
+			if err := os.Remove(f.Name()); err != nil {
+				warnError(err)
+			}
+		}()
+
 		if _, err := f.Write([]byte(configData)); err != nil {
-			f.Close()
+			if err2 := f.Close(); err2 != nil {
+				warnError(err2)
+			}
 			return err
 		}
 		if err := f.Close(); err != nil {
@@ -168,7 +178,7 @@ func CreateKindClusterWithName() error {
 	}
 
 	kindOptions := []string{"create", "cluster", "--name", cluster, "--config", clusterConfig}
-	cmd := exec.Command("kind", kindOptions...)
+	cmd := exec.Command(strKind, kindOptions...)
 	_, err := Run(cmd)
 	return err
 }

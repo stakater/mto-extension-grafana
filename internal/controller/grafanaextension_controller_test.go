@@ -94,10 +94,10 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 
 		AfterAll(func() {
 			By("deleting namespace for grafana")
-			utils.DeleteNamespace(k8sClient, grafana.GetNamespace())
+			Expect(utils.DeleteNamespace(k8sClient, grafana.GetNamespace())).ShouldNot(HaveOccurred())
 
 			By("deleting namespace for extension")
-			utils.DeleteNamespace(k8sClient, extension.GetNamespace())
+			Expect(utils.DeleteNamespace(k8sClient, extension.GetNamespace())).ShouldNot(HaveOccurred())
 		})
 
 		/*
@@ -157,7 +157,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			reconciled := &extensionv1alpha1.GrafanaExtension{}
 			Expect(k8sClient.Get(ctx, extension.GetNamespacedName(), reconciled)).Should(Succeed())
 
-			fmt.Fprintf(GinkgoWriter, "RECONCILED:\n%+v\n", *reconciled)
+			_, err = fmt.Fprintf(GinkgoWriter, "RECONCILED:\n%+v\n", *reconciled)
+			Expect(err).NotTo(HaveOccurred())
 
 			Expect(reconciled.Spec.Server.Name).To(Equal(grafana.GetName()))
 			Expect(reconciled.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
@@ -179,7 +180,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(reconciled.Spec.Scaffolding.Mode).To(Equal(extensionv1alpha1.ScaffoldingModeOnAnnotation))
 			Expect(reconciled.Spec.Scaffolding.Annotations).To(BeEmpty())
 
-			utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
+			err = utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 
 		It("should successfully reconcile the resource when using sso mode = secret", func() {
@@ -249,7 +251,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			By("Cleanup removing the specific resource instance GrafanaExtension SSO Secret")
 			Expect(k8sClient.Delete(ctx, ssoSecret)).Should(Succeed())
 
-			utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
+			err = utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 
 		It("should successfully reconcile the resource when using sso mode = inline", func() {
@@ -298,7 +301,8 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 
 			ExpectDefaultValues(reconciled)
 
-			utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
+			err = utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 	})
 })

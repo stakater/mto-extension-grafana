@@ -190,7 +190,7 @@ func CreateSecretFromFile(k8sClient client.Client, name string) error {
 		return err
 	}
 
-	err = yaml.Unmarshal([]byte(data), &resource)
+	err = yaml.Unmarshal(data, &resource)
 	if err != nil {
 		return err
 	}
@@ -230,7 +230,7 @@ func InstallGrafana(k8sClient client.WithWatch, patchFns ...func(*grafanav1beta1
 		return err
 	}
 
-	err = yaml.Unmarshal([]byte(data), &ge)
+	err = yaml.Unmarshal(data, &ge)
 	if err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ func InstallGrafanaExtension(k8sClient client.WithWatch, mode string) error {
 		return err
 	}
 
-	err = yaml.Unmarshal([]byte(data), &ge)
+	err = yaml.Unmarshal(data, &ge)
 	if err != nil {
 		return err
 	}

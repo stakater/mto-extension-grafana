@@ -11,7 +11,7 @@ const (
 	ReasonError               OperatorReason = "Error"
 )
 
-// Condition types & Stages for GrafanaExtension Reconcilation.
+// Condition types & Stages for GrafanaExtension Reconciliation.
 type OperatorStageName string
 
 const (

@@ -24,6 +24,8 @@ type OperatorReconcileVars struct {
 	Idp Inline `json:"idp,omitempty"`
 }
 
+// --- Operator Spec Types ---
+
 // Reference to a Kubernetes secret in the same namespace containing one or more key/value pairs.
 type SecretRef struct {
 	// Name of the secret containing Grafana authentication details
@@ -126,9 +128,13 @@ type TenantRoleMappingEntry struct {
 	GrafanaRole GrafanaRoleType `json:"grafanaRole,omitempty"`
 	// The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 	//
+	// The pattern supports Go templating and the following variables are available:
+	// - `{{ .Tenant }}`: The tenant name.
+	// - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+	//
 	// +optional
-	// +default="tenant-{{ .tenant }}-{{ .role }}s"
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Claim Pattern"
+	// +default="tenant-{{ .Tenant }}-{{ .Role }}s"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Role Mapping Pattern"
 	Pattern string `json:"pattern,omitempty"`
 }
 
@@ -137,6 +143,8 @@ type TenantRoleMapping struct {
 	// Admin is where you assign which users that shall receive the Grafana 'GrafanaAdmin' role.
 	//
 	// +optional
+	// +default={"grafanaRole": "GrafanaServerAdmin", "pattern": "clusteradmin || cluster-admin"}
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Server Admin Role Mapping"
 	Admin TenantRoleMappingEntry `json:"admin,omitempty"`
 	// Owner is where you assign which users that shall receive the Grafana 'Admin' role.
 	//

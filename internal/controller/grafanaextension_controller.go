@@ -74,7 +74,9 @@ func (r *GrafanaExtensionReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		errorString := "failed to get current resource, there is no reason to continue"
 		log.Error(err, errorString)
 		utils.SetCondGen(ext, extv1alpha1.OperatorStageSetup, metav1.ConditionUnknown, extv1alpha1.ReasonError, errorString)
-		r.Status().Update(ctx, ext)
+		if err2 := r.Status().Update(ctx, ext); err2 != nil {
+			log.Error(err2, "failed to update status")
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -99,7 +101,9 @@ func (r *GrafanaExtensionReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
 			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
-			r.Status().Update(ctx, ext)
+			if err2 := r.Status().Update(ctx, ext); err2 != nil {
+				log.Error(err2, "failed to update status")
+			}
 
 			return ctrl.Result{}, fmt.Errorf("reconciler error in stage '%s': %w", stage, err)
 		}
@@ -108,7 +112,10 @@ func (r *GrafanaExtensionReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 
 	// All done.
-	utils.RecomputeReadyAndPatch(ctx, r.Client, req.NamespacedName)
+	if err := utils.RecomputeReadyAndPatch(ctx, r.Client, req.NamespacedName); err != nil {
+		log.Error(err, "failed to recompute ready and patch")
+	}
+
 	//utils.RecomputeReadyInPlace(ext)
 	//r.Status().Update(ctx, ext)
 

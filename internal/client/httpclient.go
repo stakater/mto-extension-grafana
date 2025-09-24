@@ -223,7 +223,11 @@ func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
 		return nil, err
 	}
 	c.log.Info("Got response", "headers", resp.Header, "body", resp.Body)
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			c.log.Error(err, "http response body close")
+		}
+	}()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err

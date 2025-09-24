@@ -19,6 +19,8 @@ package grafanaextension
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode"
 
 	//"k8s.io/apimachinery/pkg/runtime"
 
@@ -44,32 +46,31 @@ func getTenants(k8sClient client.Client) (*mto.TenantList, error) {
 }
 
 func findGrafanaInstance(k8sClient client.Client, ext *extensionv1alpha1.GrafanaExtension) (*grafanav1beta1.Grafana, error) {
-	grafana := grafanav1beta1.Grafana{}
-	grafanaList := grafanav1beta1.GrafanaList{}
+	grafana := &grafanav1beta1.Grafana{}
+	grafanaList := &grafanav1beta1.GrafanaList{}
 	opts := []client.ListOption{
 		client.InNamespace(ext.Spec.Server.Namespace),
 		client.MatchingLabels{"meta.name": ext.Spec.Server.Name},
 		//client.MatchingFields{"status.phase": "Running"},
 	}
-	err := k8sClient.List(context.TODO(), &grafanaList, opts...)
+	err := k8sClient.List(context.TODO(), grafanaList, opts...)
 	if err != nil || len(grafanaList.Items) == 0 {
 		return nil, err
 	}
 
 	for _, g := range grafanaList.Items {
 		if g.Name == ext.Spec.Server.Name && g.Namespace == ext.Spec.Server.Namespace {
-			grafana = g
+			grafana = &g
 		}
 	}
 	if grafana.Name == "" || grafana.Namespace == "" {
 		return nil, err
 	}
 
-	return &grafana, nil
+	return grafana, nil
 }
 
 func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.GrafanaExtension) (api.Client, error) {
-	grafana := &grafanav1beta1.Grafana{}
 	grafana, err := findGrafanaInstance(k8sClient, ext)
 	if grafana == nil || err != nil {
 		return nil, err
@@ -93,4 +94,12 @@ func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.GrafanaExtensi
 		return nil, fmt.Errorf("Go empty API Client")
 	}
 	return apiClient, nil
+}
+
+func trimStr(val string) string {
+	return strings.TrimFunc(val, unicode.IsSpace)
+}
+
+func trimBytes(val []byte) string {
+	return trimStr(string(val))
 }

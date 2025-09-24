@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,7 +31,6 @@ func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconc
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 
-	grafana := &grafanav1beta1.Grafana{}
 	grafana, err := findGrafanaInstance(r.client, cr)
 	if grafana == nil || err != nil {
 		log.V(1).Error(err, "failed to find Grafana resource, there is no reason to continue")

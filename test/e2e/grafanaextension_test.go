@@ -265,7 +265,8 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 
 		It("should set correct settings in Grafana when sso mode = disabled", func() {
 			By("Creating a GrafanaExtension instance")
-			testutils.InstallGrafanaExtension("disabled")
+			err := testutils.InstallGrafanaExtension("disabled")
+			Expect(err).NotTo(HaveOccurred())
 
 			By("Getting GrafanaExtension instance")
 			reconciled := &extensionv1alpha1.GrafanaExtension{}
@@ -287,7 +288,8 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 
 		It("should set correct settings in Grafana when sso mode = secret", func() {
 			By("Creating a GrafanaExtension instance")
-			testutils.InstallGrafanaExtension("secret")
+			err := testutils.InstallGrafanaExtension("secret")
+			Expect(err).NotTo(HaveOccurred())
 
 			By("Updating GrafanaInstance to trigger a reconciliation")
 			reconciled := &extensionv1alpha1.GrafanaExtension{}
@@ -309,7 +311,8 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 
 		It("should set correct settings in Grafana when sso mode = inline", func() {
 			By("Creating a GrafanaExtension instance")
-			testutils.InstallGrafanaExtension("inline")
+			err := testutils.InstallGrafanaExtension("inline")
+			Expect(err).NotTo(HaveOccurred())
 
 			By("Updating GrafanaInstance to trigger a reconciliation")
 			reconciled := &extensionv1alpha1.GrafanaExtension{}

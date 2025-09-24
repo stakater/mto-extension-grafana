@@ -3,7 +3,9 @@ package grafanaextension
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"text/template"
 
 	userv1 "github.com/openshift/api/user/v1"
 	//mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
@@ -13,13 +15,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	"github.com/stakater-ab/tenant-operator/api/v1beta3"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+const strOrgMappingFormat = "%s:%s:%s,"
 
 type GrafanaConfigReconciler struct {
 	client    client.Client
@@ -34,7 +39,6 @@ func NewGrafanaConfigReconciler(client client.Client) reconcilers.OperatorReconc
 
 func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaConfig")
-	grafana := &grafanav1beta1.Grafana{}
 	grafana, err := findGrafanaInstance(r.client, cr)
 	if grafana == nil || err != nil {
 		log.V(1).Error(err, "failed to find Grafana resource, there is no reason to continue")
@@ -53,6 +57,7 @@ func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 }
 
 func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alpha1.GrafanaExtension) error {
+
 	log := logf.FromContext(ctx)
 	sso, err := r.apiClient.GetSsoSettings("generic-oauth")
 	if err != nil {
@@ -70,102 +75,80 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		return err
 	}
 
-	mtoList, err := getTenants(r.client)
-	if err != nil {
-		return err
-	}
-
-	if len(mtoList.Items) == 0 {
-		log.V(1).Error(err, "failed to list Tenant resources, there is no reason to continue")
-		return err
-	}
-
-	if !isTruthful(sso.Settings["enabled"]) {
-		sso.Settings["enabled"] = "true"
-	}
-	if !isTruthful(sso.Settings["allow_sign_up"]) {
-		sso.Settings["allow_sign_up"] = "true"
-	}
-	if !isTruthful(sso.Settings["auto_login"]) {
-		sso.Settings["auto_login"] = "true"
-	}
-	if sso.Settings["name"] == "" {
-		sso.Settings["name"] = "Sign in with OAuth2"
-	}
-	if sso.Settings["client_id"] == "" {
-		sso.Settings["client_id"] = ssoDetails.ClientID
-	}
-	if sso.Settings["client_secret"] != "" {
-		sso.Settings["client_secret"] = ssoDetails.ClientSecret
-	}
-	if sso.Settings["scopes"] != "" {
-		sso.Settings["scopes"] = "openid email profile groups offline_access"
-	}
-	if !isTruthful(sso.Settings["allow_assign_grafana_admin"]) {
-		sso.Settings["allow_assign_grafana_admin"] = "true"
-	}
-	if !isTruthful(sso.Settings["use_refresh_token"]) {
-		sso.Settings["use_refresh_token"] = "true"
-	}
-	if sso.Settings["email_attribute_path"] != "email" {
-		sso.Settings["email_attribute_path"] = "email"
-	}
-	if sso.Settings["login_attribute_path"] != "preferred_username" {
-		sso.Settings["login_attribute_path"] = "preferred_username"
-	}
-	if sso.Settings["name_attribute_path"] != "full_name" {
-		sso.Settings["name_attribute_path"] = "full_name"
-	}
-	if sso.Settings["auth_url"] != ssoDetails.Issuer+"/dex/auth" {
-		sso.Settings["auth_url"] = ssoDetails.Issuer + "/dex/auth"
-	}
-	if sso.Settings["token_url"] != ssoDetails.Issuer+"/dex/token" {
-		sso.Settings["token_url"] = ssoDetails.Issuer + "/dex/token"
-	}
-	if sso.Settings["api_url"] != ssoDetails.Issuer+"/dex/api" {
-		sso.Settings["api_url"] = ssoDetails.Issuer + "/dex/api"
-	}
-	if !isTruthful(sso.Settings["role_attribute_strict"]) {
-		sso.Settings["role_attribute_strict"] = "true"
-	}
-	if !isTruthful(sso.Settings["auto_assign_org"]) {
-		sso.Settings["auto_assign_org"] = "true"
-	}
-	if sso.Settings["auto_assign_org_role"] != "" {
-		log.V(1).Error(nil, "'[auth.generic_auth].auto_assign_org_role' setting is known to disturb the behavior of the configuration set by the operator")
-		//sso.Settings["auto_assign_org_role"] = ""
-	}
-
-	orgAttributePath := r.buildOrgAttributePath(cr)
-	if sso.Settings["org_attribute_path"] != orgAttributePath && orgAttributePath != "" {
-		sso.Settings["org_attribute_path"] = orgAttributePath
+	orgAttributePath := r.buildOrgAttributePath(ctx, cr)
+	if orgAttributePath == "" {
+		log.V(1).Info("no TenantOrgAttributePath defined, skipping SSO configuration")
+		return nil
 	}
 	orgMapping := r.buildOrgMapping(ctx, cr)
-	if sso.Settings["org_mapping"] != orgMapping && orgMapping != "" {
-		sso.Settings["org_mapping"] = orgMapping
+	if orgMapping == "" {
+		log.V(1).Info("no TenantOrgMapping defined, skipping SSO configuration")
+		return nil
 	}
 	roleAttributePath := r.buildRoleAttributePath(cr)
-	if sso.Settings["role_attribute_path"] != roleAttributePath && roleAttributePath != "" {
-		sso.Settings["role_attribute_path"] = roleAttributePath
+	if roleAttributePath == "" {
+		log.V(1).Info("no TenantRoleAttributePath defined, skipping SSO configuration")
+		return nil
 	}
 
-	r.apiClient.UpdateSsoSettings("generic-oauth", sso)
-
-	return nil
-}
-
-func isTruthful(v any) bool {
-	switch v := v.(type) {
-	case bool:
-		return v
-	case string:
-		return v == "true"
-	default:
-		return false
+	var settings = map[string]string{
+		"enabled":                    "true",
+		"allow_sign_up":              "true",
+		"auto_login":                 "true",
+		"name":                       "Sign in with OAuth2",
+		"client_id":                  ssoDetails.ClientID,
+		"client_secret":              ssoDetails.ClientSecret,
+		"scopes":                     "openid email profile groups offline_access",
+		"allow_assign_grafana_admin": "true",
+		"use_refresh_token":          "true",
+		"email_attribute_path":       "email",
+		"login_attribute_path":       "preferred_username",
+		"name_attribute_path":        "full_name",
+		"auth_url":                   ssoDetails.Issuer + "/dex/auth",
+		"token_url":                  ssoDetails.Issuer + "/dex/token",
+		"api_url":                    ssoDetails.Issuer + "/dex/api",
+		"role_attribute_strict":      "true",
+		"auto_assign_org":            "true",
+		"auto_assign_org_role":       "",
+		"org_attribute_path":         orgAttributePath,
+		"org_mapping":                orgMapping,
+		"role_attribute_path":        roleAttributePath,
 	}
+
+	no_enforce := []string{
+		"name",
+		"scopes",
+		"email_attribute_path",
+		"login_attribute_path",
+		"name_attribute_path",
+	}
+
+	for k, v := range settings {
+		rawValue, ok := sso.Settings[k]
+		val := fmt.Sprintf("%v", rawValue)
+
+		if k == "auto_assign_org_role" && val != "" {
+			log.V(1).Error(nil, "'[auth.generic_auth].auto_assign_org_role' setting is known to disturb the behavior of the configuration set by the operator")
+		}
+
+		if !ok || trimStr(val) == "" {
+			sso.Settings[k] = v
+		} else if val != v && !slices.Contains(no_enforce, k) {
+			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
+			sso.Settings[k] = val
+		}
+	}
+
+	return r.apiClient.UpdateSsoSettings("generic-oauth", sso)
 }
 
-func (r *GrafanaConfigReconciler) buildOrgAttributePath(ext *extv1alpha1.GrafanaExtension) string {
+func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext *extv1alpha1.GrafanaExtension) string {
+	log := logf.FromContext(ctx)
+	mtoList, err := getTenants(r.client)
+	if err != nil || len(mtoList.Items) == 0 {
+		log.V(1).Info("failed to get Tenant resources")
+	}
+
 	looper := func(pattern string) string {
 		var result string
 		if strings.Contains(pattern, "||") {
@@ -180,17 +163,25 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(ext *extv1alpha1.Grafana
 
 	var result string
 	result += "(groups[?"
-	if ext.Spec.TenantRoleMapping.Admin.Pattern != "" {
-		result += looper(ext.Spec.TenantRoleMapping.Admin.Pattern) + " || "
-	}
-	if ext.Spec.TenantRoleMapping.Owner.Pattern != "" {
-		result += looper(ext.Spec.TenantRoleMapping.Owner.Pattern) + " || "
-	}
-	if ext.Spec.TenantRoleMapping.Editor.Pattern != "" {
-		result += looper(ext.Spec.TenantRoleMapping.Editor.Pattern) + " || "
-	}
-	if ext.Spec.TenantRoleMapping.Viewer.Pattern != "" {
-		result += looper(ext.Spec.TenantRoleMapping.Viewer.Pattern) + " || "
+
+	for _, ten := range mtoList.Items {
+		strAdmin := r.rolePatternTemplate(ten, "admin", ext.Spec.TenantRoleMapping.Admin)
+		strOwner := r.rolePatternTemplate(ten, "owner", ext.Spec.TenantRoleMapping.Owner)
+		strEditor := r.rolePatternTemplate(ten, "editor", ext.Spec.TenantRoleMapping.Editor)
+		strViewer := r.rolePatternTemplate(ten, "viewer", ext.Spec.TenantRoleMapping.Viewer)
+
+		if strAdmin != "" {
+			result += looper(strAdmin) + " || "
+		}
+		if strOwner != "" {
+			result += looper(strOwner) + " || "
+		}
+		if strEditor != "" {
+			result += looper(strEditor) + " || "
+		}
+		if strViewer != "" {
+			result += looper(strViewer) + " || "
+		}
 	}
 	result = strings.TrimSuffix(result, " || ")
 	result += "])"
@@ -220,17 +211,39 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
 	}
-	var result string
+	var (
+		result    string
+		groupName string
+	)
 	for _, ten := range mtoList.Items {
-		if len(ten.Spec.AccessControl.Owners.Users) > 0 || len(ten.Spec.AccessControl.Owners.Groups) > 0 {
-			result += fmt.Sprintf("%s:%s:%s,", ten.Name+"-owner", ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+
+		strOwner := r.rolePatternTemplate(ten, "owner", ext.Spec.TenantRoleMapping.Owner)
+		if strOwner != "" && strings.Contains(groupName, strOwner) {
+			result += fmt.Sprintf(strOrgMappingFormat, groupName, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+			continue
 		}
-		if len(ten.Spec.AccessControl.Editors.Users) > 0 || len(ten.Spec.AccessControl.Editors.Groups) > 0 {
-			result += fmt.Sprintf("%s:%s:%s,", ten.Name+"-editor", ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+
+		strEditor := r.rolePatternTemplate(ten, "editor", ext.Spec.TenantRoleMapping.Editor)
+		if strEditor != "" && strings.Contains(groupName, strEditor) {
+			result += fmt.Sprintf(strOrgMappingFormat, groupName, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+			continue
 		}
-		if len(ten.Spec.AccessControl.Viewers.Users) > 0 || len(ten.Spec.AccessControl.Viewers.Groups) > 0 {
-			result += fmt.Sprintf("%s:%s:%s,", ten.Name+"-viewer", ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+
+		strViewer := r.rolePatternTemplate(ten, "viewer", ext.Spec.TenantRoleMapping.Viewer)
+		if strViewer != "" && strings.Contains(groupName, strViewer) {
+			result += fmt.Sprintf(strOrgMappingFormat, groupName, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+			continue
 		}
+
+		//if len(ten.Spec.AccessControl.Owners.Users) > 0 || len(ten.Spec.AccessControl.Owners.Groups) > 0 {
+		//	result += fmt.Sprintf("%s:%s:%s,", ten.Name+"-owner", ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+		//}
+		//if len(ten.Spec.AccessControl.Editors.Users) > 0 || len(ten.Spec.AccessControl.Editors.Groups) > 0 {
+		//	result += fmt.Sprintf("%s:%s:%s,", ten.Name+"-editor", ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+		//}
+		//if len(ten.Spec.AccessControl.Viewers.Users) > 0 || len(ten.Spec.AccessControl.Viewers.Groups) > 0 {
+		//	result += fmt.Sprintf("%s:%s:%s,", ten.Name+"-viewer", ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+		//}
 	}
 
 	return strings.TrimSuffix(result, ",")
@@ -246,21 +259,40 @@ func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, 
 	var result string
 	for _, ten := range mtoList.Items {
 		for _, grp := range groupList.Items {
-			if !strings.HasPrefix(grp.Name, ten.Name) {
+			if !strings.HasPrefix(strings.ToLower(grp.Name), strings.ToLower(ten.Name)) {
 				continue
 			}
 
-			if strings.Contains(grp.Name, ext.Spec.TenantRoleMapping.Owner.Pattern) {
-				result += fmt.Sprintf("%s:%s:%s,", grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+			strOwner := r.rolePatternTemplate(ten, "owner", ext.Spec.TenantRoleMapping.Owner)
+			if strOwner != "" && strings.Contains(grp.Name, strOwner) {
+				result += fmt.Sprintf(strOrgMappingFormat, grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+				continue
 			}
-			if strings.Contains(grp.Name, ext.Spec.TenantRoleMapping.Editor.Pattern) {
-				result += fmt.Sprintf("%s:%s:%s,", grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+
+			strEditor := r.rolePatternTemplate(ten, "editor", ext.Spec.TenantRoleMapping.Editor)
+			if strEditor != "" && strings.Contains(grp.Name, strEditor) {
+				result += fmt.Sprintf(strOrgMappingFormat, grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+				continue
 			}
-			if strings.Contains(grp.Name, ext.Spec.TenantRoleMapping.Viewer.Pattern) {
-				result += fmt.Sprintf("%s:%s:%s,", grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+
+			strViewer := r.rolePatternTemplate(ten, "viewer", ext.Spec.TenantRoleMapping.Viewer)
+			if strViewer != "" && strings.Contains(grp.Name, strViewer) {
+				result += fmt.Sprintf(strOrgMappingFormat, grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+				continue
 			}
+
+			//if strings.Contains(grp.Name, ext.Spec.TenantRoleMapping.Owner.Pattern) {
+			//	result += fmt.Sprintf("%s:%s:%s,", grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+			//}
+			//if strings.Contains(grp.Name, ext.Spec.TenantRoleMapping.Editor.Pattern) {
+			//	result += fmt.Sprintf("%s:%s:%s,", grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+			//}
+			//if strings.Contains(grp.Name, ext.Spec.TenantRoleMapping.Viewer.Pattern) {
+			//	result += fmt.Sprintf("%s:%s:%s,", grp.Name, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+			//}
 		}
 	}
+	result = strings.TrimSuffix(result, ",")
 
 	return result
 }
@@ -304,4 +336,21 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(ext *extv1alpha1.Grafan
 	result += "'"
 
 	return result
+}
+
+func (r *GrafanaConfigReconciler) rolePatternTemplate(tenant v1beta3.Tenant, role string, entry extv1alpha1.TenantRoleMappingEntry) string {
+	log := logf.FromContext(context.TODO())
+	tmpl := utils.NewRoleMappingTemplate(tenant.Name, role)
+	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
+	if err != nil {
+		log.V(1).Info("failed to parse owner pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		return entry.Pattern
+	}
+
+	builder := &strings.Builder{}
+	if err := t.Execute(builder, tmpl); err != nil {
+		log.V(1).Info("failed to parse owner pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		return entry.Pattern
+	}
+	return builder.String()
 }

@@ -91,7 +91,7 @@ func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.GrafanaExtensi
 	)
 
 	if apiClient != nil {
-		return nil, fmt.Errorf("Go empty API Client")
+		return nil, fmt.Errorf("go empty api client")
 	}
 	return apiClient, nil
 }

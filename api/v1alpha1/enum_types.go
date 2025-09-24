@@ -1,9 +1,6 @@
 package v1alpha1
 
 // SSO modes in which extension will be configured.
-//
-// +kubebuilder:validation:Enum=secret;inline;disabled
-// "urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
 type ClusterModeType string
 
 const (
@@ -23,8 +20,8 @@ const (
 
 // Defines the different MTO Roles.
 //
-// +kubebuilder:validation:Enum=owner;editor;viewer
-// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:owner","urn:alm:descriptor:com.tectonic.ui:select:editor","urn:alm:descriptor:com.tectonic.ui:select:viewer"},displayName="Tenant Role"
+// + kubebuilder:validation:Enum=owner;editor;viewer
+// + operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:owner","urn:alm:descriptor:com.tectonic.ui:select:editor","urn:alm:descriptor:com.tectonic.ui:select:viewer"},displayName="Tenant Role"
 type TenantRoleType string
 
 const (
@@ -40,9 +37,6 @@ const (
 )
 
 // Defines the different Grafana Roles.
-//
-// +kubebuilder:validation:Enum=grafanaadmin;admin;editor;viewer;none
-// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:grafanaadmin","urn:alm:descriptor:com.tectonic.ui:select:admin","urn:alm:descriptor:com.tectonic.ui:select:editor","urn:alm:descriptor:com.tectonic.ui:select:viewer","urn:alm:descriptor:com.tectonic.ui:select:none"},displayName="Grafana Role"
 type GrafanaRoleType string
 
 const (
@@ -64,9 +58,6 @@ const (
 )
 
 // Strategy for resolving multiple role matches.
-//
-// +kubebuilder:validation:Enum=highest;lowest;deny
-// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:highest","urn:alm:descriptor:com.tectonic.ui:select:lowest","urn:alm:descriptor:com.tectonic.ui:select:deny"},displayName="Tie Break Strategy"
 type TieBreakStrategyType string
 
 const (
@@ -82,9 +73,6 @@ const (
 )
 
 // Strategy for resolving multiple role matches.
-//
-// +kubebuilder:validation:Enum=deny;allow;viewer;editor;admin
-// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:deny","urn:alm:descriptor:com.tectonic.ui:select:allow","urn:alm:descriptor:com.tectonic.ui:select:viewer","urn:alm:descriptor:com.tectonic.ui:select:editor","urn:alm:descriptor:com.tectonic.ui:select:admin"},displayName="Fallback Strategy"
 type FallbackStrategyType string
 
 const (
@@ -106,8 +94,6 @@ const (
 )
 
 // DeletionPolicyType defines the policy for handling resource deletion.
-// +kubebuilder:validation:Enum=Delete;Orphan
-// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:Delete","urn:alm:descriptor:com.tectonic.ui:select:Orphan"},displayName="Deletion Policy"
 type DeletionPolicyType string
 
 const (
@@ -120,9 +106,6 @@ const (
 )
 
 // Mode for scaffolding resources.
-//
-// +kubebuilder:validation:Enum=OnAnnotation;Always;Never;OnLabel
-// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:OnAnnotation","urn:alm:descriptor:com.tectonic.ui:select:Always","urn:alm:descriptor:com.tectonic.ui:select:Never","urn:alm:descriptor:com.tectonic.ui:select:OnLabel"},displayName="Scaffolding Mode"
 type ScaffoldingModeType string
 
 const (

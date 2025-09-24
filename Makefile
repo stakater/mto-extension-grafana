@@ -123,7 +123,8 @@ test: manifests generate fmt vet envtest ## Run tests.
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
 .PHONY: test-e2e  # Run the e2e tests against a Kind k8s instance that is spun up.
 test-e2e:
-	go test ./test/e2e/ -v -ginkgo.vv -ginkgo.label-filter="!operator"
+#	go test ./test/e2e/ -v -ginkgo.vv -ginkgo.label-filter="!operator"
+	go test ./test/e2e/ -v -ginkgo.vv
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
@@ -148,8 +149,11 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
-	$(CONTAINER_TOOL) build --ssh default=$${SSH_AUTH_SOCK} -t ${IMG} .
-#	$(CONTAINER_TOOL) build --build-arg GIT_USER=${GIT_USER} --build-arg GIT_TOKEN=${GIT_TOKEN} -t ${IMG} .
+ifndef CI
+	$(CONTAINER_TOOL) build -f local.Dockerfile --ssh default=$${SSH_AUTH_SOCK} -t ${IMG} .
+else
+	$(CONTAINER_TOOL) build --build-arg GIT_USER=${GIT_USER} --build-arg GIT_TOKEN=${GIT_TOKEN} -t ${IMG} .
+endif
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.

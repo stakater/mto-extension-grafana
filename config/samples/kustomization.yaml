@@ -1,4 +1,4 @@
 ## Append samples of your project ##
-resources: []
+resources:
 - grafana_v1alpha1_grafanaextension.yaml
 #+kubebuilder:scaffold:manifestskustomizesamples

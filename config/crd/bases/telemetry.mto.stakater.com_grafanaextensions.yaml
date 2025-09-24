@@ -48,6 +48,11 @@ spec:
                 type: string
               scaffolding:
                 description: Additional configuration for scaffolding resources.
+                enum:
+                - OnAnnotation
+                - Always
+                - Never
+                - OnLabel
                 properties:
                   annotations:
                     additionalProperties:
@@ -59,11 +64,6 @@ spec:
                   mode:
                     default: OnAnnotation
                     description: Mode for scaffolding resources.
-                    enum:
-                    - OnAnnotation
-                    - Always
-                    - Never
-                    - OnLabel
                     type: string
                 type: object
               server:
@@ -148,10 +148,7 @@ spec:
                     type: object
                   mode:
                     default: secret
-                    description: |-
-                      SSO modes in which extension will be configured.
-
-                      "urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
+                    description: SSO modes in which extension will be configured.
                     enum:
                     - secret
                     - inline

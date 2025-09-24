@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -42,12 +41,14 @@ func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
 	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
 	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
 
+	Expect(ge.Spec.TenantRoleMapping.Admin.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaServerAdmin))
+	Expect(ge.Spec.TenantRoleMapping.Admin.Pattern).To(Equal("clusteradmin || cluster-admin"))
 	Expect(ge.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaAdmin))
-	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("owners-group"))
+	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
 	Expect(ge.Spec.TenantRoleMapping.Editor.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaEditor))
-	Expect(ge.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("editors-group"))
+	Expect(ge.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
 	Expect(ge.Spec.TenantRoleMapping.Viewer.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaViewer))
-	Expect(ge.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("viewers-group"))
+	Expect(ge.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
 	Expect(ge.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extensionv1alpha1.TieBreakStrategyHighest))
 	Expect(ge.Spec.TenantRoleMapping.Fallback).To(Equal(extensionv1alpha1.FallbackStrategyDeny))
 	Expect(ge.Spec.Scaffolding.Mode).To(Equal(extensionv1alpha1.ScaffoldingModeOnAnnotation))
@@ -157,11 +158,6 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			reconciled := &extensionv1alpha1.GrafanaExtension{}
 			Expect(k8sClient.Get(ctx, extension.GetNamespacedName(), reconciled)).Should(Succeed())
 
-			_, err = fmt.Fprintf(GinkgoWriter, "RECONCILED:\n%+v\n", *reconciled)
-			Expect(err).NotTo(HaveOccurred())
-
-			Expect(reconciled.Spec.Server.Name).To(Equal(grafana.GetName()))
-			Expect(reconciled.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
 			Expect(reconciled.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeDisabled))
 			Expect(reconciled.Spec.Sso.SecretRef.Name).To(Equal(""))
 			Expect(reconciled.Spec.Sso.Idp.ClientID).To(Equal(""))
@@ -169,16 +165,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(reconciled.Spec.Sso.Idp.ClientSecret).To(Equal(""))
 			Expect(reconciled.Spec.Sso.Idp.Issuer).To(Equal(""))
 			Expect(reconciled.Spec.Sso.Idp.RedirectURI).To(Equal(""))
-			Expect(reconciled.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaAdmin))
-			Expect(reconciled.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("owners-group"))
-			Expect(reconciled.Spec.TenantRoleMapping.Editor.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaEditor))
-			Expect(reconciled.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("editors-group"))
-			Expect(reconciled.Spec.TenantRoleMapping.Viewer.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaViewer))
-			Expect(reconciled.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("viewers-group"))
-			Expect(reconciled.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extensionv1alpha1.TieBreakStrategyHighest))
-			Expect(reconciled.Spec.TenantRoleMapping.Fallback).To(Equal(extensionv1alpha1.FallbackStrategyDeny))
-			Expect(reconciled.Spec.Scaffolding.Mode).To(Equal(extensionv1alpha1.ScaffoldingModeOnAnnotation))
-			Expect(reconciled.Spec.Scaffolding.Annotations).To(BeEmpty())
+			ExpectDefaultValues(reconciled)
 
 			err = utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
 			Expect(err).ShouldNot(HaveOccurred())

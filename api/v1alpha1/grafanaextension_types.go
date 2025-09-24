@@ -143,7 +143,7 @@ type TenantRoleMapping struct {
 	// Admin is where you assign which users that shall receive the Grafana 'GrafanaAdmin' role.
 	//
 	// +optional
-	// +default={"grafanaRole": "GrafanaServerAdmin", "pattern": "clusteradmin || cluster-admin"}
+	// +default={"grafanaRole": "grafanaadmin", "pattern": "clusteradmin || cluster-admin"}
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Server Admin Role Mapping"
 	Admin TenantRoleMappingEntry `json:"admin,omitempty"`
 	// Owner is where you assign which users that shall receive the Grafana 'Admin' role.

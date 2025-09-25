@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package grafanaextension
+package grafana
 
 import (
 	"context"
@@ -45,7 +45,7 @@ func getTenants(k8sClient client.Client) (*mto.TenantList, error) {
 	return mtoList, err
 }
 
-func findGrafanaInstance(k8sClient client.Client, ext *extensionv1alpha1.GrafanaExtension) (*grafanav1beta1.Grafana, error) {
+func findGrafanaInstance(k8sClient client.Client, ext *extensionv1alpha1.Grafana) (*grafanav1beta1.Grafana, error) {
 	grafana := &grafanav1beta1.Grafana{}
 	grafanaList := &grafanav1beta1.GrafanaList{}
 	opts := []client.ListOption{
@@ -70,7 +70,7 @@ func findGrafanaInstance(k8sClient client.Client, ext *extensionv1alpha1.Grafana
 	return grafana, nil
 }
 
-func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.GrafanaExtension) (api.Client, error) {
+func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.Grafana) (api.Client, error) {
 	grafana, err := findGrafanaInstance(k8sClient, ext)
 	if grafana == nil || err != nil {
 		return nil, err

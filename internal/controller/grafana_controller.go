@@ -34,22 +34,22 @@ import (
 	// internal utils
 
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers"
-	extreconciler "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers/grafanaextension"
+	extreconciler "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers/grafana"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// GrafanaExtensionReconciler reconciles a GrafanaExtension object
-type GrafanaExtensionReconciler struct {
+// GrafanaReconciler reconciles a Grafana object
+type GrafanaReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 }
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=telemetry.mto.stakater.com,resources=grafanaextensions,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=telemetry.mto.stakater.com,resources=grafanaextensions/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=telemetry.mto.stakater.com,resources=grafanaextensions/finalizers,verbs=update
+// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanaextensions,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanaextensions/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanaextensions/finalizers,verbs=update
 // +kubebuilder:rbac:groups=tenantoperator.stakater.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups=tenantoperator.stakater.com,resources=tenants/status,verbs=get;list
 // +kubebuilder:rbac:groups=user.openshift.io,resources=groups,verbs=get;list
@@ -59,17 +59,17 @@ type GrafanaExtensionReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 // TODO(user): Modify the Reconcile function to compare the state specified by
-// the GrafanaExtension object against the actual cluster state, and then
+// the Grafana object against the actual cluster state, and then
 // perform operations to make the cluster state reflect the state specified by
 // the user.
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
-func (r *GrafanaExtensionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx).WithName("GrafanaExtensionReconciler")
+func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 	ctx = logf.IntoContext(ctx, log)
 
-	ext := &extv1alpha1.GrafanaExtension{}
+	ext := &extv1alpha1.Grafana{}
 	if err := r.Get(ctx, req.NamespacedName, ext); err != nil {
 		errorString := "failed to get current resource, there is no reason to continue"
 		log.Error(err, errorString)
@@ -120,7 +120,7 @@ func (r *GrafanaExtensionReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	//r.Status().Update(ctx, ext)
 
 	//meta.SetStatusCondition(&ext.Status.Conditions, metav1.Condition{
-	//	Type:               "GrafanaExtension", // Maybe use Grafana instead to be consistent with other conditions
+	//	Type:               "Grafana", // Maybe use Grafana instead to be consistent with other conditions
 	//	Reason:             "GrafanaReady",
 	//	Message:            "Grafana reconcile completed",
 	//	ObservedGeneration: ext.Generation,
@@ -132,9 +132,9 @@ func (r *GrafanaExtensionReconciler) Reconcile(ctx context.Context, req ctrl.Req
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *GrafanaExtensionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&extv1alpha1.GrafanaExtension{}, builder.WithPredicates(ignoreStatusUpdates())).
+		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatusUpdates())).
 		Named("grafanaextension").
 		Complete(r)
 }
@@ -150,7 +150,7 @@ func getInstallationStages() []extv1alpha1.OperatorStageName {
 	}
 }
 
-func (r *GrafanaExtensionReconciler) getReconcilerForStage(stage extv1alpha1.OperatorStageName) reconcilers.OperatorReconciler {
+func (r *GrafanaReconciler) getReconcilerForStage(stage extv1alpha1.OperatorStageName) reconcilers.OperatorReconciler {
 	switch stage {
 	case extv1alpha1.OperatorStageOperatorConfig:
 		return extreconciler.NewOperatorConfigReconciler(r.Client)

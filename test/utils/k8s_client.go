@@ -2,17 +2,20 @@
 package utils
 
 import (
+	"context"
+
 	"github.com/go-logr/logr"
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	tenantv1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	"k8s.io/apimachinery/pkg/runtime"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/kubernetes/scheme"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // GetK8sClient returns a controller-runtime client bound to the current cluster.
@@ -31,7 +34,9 @@ func GetK8sClient(customScheme *runtime.Scheme) client.Client {
 		}
 	}
 
-	registerSchema(customScheme)
+	if err := RegisterToScheme(customScheme); err != nil {
+		panic(err)
+	}
 
 	// Create client with the enriched scheme
 	c, err := client.New(cfg, client.Options{Scheme: customScheme})
@@ -49,7 +54,10 @@ func GetFakeK8sClient(customScheme *runtime.Scheme) client.WithWatch {
 }
 
 func GetFakeK8sClientWithObjects(customScheme *runtime.Scheme, obj []client.Object) client.WithWatch {
-	registerSchema(customScheme)
+	if err := RegisterToScheme(customScheme); err != nil {
+		panic(err)
+	}
+
 	// Create client with the enriched scheme
 	f := crfake.NewClientBuilder().WithScheme(customScheme)
 
@@ -66,33 +74,65 @@ func GetFakeK8sClientWithObjects(customScheme *runtime.Scheme, obj []client.Obje
 	return c
 }
 
-func registerSchema(customScheme *runtime.Scheme) {
-	// Register default Kubernetes types
-	if customScheme.IsVersionRegistered(schema.GroupVersion{Version: "v1"}) {
-		if err := scheme.AddToScheme(customScheme); err != nil {
-			panic(err)
-		}
+// Deprecated: use RegisterToScheme instead
+// RegisterSchemas will create a new scheme, register all the required schemas and
+// return the scheme
+// It can be used to create a k8s client with all the required schemas registered
+func RegisterSchemas() (*runtime.Scheme, error) {
+	//currentScheme := &runtime.Scheme{}
+	currentScheme := runtime.NewScheme()
+	if err := RegisterToScheme(currentScheme); err != nil {
+		return nil, err
+	}
+	return currentScheme, nil
+}
+
+// RegisterToScheme will register all the required schemas to the provided scheme
+// It can be used to create a k8s client with all the required schemas registered
+func RegisterToScheme(customScheme *runtime.Scheme) error {
+	log := logf.FromContext(context.Background())
+
+	type pkgPathProvider struct {
+		GroupVersion schema.GroupVersion
+		AddSchema    func(*runtime.Scheme) error
 	}
 
-	// Register Extension CRDs
-	if customScheme.IsVersionRegistered(extensionv1alpha1.GroupVersion) {
-		if err := extensionv1alpha1.AddToScheme(customScheme); err != nil {
-			panic(err)
+	mapper := []pkgPathProvider{
+		// Core Kubernetes types
+		{
+			GroupVersion: schema.GroupVersion{Version: "v1"},
+			AddSchema:    clientgoscheme.AddToScheme,
+		},
+		// Grafana Extension CRDs
+		{
+			GroupVersion: extensionv1alpha1.GroupVersion,
+			AddSchema:    extensionv1alpha1.AddToScheme,
+		},
+		// Tenant Operator CRDs
+		{
+			GroupVersion: tenantv1beta3.GroupVersion,
+			AddSchema:    tenantv1beta3.AddToScheme,
+		},
+		// Grafana Operator CRDs
+		{
+			GroupVersion: grafanav1beta1.GroupVersion,
+			AddSchema:    grafanav1beta1.AddToScheme,
+		},
+	}
+	//logf.Log.V(1).Info("Before loading scheme", "scheme", fmt.Sprintf("%+v", customScheme))
+	for _, provider := range mapper {
+		gv := provider.GroupVersion.String()
+		if customScheme.IsVersionRegistered(provider.GroupVersion) {
+			if err := provider.AddSchema(customScheme); err != nil {
+				log.V(1).Error(err, "failed to register '"+gv+"' scheme")
+				return err
+			}
+			log.V(1).Info("registering '" + gv + "' scheme")
+		} else {
+			log.V(1).Info("'" + gv + "' scheme is already registered")
 		}
 	}
+	//logf.Log.V(1).Info("Loaded Scheme", "scheme", fmt.Sprintf("%+v", customScheme))
 
-	// Register TenantOperator CRDs
-	if customScheme.IsVersionRegistered(tenantv1beta3.GroupVersion) {
-		if err := tenantv1beta3.AddToScheme(customScheme); err != nil {
-			panic(err)
-		}
-	}
-
-	// Register GrafanaOperator CRDs
-	if customScheme.IsVersionRegistered(grafanav1beta1.GroupVersion) {
-		if err := grafanav1beta1.AddToScheme(customScheme); err != nil {
-			panic(err)
-		}
-	}
-
+	return nil
 }

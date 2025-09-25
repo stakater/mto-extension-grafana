@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	//"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -47,33 +46,40 @@ func GetCommonLabels() map[string]string {
 
 // GetProjectDir will return the directory where the project is
 func GetProjectDir() (string, error) {
+	maxLevels := 5
 	wd, err := os.Getwd()
 	if err != nil {
 		return wd, err
 	}
-	wd = strings.ReplaceAll(wd, "/internal/utils", "")
-	return wd, nil
+	var dir string
+	for i := 0; i < maxLevels; i++ {
+		candidate := filepath.Join(wd, "PROJECT")
+		if _, err := os.Stat(candidate); err == nil {
+			dir = candidate
+			break
+		}
+		wd = filepath.Dir(wd)
+	}
+	if dir == "" {
+		return "", fmt.Errorf("unable to locate the root project directory after walking up %d levels", maxLevels)
+	}
+	return filepath.Dir(dir), nil
 }
 
 // GetManifestsDir will return the directory where the manifests are located
 func GetManifestsDir() (string, error) {
-	dir, err := os.Getwd()
+	dir, err := GetProjectDir()
 	if err != nil {
 		return dir, err
 	}
-	var manifestsDir string
-	for i := 0; i < 5; i++ {
-		candidate := filepath.Join(dir, "test", "manifests")
-		if _, err := os.Stat(candidate); err == nil {
-			manifestsDir = candidate
-			break
-		}
-		dir = filepath.Dir(dir)
+	candidate := filepath.Join(dir, "test", "manifests")
+	if _, err := os.Stat(candidate); err != nil {
+		return "", err
 	}
-	if manifestsDir == "" {
+	if candidate == "" {
 		return "", fmt.Errorf("test/manifests directory not found after walking up 5 levels")
 	}
-	return manifestsDir, nil
+	return candidate, nil
 }
 
 func GetValueFromSecretKey(ctx context.Context, ref *corev1.SecretKeySelector, c client.Client, namespace string) ([]byte, error) {
@@ -255,7 +261,7 @@ func UninstallGrafana(k8sClient client.WithWatch, name client.ObjectKey) error {
 }
 
 func InstallGrafanaExtension(k8sClient client.WithWatch, mode string) error {
-	ge := &extv1alpha1.GrafanaExtension{}
+	ge := &extv1alpha1.Grafana{}
 	dir, err := GetManifestsDir()
 	if err != nil {
 		return err
@@ -275,7 +281,7 @@ func InstallGrafanaExtension(k8sClient client.WithWatch, mode string) error {
 
 func UninstallGrafanaExtension(k8sClient client.WithWatch, name client.ObjectKey) error {
 	log := logf.FromContext(context.TODO())
-	g := &extv1alpha1.GrafanaExtension{}
+	g := &extv1alpha1.Grafana{}
 	err := k8sClient.Get(context.TODO(), name, g)
 	if err != nil {
 		return err

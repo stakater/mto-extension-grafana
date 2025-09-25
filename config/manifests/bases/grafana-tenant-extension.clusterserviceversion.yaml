@@ -4,15 +4,15 @@ metadata:
   annotations:
     alm-examples: '[]'
     capabilities: Basic Install
-  name: mto-extension-grafana.v0.0.0
+  name: grafana-tenant-extension.v0.0.0
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
   customresourcedefinitions:
     owned:
-    - description: GrafanaExtension is the Schema for the grafanaextensions API.
+    - description: Grafana is the Schema for the Grafana Extensions API.
       displayName: Grafana Extension
-      kind: GrafanaExtension
+      kind: Grafana
       name: grafanaextensions.telemetry.mto.stakater.com
       specDescriptors:
       - displayName: Deletion Policy
@@ -115,7 +115,7 @@ spec:
         path: tenantRoleMapping.admin
         x-descriptors:
         - urn:alm:descriptor:com.tectonic.ui:text
-      - description: The Grafana role to assign to users with this MTO role.
+      - description: The Grafana role to assign to users with this Tenant Operator role.
         displayName: Grafana Role
         path: tenantRoleMapping.admin.grafanaRole
         x-descriptors:
@@ -134,7 +134,7 @@ spec:
         path: tenantRoleMapping.admin.pattern
         x-descriptors:
         - urn:alm:descriptor:com.tectonic.ui:text
-      - description: The Grafana role to assign to users with this MTO role.
+      - description: The Grafana role to assign to users with this Tenant Operator role.
         displayName: Grafana Role
         path: tenantRoleMapping.editor.grafanaRole
         x-descriptors:
@@ -161,7 +161,7 @@ spec:
         - urn:alm:descriptor:com.tectonic.ui:select:viewer
         - urn:alm:descriptor:com.tectonic.ui:select:editor
         - urn:alm:descriptor:com.tectonic.ui:select:admin
-      - description: The Grafana role to assign to users with this MTO role.
+      - description: The Grafana role to assign to users with this Tenant Operator role.
         displayName: Grafana Role
         path: tenantRoleMapping.owner.grafanaRole
         x-descriptors:
@@ -186,7 +186,7 @@ spec:
         - urn:alm:descriptor:com.tectonic.ui:select:highest
         - urn:alm:descriptor:com.tectonic.ui:select:lowest
         - urn:alm:descriptor:com.tectonic.ui:select:deny
-      - description: The Grafana role to assign to users with this MTO role.
+      - description: The Grafana role to assign to users with this Tenant Operator role.
         displayName: Grafana Role
         path: tenantRoleMapping.viewer.grafanaRole
         x-descriptors:
@@ -207,28 +207,28 @@ spec:
         - urn:alm:descriptor:com.tectonic.ui:text
       statusDescriptors:
       - description: Conditions represent the latest available observations of the
-          GrafanaExtension's state.
+          Grafana Extension's state.
         displayName: Conditions
         path: conditions
         x-descriptors:
         - urn:alm:descriptor:io.kubernetes.conditions
       - description: |-
-          ObservedGeneration is the most recent generation observed for this GrafanaExtension.
-          It corresponds to the GrafanaExtension's generation, which is updated on mutation by the API Server.
+          ObservedGeneration is the most recent generation observed for this Grafana Extension.
+          It corresponds to the Grafana Extension's generation, which is updated on mutation by the API Server.
         displayName: Observed Generation
         path: observedGeneration
-      - description: Phase represents the current phase of the GrafanaExtension.
+      - description: Phase represents the current phase of the Grafana Extension.
         displayName: Phase
         path: phase
         x-descriptors:
         - urn:alm:descriptor:io.kubernetes.phase
       - description: TenantStatus provides detailed status information for each tenant
-          managed by the GrafanaExtension.
+          managed by the Grafana Extension.
         displayName: Tenant Status
         path: tenantStatus
       version: v1alpha1
-  description: MTO Extension for Grafana
-  displayName: MTO Extension Grafana
+  description: Tenant Operator Extension for Grafana
+  displayName: Tenant Operator Extension Grafana
   icon:
   - base64data: ""
     mediatype: ""
@@ -252,8 +252,8 @@ spec:
   - grafana
   - openshift
   links:
-  - name: Mto Extension Grafana
-    url: https://mto-extension-grafana.domain
+  - name: Grafana Tenant Extension
+    url: https://docs.stakater.com/mto/latest/integrations/grafana-tenant-extension.html
   maintainers:
   - email: support@stakater.com
     name: Stakater

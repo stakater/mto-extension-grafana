@@ -5,10 +5,10 @@ type ClusterModeType string
 
 const (
 	// Use a Kubernetes Secret to store the SSO configuration.
-	// The secret must be in the same namespace as the GrafanaExtension CR.
+	// The secret must be in the same namespace as the Grafana Extension CR.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	ClusterModeSecret ClusterModeType = "secret"
-	// Inline mode allows defining the SSO configuration directly within the GrafanaExtension CR.
+	// Inline mode allows defining the SSO configuration directly within the Grafana Extension CR.
 	// This mode is suitable for simple configurations or testing purposes.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	ClusterModeInline ClusterModeType = "inline"
@@ -18,7 +18,7 @@ const (
 	ClusterModeDisabled ClusterModeType = "disabled"
 )
 
-// Defines the different MTO Roles.
+// Defines the different Tenant Operator Roles.
 //
 // + kubebuilder:validation:Enum=owner;editor;viewer
 // + operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:owner","urn:alm:descriptor:com.tectonic.ui:select:editor","urn:alm:descriptor:com.tectonic.ui:select:viewer"},displayName="Tenant Role"

@@ -10,7 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-func GetSsoDetails(c client.Client, ctx context.Context, ext *extv1alpha1.GrafanaExtension) (*extv1alpha1.Inline, error) {
+func GetSsoDetails(c client.Client, ctx context.Context, ext *extv1alpha1.Grafana) (*extv1alpha1.Inline, error) {
 	var (
 		o   *extv1alpha1.Inline
 		err error

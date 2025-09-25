@@ -1,2 +1,2 @@
 # mto-extension-grafana
-MTO Grafana Extension
+Tenant Operator Grafana Extension

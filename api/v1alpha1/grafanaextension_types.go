@@ -123,7 +123,7 @@ type SsoSpec struct {
 
 // Patterns is a list of role patterns to match against the claim value.
 type TenantRoleMappingEntry struct {
-	// The Grafana role to assign to users with this MTO role.
+	// The Grafana role to assign to users with this Tenant Operator role.
 	// +optional
 	// +kubebuilder:validation:Enum=grafanaadmin;admin;editor;viewer;none
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:grafanaadmin","urn:alm:descriptor:com.tectonic.ui:select:admin","urn:alm:descriptor:com.tectonic.ui:select:editor","urn:alm:descriptor:com.tectonic.ui:select:viewer","urn:alm:descriptor:com.tectonic.ui:select:none"},displayName="Grafana Role"
@@ -183,7 +183,7 @@ type ScaffoldingSpec struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
-type GrafanaExtensionSpec struct {
+type GrafanaSpec struct {
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	Server ServerSpec `json:"server,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
@@ -207,55 +207,55 @@ type StatusDetails struct {
 	Error        string `json:"error,omitempty"`
 }
 
-type GrafanaStatus struct {
+type TenantStatus struct {
 	TotalTenants int64           `json:"totalTenants,omitempty"`
 	Reconciled   int64           `json:"reconciled,omitempty"`
 	Failed       int64           `json:"failed,omitempty"`
 	Details      []StatusDetails `json:"details,omitempty"`
 }
 
-// GrafanaExtensionStatus defines the observed state of GrafanaExtension.
-type GrafanaExtensionStatus struct {
-	// ObservedGeneration is the most recent generation observed for this GrafanaExtension.
-	// It corresponds to the GrafanaExtension's generation, which is updated on mutation by the API Server.
+// GrafanaStatus defines the observed state of Grafana Extension.
+type GrafanaStatus struct {
+	// ObservedGeneration is the most recent generation observed for this Grafana Extension.
+	// It corresponds to the Grafana Extension's generation, which is updated on mutation by the API Server.
 	//
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Phase represents the current phase of the GrafanaExtension.
+	// Phase represents the current phase of the Grafana Extension.
 	//
 	// +operator-sdk:csv:customresourcedefinitions:type=status,xDescriptors={"urn:alm:descriptor:io.kubernetes.phase"}
 	Phase string `json:"phase,omitempty"`
-	// Conditions represent the latest available observations of the GrafanaExtension's state.
+	// Conditions represent the latest available observations of the Grafana Extension's state.
 	//
 	// +operator-sdk:csv:customresourcedefinitions:type=status,xDescriptors="urn:alm:descriptor:io.kubernetes.conditions"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
-	// TenantStatus provides detailed status information for each tenant managed by the GrafanaExtension.
+	// TenantStatus provides detailed status information for each tenant managed by the Grafana Extension.
 	//
 	// +operator-sdk:csv:customresourcedefinitions:type=status
-	TenantStatus GrafanaStatus `json:"tenantStatus,omitempty"`
+	TenantStatus TenantStatus `json:"tenantStatus,omitempty"`
 }
 
-// GrafanaExtension is the Schema for the grafanaextensions API.
+// Grafana is the Schema for the Grafana Extensions API.
 // +operator-sdk:csv:customresourcedefinitions:displayName="Grafana Extension"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-type GrafanaExtension struct {
+type Grafana struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   GrafanaExtensionSpec   `json:"spec,omitempty"`
-	Status GrafanaExtensionStatus `json:"status,omitempty"`
+	Spec   GrafanaSpec   `json:"spec,omitempty"`
+	Status GrafanaStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 
-// GrafanaExtensionList contains a list of GrafanaExtension.
-type GrafanaExtensionList struct {
+// GrafanaList contains a list of Grafana Extension.
+type GrafanaList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []GrafanaExtension `json:"items"`
+	Items           []Grafana `json:"items"`
 }
 
 func init() {
-	SchemeBuilder.Register(&GrafanaExtension{}, &GrafanaExtensionList{})
+	SchemeBuilder.Register(&Grafana{}, &GrafanaList{})
 }

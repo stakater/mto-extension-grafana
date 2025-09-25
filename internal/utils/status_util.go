@@ -8,7 +8,7 @@ import (
 )
 
 //nolint:unparam // keep typ flexible for future condition types
-func SetCondGen(ext *extv1alpha1.GrafanaExtension, condition extv1alpha1.OperatorStageName, st metav1.ConditionStatus, reason extv1alpha1.OperatorReason, msg string) {
+func SetCondGen(ext *extv1alpha1.Grafana, condition extv1alpha1.OperatorStageName, st metav1.ConditionStatus, reason extv1alpha1.OperatorReason, msg string) {
 	setCond(&ext.Status.Conditions, condition, st, reason, msg)
 	if c := findCond(ext.Status.Conditions, condition); c != nil {
 		c.ObservedGeneration = ext.GetGeneration()
@@ -18,7 +18,7 @@ func SetCondGen(ext *extv1alpha1.GrafanaExtension, condition extv1alpha1.Operato
 // remove condition entries of a given type to avoid stale failures persisting
 //
 //nolint:unparam // keep typ flexible for future condition types
-func RemoveCondGen(ext *extv1alpha1.GrafanaExtension, condition extv1alpha1.OperatorStageName) {
+func RemoveCondGen(ext *extv1alpha1.Grafana, condition extv1alpha1.OperatorStageName) {
 	conds := ext.Status.Conditions
 	out := conds[:0]
 	for i := range conds {

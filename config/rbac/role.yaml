@@ -50,7 +50,7 @@ rules:
   - patch
   - update
 - apiGroups:
-  - telemetry.mto.stakater.com
+  - telemetry.tenantoperator.stakater.com
   resources:
   - grafanaextensions
   verbs:
@@ -62,13 +62,13 @@ rules:
   - update
   - watch
 - apiGroups:
-  - telemetry.mto.stakater.com
+  - telemetry.tenantoperator.stakater.com
   resources:
   - grafanaextensions/finalizers
   verbs:
   - update
 - apiGroups:
-  - telemetry.mto.stakater.com
+  - telemetry.tenantoperator.stakater.com
   resources:
   - grafanaextensions/status
   verbs:

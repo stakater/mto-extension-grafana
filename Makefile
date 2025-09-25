@@ -4,7 +4,7 @@
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
 VERSION ?= 0.0.1
-OPERATOR_NAME ?= mto-extension-grafana
+OPERATOR_NAME ?= grafana-tenant-extension
 CATALOG_DIR_PATH ?= catalog
 DOCKER_REPO_BASE ?= ghcr.io/stakater
 
@@ -31,7 +31,7 @@ BUNDLE_METADATA_OPTS ?= $(BUNDLE_CHANNELS) $(BUNDLE_DEFAULT_CHANNEL)
 # This variable is used to construct full image tags for bundle and catalog images.
 #
 # For example, running 'make bundle-build bundle-push catalog-build catalog-push' will build and push both
-# stakater.cloud/mto-extension-grafana-bundle:$VERSION and stakater.cloud/mto-extension-grafana-catalog:$VERSION.
+# telemetry.tenantoperator.stakater.com/grafana-tenant-extension-bundle:$VERSION and telemetry.tenantoperator.stakater.com/grafana-tenant-extension-catalog:$VERSION.
 IMAGE_TAG_BASE ?= $(DOCKER_REPO_BASE)/$(OPERATOR_NAME)
 
 # BUNDLE_IMG defines the image:tag used for the bundle.
@@ -170,10 +170,10 @@ PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
 	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name mto-extension-grafana-builder
-	$(CONTAINER_TOOL) buildx use mto-extension-grafana-builder
+	- $(CONTAINER_TOOL) buildx create --name grafana-tenant-extension-builder
+	$(CONTAINER_TOOL) buildx use grafana-tenant-extension-builder
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm mto-extension-grafana-builder
+	- $(CONTAINER_TOOL) buildx rm grafana-tenant-extension-builder
 	rm Dockerfile.cross
 
 .PHONY: build-installer

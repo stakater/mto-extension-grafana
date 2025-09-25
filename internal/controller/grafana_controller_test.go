@@ -35,7 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
+func ExpectDefaultValues(ge *extensionv1alpha1.Grafana) {
 	grafana := utils.NewGrafanaInstance()
 
 	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
@@ -55,7 +55,7 @@ func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
 	Expect(ge.Spec.Scaffolding.Annotations).To(BeEmpty())
 }
 
-var _ = Describe("GrafanaExtension Controller", Ordered, func() {
+var _ = Describe("Grafana Controller", Ordered, func() {
 	Context("When reconciling a resource", func() {
 		ctx := context.Background()
 
@@ -70,7 +70,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 		)
 
 		BeforeAll(func() {
-			By("creating tenant in MTO")
+			By("creating tenant in Tenant Operator")
 			ten := &mtov1beta3.Tenant{}
 			ten.Name = testTenantName
 			ten.Spec = mtov1beta3.TenantSpec{
@@ -107,7 +107,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 				err := utils.CreateNamespace(k8sClient, extension.GetNamespace())
 				Expect(err).ShouldNot(HaveOccurred())
 
-				By("creating tenant in MTO")
+				By("creating tenant in Tenant Operator")
 				ten := &mtov1beta3.Tenant{}
 				ten.Name = testTenantName
 				ten.Spec = mtov1beta3.TenantSpec{
@@ -131,20 +131,20 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 		*/
 
 		It("should successfully reconcile the resource with sso mode = disabled", func() {
-			By("creating the custom resource for the Kind GrafanaExtension")
+			By("creating the custom resource for the Kind Grafana Extension")
 			creationError := utils.InstallGrafanaExtension(k8sClient, string(extensionv1alpha1.ClusterModeDisabled))
 			Expect(creationError).NotTo(HaveOccurred())
 
 			By("verifying the resource is created")
 			Eventually(func() error {
-				return k8sClient.Get(ctx, extension.GetNamespacedName(), &extensionv1alpha1.GrafanaExtension{})
+				return k8sClient.Get(ctx, extension.GetNamespacedName(), &extensionv1alpha1.Grafana{})
 			}).
 				WithTimeout(30 * time.Second).
 				WithPolling(2 * time.Second).
 				Should(Succeed())
 
 			By("Reconciling the created resource")
-			controllerReconciler := &GrafanaExtensionReconciler{
+			controllerReconciler := &GrafanaReconciler{
 				Client: k8sClient,
 				Scheme: k8sClient.Scheme(),
 			}
@@ -155,7 +155,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("verifying the reconciled resource fields")
-			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			reconciled := &extensionv1alpha1.Grafana{}
 			Expect(k8sClient.Get(ctx, extension.GetNamespacedName(), reconciled)).Should(Succeed())
 
 			Expect(reconciled.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeDisabled))
@@ -183,7 +183,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(creationError).Should(Succeed())
 
 			By("verifying the resource is created")
-			created := &extensionv1alpha1.GrafanaExtension{}
+			created := &extensionv1alpha1.Grafana{}
 			Eventually(func() error {
 				return k8sClient.Get(ctx, extension.GetNamespacedName(), created)
 			}).
@@ -201,7 +201,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			//ExpectDefaultValues(created)
 
 			By("Reconciling the created resource")
-			controllerReconciler := &GrafanaExtensionReconciler{
+			controllerReconciler := &GrafanaReconciler{
 				Client: k8sClient,
 				Scheme: k8sClient.Scheme(),
 			}
@@ -215,7 +215,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			ssoSecret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, ssoSecretName, ssoSecret)).Should(Succeed())
 
-			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			reconciled := &extensionv1alpha1.Grafana{}
 			Expect(k8sClient.Get(ctx, extension.GetNamespacedName(), reconciled)).Should(Succeed())
 
 			Expect(reconciled.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeSecret))
@@ -235,7 +235,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			err = k8sClient.Get(ctx, ssoSecretName, ssoSecret)
 			Expect(err).NotTo(HaveOccurred())
 
-			By("Cleanup removing the specific resource instance GrafanaExtension SSO Secret")
+			By("Cleanup removing the specific resource instance Grafana Extension SSO Secret")
 			Expect(k8sClient.Delete(ctx, ssoSecret)).Should(Succeed())
 
 			err = utils.UninstallGrafanaExtension(k8sClient, extension.GetNamespacedName())
@@ -247,7 +247,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(creationError).NotTo(HaveOccurred())
 
 			By("verifying the resource is created")
-			created := &extensionv1alpha1.GrafanaExtension{}
+			created := &extensionv1alpha1.Grafana{}
 			Eventually(func() error {
 				return k8sClient.Get(ctx, extension.GetNamespacedName(), created)
 			}).
@@ -265,7 +265,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			//ExpectDefaultValues(created)
 
 			By("Reconciling the created resource")
-			controllerReconciler := &GrafanaExtensionReconciler{
+			controllerReconciler := &GrafanaReconciler{
 				Client: k8sClient,
 				Scheme: k8sClient.Scheme(),
 			}
@@ -276,7 +276,7 @@ var _ = Describe("GrafanaExtension Controller", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("verifying the reconciled resource fields")
-			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			reconciled := &extensionv1alpha1.Grafana{}
 			Expect(k8sClient.Get(ctx, extension.GetNamespacedName(), reconciled)).Should(Succeed())
 
 			Expect(reconciled.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeInline))

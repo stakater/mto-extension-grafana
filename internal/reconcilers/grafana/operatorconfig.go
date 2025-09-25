@@ -1,4 +1,4 @@
-package grafanaextension
+package grafana
 
 import (
 	"context"
@@ -27,7 +27,7 @@ func NewOperatorConfigReconciler(client client.Client) reconcilers.OperatorRecon
 	}
 }
 
-func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("OperatorConfig")
 
 	if trimStr(cr.Spec.Server.Name) == "" || trimStr(cr.Spec.Server.Namespace) == "" {
@@ -79,7 +79,7 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 	return metav1.ConditionTrue, nil
 }
 
-func (r *OperatorConfigReconciler) reconcileClusterModeInline(_ context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, _ ctrl.Request) error {
+func (r *OperatorConfigReconciler) reconcileClusterModeInline(_ context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, _ ctrl.Request) error {
 	switch "" {
 	case trimStr(cr.Spec.Sso.Idp.Issuer):
 		return fmt.Errorf("missing 'sso.idp.issuer'")
@@ -114,7 +114,7 @@ func (r *OperatorConfigReconciler) reconcileClusterModeInline(_ context.Context,
 	return nil
 }
 
-func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, req ctrl.Request) error {
+func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, req ctrl.Request) error {
 	log := logf.FromContext(ctx).WithName("reconcileClusterModeSecret")
 	s := &corev1.Secret{}
 	if err := r.client.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: cr.Spec.Sso.SecretRef.Name}, s); err != nil {
@@ -197,7 +197,7 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 	return nil
 }
 
-func (r *OperatorConfigReconciler) reconcileRoleMapping(_ context.Context, cr *extv1alpha1.GrafanaExtension, _ *runtime.Scheme, _ ctrl.Request) {
+func (r *OperatorConfigReconciler) reconcileRoleMapping(_ context.Context, cr *extv1alpha1.Grafana, _ *runtime.Scheme, _ ctrl.Request) {
 	const strDefaultPattern = "tenant-{{ .Tenant }}-{{ .Role }}s"
 
 	if trimStr(string(cr.Spec.TenantRoleMapping.Admin.GrafanaRole)) == "" {

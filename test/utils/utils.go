@@ -319,7 +319,7 @@ func UninstallGrafana() {
 	}
 }
 
-// --- GrafanaExtension related utils ---
+// --- Grafana Extension related utils ---
 
 // InstallGrafanaExtension installs the extension bundle.
 func InstallGrafanaExtension(mode string) error {

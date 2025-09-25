@@ -4,20 +4,20 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.19.0
-  name: grafanaextensions.telemetry.mto.stakater.com
+  name: grafanas.telemetry.tenantoperator.stakater.com
 spec:
-  group: telemetry.mto.stakater.com
+  group: telemetry.tenantoperator.stakater.com
   names:
-    kind: GrafanaExtension
-    listKind: GrafanaExtensionList
-    plural: grafanaextensions
-    singular: grafanaextension
+    kind: Grafana
+    listKind: GrafanaList
+    plural: grafanas
+    singular: grafana
   scope: Namespaced
   versions:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: GrafanaExtension is the Schema for the grafanaextensions API.
+        description: Grafana is the Schema for the Grafana Extensions API.
         properties:
           apiVersion:
             description: |-
@@ -177,7 +177,7 @@ spec:
                     properties:
                       grafanaRole:
                         description: The Grafana role to assign to users with this
-                          MTO role.
+                          Tenant Operator role.
                         enum:
                         - grafanaadmin
                         - admin
@@ -201,7 +201,7 @@ spec:
                     properties:
                       grafanaRole:
                         description: The Grafana role to assign to users with this
-                          MTO role.
+                          Tenant Operator role.
                         enum:
                         - grafanaadmin
                         - admin
@@ -235,7 +235,7 @@ spec:
                     properties:
                       grafanaRole:
                         description: The Grafana role to assign to users with this
-                          MTO role.
+                          Tenant Operator role.
                         enum:
                         - grafanaadmin
                         - admin
@@ -267,7 +267,7 @@ spec:
                     properties:
                       grafanaRole:
                         description: The Grafana role to assign to users with this
-                          MTO role.
+                          Tenant Operator role.
                         enum:
                         - grafanaadmin
                         - admin
@@ -288,11 +288,11 @@ spec:
                 type: object
             type: object
           status:
-            description: GrafanaExtensionStatus defines the observed state of GrafanaExtension.
+            description: GrafanaStatus defines the observed state of Grafana Extension.
             properties:
               conditions:
                 description: Conditions represent the latest available observations
-                  of the GrafanaExtension's state.
+                  of the Grafana Extension's state.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -350,16 +350,16 @@ spec:
                 type: array
               observedGeneration:
                 description: |-
-                  ObservedGeneration is the most recent generation observed for this GrafanaExtension.
-                  It corresponds to the GrafanaExtension's generation, which is updated on mutation by the API Server.
+                  ObservedGeneration is the most recent generation observed for this Grafana Extension.
+                  It corresponds to the Grafana Extension's generation, which is updated on mutation by the API Server.
                 format: int64
                 type: integer
               phase:
-                description: Phase represents the current phase of the GrafanaExtension.
+                description: Phase represents the current phase of the Grafana Extension.
                 type: string
               tenantStatus:
                 description: TenantStatus provides detailed status information for
-                  each tenant managed by the GrafanaExtension.
+                  each tenant managed by the Grafana Extension.
                 properties:
                   details:
                     items:

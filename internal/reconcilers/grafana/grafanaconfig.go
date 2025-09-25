@@ -1,4 +1,4 @@
-package grafanaextension
+package grafana
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func NewGrafanaConfigReconciler(client client.Client) reconcilers.OperatorReconc
 	}
 }
 
-func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaConfig")
 	grafana, err := findGrafanaInstance(r.client, cr)
 	if grafana == nil || err != nil {
@@ -56,7 +56,7 @@ func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 	return metav1.ConditionTrue, nil
 }
 
-func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alpha1.GrafanaExtension) error {
+func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alpha1.Grafana) error {
 
 	log := logf.FromContext(ctx)
 	sso, err := r.apiClient.GetSsoSettings("generic-oauth")
@@ -142,7 +142,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 	return r.apiClient.UpdateSsoSettings("generic-oauth", sso)
 }
 
-func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext *extv1alpha1.GrafanaExtension) string {
+func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext *extv1alpha1.Grafana) string {
 	log := logf.FromContext(ctx)
 	mtoList, err := getTenants(r.client)
 	if err != nil || len(mtoList.Items) == 0 {
@@ -189,14 +189,14 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext
 	return result
 }
 
-// buildOrgMapping builds the org_mapping string for Grafana SSO settings based on the TenantRoleMapping in the GrafanaExtension spec.
+// buildOrgMapping builds the org_mapping string for Grafana SSO settings based on the TenantRoleMapping in the Grafana spec.
 // It returns a string in the format expected by Grafana, mapping groups to roles.
 // If no TenantRoleMapping is defined, it returns an empty string.
 // Wildcard '*' can be used to assign a role to all users not matched by other mappings.
 // The format is: "<user_group>:<org_name>:<Role>,<user_group>:<org_name>:<Role>,*:<org_name>:<Role>"
 // Example output:
 // org_foo:org_foo:Viewer,org_bar:org_bar:Editor,*:org_baz:Editor
-func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.GrafanaExtension) string {
+func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana) string {
 	log := logf.FromContext(ctx)
 	groupList := userv1.GroupList{}
 	if err := r.client.List(ctx, &groupList); err != nil || len(groupList.Items) == 0 {
@@ -249,7 +249,7 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 	return strings.TrimSuffix(result, ",")
 }
 
-func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, ext *extv1alpha1.GrafanaExtension, groupList *userv1.GroupList) string {
+func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, ext *extv1alpha1.Grafana, groupList *userv1.GroupList) string {
 	log := logf.FromContext(ctx)
 	mtoList, err := getTenants(r.client)
 	if err != nil || len(mtoList.Items) == 0 {
@@ -297,7 +297,7 @@ func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, 
 	return result
 }
 
-func (r *GrafanaConfigReconciler) buildRoleAttributePath(ext *extv1alpha1.GrafanaExtension) string {
+func (r *GrafanaConfigReconciler) buildRoleAttributePath(ext *extv1alpha1.Grafana) string {
 	looper := func(entry *extv1alpha1.TenantRoleMappingEntry) string {
 		var result string
 		if strings.Contains(entry.Pattern, "||") {

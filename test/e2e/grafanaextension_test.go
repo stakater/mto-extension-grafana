@@ -31,18 +31,20 @@ import (
 	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
 )
 
-func ExpectDefaultValues(ge *extensionv1alpha1.GrafanaExtension) {
+func ExpectDefaultValues(ge *extensionv1alpha1.Grafana) {
 	grafana := utils.NewGrafanaInstance()
 
 	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
 	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
 
+	Expect(ge.Spec.TenantRoleMapping.Admin.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaServerAdmin))
+	Expect(ge.Spec.TenantRoleMapping.Admin.Pattern).To(Equal("clusteradmin || cluster-admin"))
 	Expect(ge.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaAdmin))
-	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("owners-group"))
+	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
 	Expect(ge.Spec.TenantRoleMapping.Editor.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaEditor))
-	Expect(ge.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("editors-group"))
+	Expect(ge.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
 	Expect(ge.Spec.TenantRoleMapping.Viewer.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaViewer))
-	Expect(ge.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("viewers-group"))
+	Expect(ge.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
 	Expect(ge.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extensionv1alpha1.TieBreakStrategyHighest))
 	Expect(ge.Spec.TenantRoleMapping.Fallback).To(Equal(extensionv1alpha1.FallbackStrategyDeny))
 
@@ -58,7 +60,7 @@ func init() {
 
 const namespace = "mto-extension-grafana-system"
 
-var _ = Describe("GrafanaExtension E2E", Ordered, func() {
+var _ = Describe("Grafana Extension E2E", Ordered, func() {
 	var (
 		//log       = logf.Log.WithName("e2e-grafanaextension")
 		k8sCli    testutils.K8SClient
@@ -107,7 +109,7 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 			var err error
 
 			// projectimage stores the name of the image used in the example
-			var projectimage = "telemetry.mto.stakater.com/grafana-extension:v0.0.1"
+			var projectimage = "telemetry.tenantoperator.stakater.com/grafana-extension:v0.0.1"
 
 			By("building the manager(Operator) image")
 			cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
@@ -264,14 +266,14 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 		})
 
 		It("should set correct settings in Grafana when sso mode = disabled", func() {
-			By("Creating a GrafanaExtension instance")
+			By("Creating a Grafana Extension instance")
 			err := testutils.InstallGrafanaExtension("disabled")
 			Expect(err).NotTo(HaveOccurred())
 
-			By("Getting GrafanaExtension instance")
-			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			By("Getting Grafana Extension instance")
+			reconciled := &extensionv1alpha1.Grafana{}
 			Expect(func() error {
-				result, err := k8sCli.Get("GrafanaExtension", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
+				result, err := k8sCli.Get("Grafana", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
 				if err != nil {
 					return err
 				}
@@ -287,14 +289,14 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 		})
 
 		It("should set correct settings in Grafana when sso mode = secret", func() {
-			By("Creating a GrafanaExtension instance")
+			By("Creating a Grafana Extension instance")
 			err := testutils.InstallGrafanaExtension("secret")
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Updating GrafanaInstance to trigger a reconciliation")
-			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			reconciled := &extensionv1alpha1.Grafana{}
 			Expect(func() error {
-				result, err := k8sCli.Get("GrafanaExtension", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
+				result, err := k8sCli.Get("Grafana", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
 				if err != nil {
 					return err
 				}
@@ -305,19 +307,19 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 				return nil
 			}).Should(Succeed())
 
-			By("Tearing down the GrafanaExtension instance")
+			By("Tearing down the Grafana Extension instance")
 			testutils.UninstallGrafanaExtension("secret")
 		})
 
 		It("should set correct settings in Grafana when sso mode = inline", func() {
-			By("Creating a GrafanaExtension instance")
+			By("Creating a Grafana Extension instance")
 			err := testutils.InstallGrafanaExtension("inline")
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Updating GrafanaInstance to trigger a reconciliation")
-			reconciled := &extensionv1alpha1.GrafanaExtension{}
+			reconciled := &extensionv1alpha1.Grafana{}
 			Expect(func() error {
-				result, err := k8sCli.Get("GrafanaExtension", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
+				result, err := k8sCli.Get("Grafana", grafana.GetSecretName()).InNamespace(grafana.GetNamespace()).Do()
 				if err != nil {
 					return err
 				}
@@ -328,7 +330,7 @@ var _ = Describe("GrafanaExtension E2E", Ordered, func() {
 				return nil
 			}).Should(Succeed())
 
-			By("Tearing down the GrafanaExtension instance")
+			By("Tearing down the Grafana Extension instance")
 			testutils.UninstallGrafanaExtension("inline")
 		})
 

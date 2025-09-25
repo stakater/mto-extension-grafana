@@ -13,7 +13,7 @@ import (
 
 // recomputes the aggregate Ready condition from current Status.Conditions,
 // sets it, and stamps ObservedGeneration.
-func RecomputeReadyInPlace(ext *extv1alpha1.GrafanaExtension) {
+func RecomputeReadyInPlace(ext *extv1alpha1.Grafana) {
 	s, reason, msg := ComputeReady(ext.Status.Conditions)
 	SetCond(&ext.Status.Conditions, extv1alpha1.OperatorStageReady, s, reason, msg)
 	if c := FindCond(ext.Status.Conditions, extv1alpha1.OperatorStageReady); c != nil {
@@ -23,7 +23,7 @@ func RecomputeReadyInPlace(ext *extv1alpha1.GrafanaExtension) {
 
 // RecomputeReadyAndPatch fetches latest, recomputes Ready, and patches /status.
 func RecomputeReadyAndPatch(ctx context.Context, c client.Client, key types.NamespacedName) error {
-	var cur extv1alpha1.GrafanaExtension
+	var cur extv1alpha1.Grafana
 	if err := c.Get(ctx, key, &cur); err != nil {
 		return client.IgnoreNotFound(err)
 	}

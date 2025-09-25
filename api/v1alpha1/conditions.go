@@ -11,7 +11,7 @@ const (
 	ReasonError               OperatorReason = "Error"
 )
 
-// Condition types & Stages for GrafanaExtension Reconciliation.
+// Condition types & Stages for Grafana Extension Reconciliation.
 type OperatorStageName string
 
 const (
@@ -24,20 +24,3 @@ const (
 	OperatorStageSyncDashboards  OperatorStageName = "SyncDashboards"
 	OperatorStageComplete        OperatorStageName = "Complete"
 )
-
-/*
-  conditions:
-    - type: Ready
-      status: "True"
-      reason: AllTenantsReconciled
-      message: 15/15 tenants reconciled
-      lastTransitionTime: "2025-09-02T20:00:00Z"
-    - type: GrafanaConnectionEstablished
-      status: "True"
-      reason: ConnectionSuccessful
-      message: Connected to Grafana at http://grafana.telemetry.svc.cluster.local
-    - type: SSOConfigured
-      status: "True"
-      reason: AuthEnabled
-      message: OIDC authentication configured
-*/

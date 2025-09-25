@@ -1,4 +1,4 @@
-package grafanaextension
+package grafana
 
 import (
 	"context"
@@ -24,7 +24,7 @@ func NewCompleteReconciler(client client.Client) reconcilers.OperatorReconciler 
 	}
 }
 
-func (r *CompleteReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+func (r *CompleteReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Complete")
 
 	log.V(1).Info("time for finishing touches")

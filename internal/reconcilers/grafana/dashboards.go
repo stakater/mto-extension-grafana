@@ -1,4 +1,4 @@
-package grafanaextension
+package grafana
 
 import (
 	"context"
@@ -27,7 +27,7 @@ func NewDashboardsReconciler(client client.Client) reconcilers.OperatorReconcile
 	}
 }
 
-func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.GrafanaExtension, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	_ = logf.FromContext(ctx).WithName("Dashboards")
 
 	var err error

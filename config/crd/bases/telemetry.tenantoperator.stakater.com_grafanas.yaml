@@ -57,9 +57,8 @@ spec:
                   annotations:
                     additionalProperties:
                       type: string
-                    description: Annotations to add to the namespaces created for
-                      tenants when scaffolding mode is set to 'scaffold-with-tenant'
-                      or 'scaffold-with-tenant-and-role-mapping'.
+                    description: Annotations to add help with how resources are provisioned
+                      to organisations/tenants.
                     type: object
                   mode:
                     default: OnAnnotation

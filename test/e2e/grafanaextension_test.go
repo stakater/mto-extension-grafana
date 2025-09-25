@@ -58,7 +58,7 @@ func init() {
 	}
 }
 
-const namespace = "mto-extension-grafana-system"
+const namespace = "grafana-tenant-extension-system"
 
 var _ = Describe("Grafana Extension E2E", Ordered, func() {
 	var (

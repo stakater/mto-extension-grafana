@@ -177,7 +177,7 @@ type ScaffoldingSpec struct {
 	// +default="OnAnnotation"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Scaffolding Mode"
 	Mode ScaffoldingModeType `json:"mode,omitempty"`
-	// Annotations to add to the namespaces created for tenants when scaffolding mode is set to 'scaffold-with-tenant' or 'scaffold-with-tenant-and-role-mapping'.
+	// Annotations to add help with how resources are provisioned to organisations/tenants.
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Namespace Annotations"
 	Annotations map[string]string `json:"annotations,omitempty"`

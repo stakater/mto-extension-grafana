@@ -8,7 +8,7 @@ layout:
 plugins:
   manifests.sdk.operatorframework.io/v2: {}
   scorecard.sdk.operatorframework.io/v2: {}
-projectName: mto-extension-grafana
+projectName: grafana-tenant-extension
 repo: github.com/stakater-ab/mto-extension-grafana
 resources:
 - api:

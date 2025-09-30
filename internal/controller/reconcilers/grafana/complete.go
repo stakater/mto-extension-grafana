@@ -10,7 +10,7 @@ import (
 
 	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 

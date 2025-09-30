@@ -4,7 +4,7 @@ metadata:
   labels:
     app.kubernetes.io/name: grafana-tenant-extension
     app.kubernetes.io/managed-by: kustomize
-  name: grafanaextension-sample
+  name: grafana-sample
 spec:
   server:
     name: grafana

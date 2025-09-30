@@ -58,7 +58,12 @@ func init() {
 	}
 }
 
-const namespace = "grafana-tenant-extension-system"
+const (
+	// namespace is the namespace where the controller-manager pod will be deployed
+	namespace string = "grafana-tenant-extension-system"
+	// projectimage stores the name of the image used in the example
+	projectimage string = "telemetry.tenantoperator.stakater.com/grafana-extension:v0.0.1"
+)
 
 var _ = Describe("Grafana Extension E2E", Ordered, func() {
 	var (
@@ -88,6 +93,12 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 	//AfterEach(func() {})
 
 	Context("Operator", Ordered, Label("operator"), func() {
+		var (
+			controllerPodName string
+			err               error
+			cmd               *exec.Cmd
+		)
+
 		BeforeAll(func() {
 			By("installing prometheus operator")
 			Expect(testutils.InstallPrometheusOperator()).To(Succeed())
@@ -104,22 +115,18 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 			testutils.UninstallCertManager()
 		})
 
-		It("should run successfully", func() {
-			var controllerPodName string
-			var err error
-
-			// projectimage stores the name of the image used in the example
-			var projectimage = "telemetry.tenantoperator.stakater.com/grafana-extension:v0.0.1"
-
+		It("should build and load the manager image successfully", func() {
 			By("building the manager(Operator) image")
-			cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
+			cmd = exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
 			_, err = testutils.Run(cmd)
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
 
 			By("loading the the manager(Operator) image on Kind")
 			err = testutils.LoadImageToKindClusterWithName(projectimage)
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		})
 
+		It("should install/deploy successfully", func() {
 			By("installing CRDs")
 			cmd = exec.Command("make", "install")
 			_, err = testutils.Run(cmd)
@@ -129,7 +136,9 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 			cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", projectimage))
 			_, err = testutils.Run(cmd)
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		})
 
+		It("should be running as expected", func() {
 			By("validating that the controller-manager pod is running as expected")
 			verifyControllerUp := func() error {
 				// Get pod name
@@ -153,8 +162,11 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 				ExpectWithOffset(2, controllerPodName).Should(ContainSubstring("controller-manager"))
 
 				// Validate pod status
-				cmd = exec.Command("kubectl", "get",
-					"pods", controllerPodName, "-o", "jsonpath={.status.phase}",
+				cmd = exec.Command(
+					"kubectl",
+					"get",
+					"pods", controllerPodName,
+					"-o", "jsonpath={.status.phase}",
 					"-n", namespace,
 				)
 				status, err := testutils.Run(cmd)
@@ -168,7 +180,7 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 		})
 	})
 
-	Context("Extension", Ordered, func() {
+	Context("Extension", Ordered, Label("extension"), func() {
 		var (
 			portForward testutils.K8SPortforward
 			api         apiclient.Client

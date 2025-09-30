@@ -21,7 +21,7 @@ import (
 )
 
 type OperatorReconcileVars struct {
-	Idp Inline `json:"idp,omitempty"`
+	Idp SsoInlineSpec `json:"idp,omitempty"`
 }
 
 // --- Operator Spec Types ---
@@ -44,7 +44,7 @@ type ServerSpec struct {
 }
 
 // Define the SSO configuration directly within the custom resource when mode is set to 'inline'.
-type Inline struct {
+type SsoInlineSpec struct {
 	// URL to OIDC provider
 	// +required
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
@@ -69,29 +69,45 @@ type Inline struct {
 	Scope string `json:"scope,omitempty"`
 	// The name of the key used to extract the ID token from the returned OAuth2 token.
 	// +optional
-	// +default="id_token"
+	// +default=""
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	IdTokenAttributeName string `json:"idTokenAttributeName,omitempty"`
 	// JMESPath expression to use for user login lookup from the user ID token.
+	// Defaults to `email`, `attributes` (see `EmailAttributeName`) or `upn` field of the OAuth2 ID token.
 	// +optional
-	// +default="email"
+	// +default=""
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	EmailAttributePath string `json:"emailAttributePath,omitempty"`
 	// JMESPath expression to use for user name lookup from the user ID token.
+	// Defaults to `login` or `username` field of the OAuth2 ID token.
 	// +optional
 	// +default="preferred_username"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	LoginAttributePath string `json:"loginAttributePath,omitempty"`
 	// JMESPath expression to use for user full name lookup from the user ID token.
+	// Defaults to `name` or `display_name` field of the OAuth2 ID token.
 	// +optional
-	// +default="full_name"
+	// +default=""
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	NameAttributePath string `json:"nameAttributePath,omitempty"`
 	// JMESPath expression to use for user email lookup from the user information.
+	// By default, searches for email under `email:primary` key.
 	// +optional
-	// +default="email:primary"
+	// +default=""
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	EmailAttributeName string `json:"emailAttributeName,omitempty"`
+	// JMESPath expression to use for user role lookup from the user information.
+	// Usually either `groups` or `roles` depending on provider.
+	// +optional
+	// +default="groups"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	RoleAttributeName string `json:"roleAttributeName,omitempty"`
+	// JMESPath expression to use for user organisation lookup from the user information.
+	// Usually either `groups` or `roles` depending on provider.
+	// +optional
+	// +default="groups"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	OrgAttributeName string `json:"orgAttributeName,omitempty"`
 	// Name of the key to use for user email lookup within the attributes map of OAuth2 ID token.
 	// +optional
 	// +default="{{ issuer }}/dex/auth"
@@ -118,7 +134,7 @@ type SsoSpec struct {
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:io.kubernetes:Secret","urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:secret"}
 	SecretRef SecretRef `json:"secretRef,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:inline"}
-	Idp Inline `json:"idp,omitempty"`
+	Idp SsoInlineSpec `json:"idp,omitempty"`
 }
 
 // Patterns is a list of role patterns to match against the claim value.

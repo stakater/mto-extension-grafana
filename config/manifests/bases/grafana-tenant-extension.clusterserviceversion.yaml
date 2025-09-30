@@ -13,7 +13,7 @@ spec:
     - description: Grafana is the Schema for the Grafana Extensions API.
       displayName: Grafana Extension
       kind: Grafana
-      name: grafanaextensions.telemetry.mto.stakater.com
+      name: grafanas.telemetry.mto.stakater.com
       specDescriptors:
       - displayName: Deletion Policy
         path: deletionPolicy

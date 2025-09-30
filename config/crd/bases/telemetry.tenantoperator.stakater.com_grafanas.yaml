@@ -101,17 +101,19 @@ spec:
                         description: Client Secret for OIDC/OAuth2
                         type: string
                       emailAttributeName:
-                        default: email:primary
-                        description: JMESPath expression to use for user email lookup
-                          from the user information.
+                        default: ""
+                        description: |-
+                          JMESPath expression to use for user email lookup from the user information.
+                          By default, searches for email under `email:primary` key.
                         type: string
                       emailAttributePath:
-                        default: email
-                        description: JMESPath expression to use for user login lookup
-                          from the user ID token.
+                        default: ""
+                        description: |-
+                          JMESPath expression to use for user login lookup from the user ID token.
+                          Defaults to `email`, `attributes` (see `EmailAttributeName`) or `upn` field of the OAuth2 ID token.
                         type: string
                       idTokenAttributeName:
-                        default: id_token
+                        default: ""
                         description: The name of the key used to extract the ID token
                           from the returned OAuth2 token.
                         type: string
@@ -120,17 +122,31 @@ spec:
                         type: string
                       loginAttributePath:
                         default: preferred_username
-                        description: JMESPath expression to use for user name lookup
-                          from the user ID token.
+                        description: |-
+                          JMESPath expression to use for user name lookup from the user ID token.
+                          Defaults to `login` or `username` field of the OAuth2 ID token.
                         type: string
                       nameAttributePath:
-                        default: full_name
-                        description: JMESPath expression to use for user full name
-                          lookup from the user ID token.
+                        default: ""
+                        description: |-
+                          JMESPath expression to use for user full name lookup from the user ID token.
+                          Defaults to `name` or `display_name` field of the OAuth2 ID token.
+                        type: string
+                      orgAttributeName:
+                        default: groups
+                        description: |-
+                          JMESPath expression to use for user organisation lookup from the user information.
+                          Usually either `groups` or `roles` depending on provider.
                         type: string
                       redirectUri:
                         description: Public acccessible URL to Grafana instance with
                           the appended path `/login/generic_oauth`
+                        type: string
+                      roleAttributeName:
+                        default: groups
+                        description: |-
+                          JMESPath expression to use for user role lookup from the user information.
+                          Usually either `groups` or `roles` depending on provider.
                         type: string
                       scope:
                         default: openid email profile groups offline_access

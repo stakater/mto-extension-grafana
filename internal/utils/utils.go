@@ -22,15 +22,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	//"k8s.io/apimachinery/pkg/runtime"
+	//lint:ignore ST1001 ignore lint error for now
+	//. "github.com/onsi/ginkgo/v2" //nolint:golint,revive
+	//lint:ignore ST1001 ignore lint error for now
+	. "github.com/onsi/gomega" //nolint:golint,revive
 	"k8s.io/apimachinery/pkg/types"
+	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	yaml "sigs.k8s.io/yaml"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+	grafanacontroller "github.com/grafana/grafana-operator/v5/controllers"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
@@ -40,7 +47,7 @@ import (
 
 func GetCommonLabels() map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/managed-by": "grafanaextension-operator",
+		"app.kubernetes.io/managed-by": "grafana-tenant-extension-operator",
 	}
 }
 
@@ -128,10 +135,26 @@ func DeleteNamespace(k8sClient client.Client, name string) error {
 
 	err := k8sClient.Get(context.TODO(), typeNamespacedName, resource)
 	if err != nil {
-		return err
+		return client.IgnoreNotFound(err)
 	}
 	log.Info("deleting namespace", "name", name)
-	return k8sClient.Delete(context.TODO(), resource)
+	err = k8sClient.Delete(context.TODO(), resource)
+	if err != nil {
+		return client.IgnoreNotFound(err)
+	}
+
+	Eventually(func() error {
+		ns := &corev1.Namespace{}
+		err := k8sClient.Get(context.TODO(), typeNamespacedName, ns)
+		if err == nil {
+			return fmt.Errorf("namespace %s still exists", typeNamespacedName.Name)
+		}
+		return client.IgnoreNotFound(err)
+	}).
+		WithTimeout(30 * time.Second).
+		WithPolling(2 * time.Second).
+		ShouldNot(HaveOccurred())
+	return nil
 }
 
 func GetNamespace(k8sClient client.Client, name types.NamespacedName) (*corev1.Namespace, error) {
@@ -175,6 +198,7 @@ func GetConfigMap(k8sClient client.Client, name types.NamespacedName) (*corev1.C
 }
 
 func CreateSecret(k8sClient client.Client, name types.NamespacedName, data map[string][]byte) error {
+	log := logf.FromContext(context.TODO())
 	resource := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name.Name,
@@ -182,10 +206,12 @@ func CreateSecret(k8sClient client.Client, name types.NamespacedName, data map[s
 		},
 		Data: data,
 	}
+	log.Info("creating secret", "name", name.Name, "namespace", name.Namespace, "dataKeys", data)
 	return k8sClient.Create(context.TODO(), resource)
 }
 
 func CreateSecretFromFile(k8sClient client.Client, name string) error {
+	log := logf.FromContext(context.TODO())
 	resource := &corev1.Secret{}
 	dir, err := GetManifestsDir()
 	if err != nil {
@@ -200,7 +226,12 @@ func CreateSecretFromFile(k8sClient client.Client, name string) error {
 	if err != nil {
 		return err
 	}
-	return k8sClient.Create(context.TODO(), resource)
+	typedName := types.NamespacedName{
+		Name:      resource.GetObjectMeta().GetName(),
+		Namespace: resource.GetObjectMeta().GetNamespace(),
+	}
+	log.Info("creating secret", "name", typedName.Name, "namespace", typedName.Namespace, "dataKeys", resource.Data)
+	return CreateSecret(k8sClient, typedName, resource.Data)
 }
 
 func DeleteSecret(k8sClient client.Client, name types.NamespacedName) error {
@@ -224,7 +255,8 @@ func GetSecret(k8sClient client.Client, name types.NamespacedName) (*corev1.Secr
 	return secret, nil
 }
 
-func InstallGrafana(k8sClient client.WithWatch, patchFns ...func(*grafanav1beta1.Grafana)) error {
+func InstallGrafana(k8sClient client.Client, patchFns ...func(*grafanav1beta1.Grafana)) error {
+	//log := logf.FromContext(context.TODO())
 	ge := &grafanav1beta1.Grafana{}
 
 	dir, err := GetManifestsDir()
@@ -245,10 +277,56 @@ func InstallGrafana(k8sClient client.WithWatch, patchFns ...func(*grafanav1beta1
 		fn(ge)
 	}
 
-	return k8sClient.Create(context.TODO(), ge)
+	err = k8sClient.Create(context.TODO(), ge)
+	if err != nil {
+		return err
+	}
+
+	err = CreateSecretFromFile(k8sClient, "grafana-admin-credentials.yaml")
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
-func UninstallGrafana(k8sClient client.WithWatch, name client.ObjectKey) error {
+func ReconcileGrafana(k8sClient client.Client) error {
+	ge := &grafanav1beta1.Grafana{}
+	n := types.NamespacedName{
+		Namespace: ge.GetObjectMeta().GetNamespace(),
+		Name:      ge.GetObjectMeta().GetName(),
+	}
+	recon := grafanacontroller.GrafanaReconciler{
+		Client:        k8sClient,
+		Scheme:        k8sClient.Scheme(),
+		IsOpenShift:   false,
+		ClusterDomain: "cluster.local",
+	}
+	res, err := recon.Reconcile(context.TODO(), controllerruntime.Request{
+		NamespacedName: n,
+	})
+	Expect(err).ShouldNot(HaveOccurred())
+	Expect(res.RequeueAfter).Should(BeNumerically("==", 0))
+	Eventually(func() error {
+		g := &grafanav1beta1.Grafana{}
+		err := k8sClient.Get(context.TODO(), n, g)
+
+		if err != nil {
+			return err
+		}
+		if g.Status.AdminURL == "" || g.Status.StageStatus != grafanav1beta1.OperatorStageResultSuccess {
+			return fmt.Errorf("grafana resource '%s' not running", n.String())
+		}
+		return nil
+	}).
+		//WithTimeout(90 * time.Second).
+		WithTimeout(30 * time.Second).
+		WithPolling(2 * time.Second).
+		ShouldNot(HaveOccurred())
+	return nil
+}
+
+func UninstallGrafana(k8sClient client.Client, name client.ObjectKey) error {
 	log := logf.FromContext(context.TODO())
 	g := &grafanav1beta1.Grafana{}
 	err := k8sClient.Get(context.TODO(), name, g)
@@ -256,30 +334,70 @@ func UninstallGrafana(k8sClient client.WithWatch, name client.ObjectKey) error {
 		return err
 	}
 	log.Info("deleting instance", "name", name.Name, "namespace", name.Namespace)
-	return k8sClient.Delete(context.TODO(), g)
-
-}
-
-func InstallGrafanaExtension(k8sClient client.WithWatch, mode string) error {
-	ge := &extv1alpha1.Grafana{}
-	dir, err := GetManifestsDir()
+	err = k8sClient.Delete(context.TODO(), g)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(dir + "/grafana-ext-" + mode + ".yaml")
+	Eventually(func() error {
+		g := &grafanav1beta1.Grafana{}
+		err := k8sClient.Get(context.TODO(), name, g)
+		if err == nil {
+			return fmt.Errorf("grafana resource %s still exists", name.String())
+		}
+		return client.IgnoreNotFound(err)
+	}).
+		WithTimeout(90 * time.Second).
+		WithPolling(2 * time.Second).
+		ShouldNot(HaveOccurred())
+
+	err = DeleteSecret(k8sClient, client.ObjectKey{Name: name.Name + "-admin-credentials", Namespace: name.Namespace})
 	if err != nil {
 		return err
+	}
+
+	return nil
+}
+
+func GetGrafanaExtensionCR(mode string) (*extv1alpha1.Grafana, error) {
+	ge := &extv1alpha1.Grafana{}
+	dir, err := GetManifestsDir()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(dir + "/grafana-ext-" + mode + ".yaml")
+	if err != nil {
+		return nil, err
 	}
 
 	err = yaml.Unmarshal(data, &ge)
 	if err != nil {
+		return nil, err
+	}
+	return ge, nil
+}
+func InstallGrafanaExtension(k8sClient client.Client, mode string, ge *extv1alpha1.Grafana) error {
+	g, err := GetGrafanaExtensionCR(mode)
+	if err != nil {
 		return err
 	}
 
-	return k8sClient.Create(context.TODO(), ge)
+	// Copy the contents of g into ge
+	*ge = *g
+
+	err = k8sClient.Create(context.TODO(), ge)
+	if err != nil {
+		return err
+	}
+
+	//err = CreateSecretFromFile(k8sClient, "grafana-admin-credentials.yaml")
+	//if err != nil {
+	//	return err
+	//}
+
+	return nil
 }
 
-func UninstallGrafanaExtension(k8sClient client.WithWatch, name client.ObjectKey) error {
+func UninstallGrafanaExtension(k8sClient client.Client, name client.ObjectKey) error {
 	log := logf.FromContext(context.TODO())
 	g := &extv1alpha1.Grafana{}
 	err := k8sClient.Get(context.TODO(), name, g)

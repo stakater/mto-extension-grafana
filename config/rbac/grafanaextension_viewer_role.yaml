@@ -11,12 +11,12 @@ metadata:
   labels:
     app.kubernetes.io/name: grafana-tenant-extension
     app.kubernetes.io/managed-by: kustomize
-  name: grafanaextension-viewer-role
+  name: grafana-viewer-role
 rules:
 - apiGroups:
   - telemetry.tenantoperator.stakater.com
   resources:
-  - grafanaextensions
+  - grafanas
   verbs:
   - get
   - list
@@ -24,6 +24,6 @@ rules:
 - apiGroups:
   - telemetry.tenantoperator.stakater.com
   resources:
-  - grafanaextensions/status
+  - grafanas/status
   verbs:
   - get

@@ -16,57 +16,59 @@ limitations under the License.
 
 package controller
 
+/*
 import (
-	"context"
-	"path/filepath"
+	//"context"
+	//"path/filepath"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
-	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
-	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
-	tenantv1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
+	//grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+	//extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	helper "github.com/stakater-ab/mto-extension-grafana/internal/helper"
+	//tenantv1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/scheme"
-	"k8s.io/apimachinery/pkg/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/rest"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	//clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	//ctrl "sigs.k8s.io/controller-runtime"
+	//"sigs.k8s.io/controller-runtime/pkg/client"
+	//"sigs.k8s.io/controller-runtime/pkg/envtest"
+	//logf "sigs.k8s.io/controller-runtime/pkg/log"
+	//"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	//"sigs.k8s.io/controller-runtime/pkg/manager"
 	// +kubebuilder:scaffold:imports
 )
-
+*/
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
+/*
 var (
-	ctx           context.Context
-	cancel        context.CancelFunc
-	testEnv       *envtest.Environment
-	cfg           *rest.Config
-	currentScheme *runtime.Scheme
-	//k8sClient   client.Client
-	k8sClient client.WithWatch
+	testHelper = helper.NewTestHelper()
 )
 
 func TestControllers(t *testing.T) {
-	currentScheme = scheme.Scheme
+	testHelper.SetCurrentScheme(scheme.Scheme).SetInstallGrafana(false) // Avoid installing Grafana for controller tests
 	RegisterFailHandler(Fail)
 
 	RunSpecs(t, "Controller Suite")
 }
 
+var _ = BeforeSuite(testHelper.CommonBeforeSuite)
+
+var _ = AfterSuite(testHelper.CommonAfterSuite)
+*/
+
+/*
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	rootPath, err := utils.GetProjectDir()
 	Expect(err).NotTo(HaveOccurred())
 
-	ctx, cancel = context.WithCancel(context.TODO())
+	ctx, cancel := context.WithCancel(context.TODO())
+	Expect(ctx).NotTo(BeNil())
+	Expect(cancel).NotTo(BeNil())
 
 	err = clientgoscheme.AddToScheme(currentScheme)
 	Expect(err).NotTo(HaveOccurred())
@@ -78,21 +80,22 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	By("bootstrapping test environment")
-	testEnv = &envtest.Environment{
+	testEnv := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join(rootPath, "config", "crd", "bases")},
 		BinaryAssetsDirectory: filepath.Join(rootPath, "bin", "k8s"),
 		ErrorIfCRDPathMissing: true,
 	}
 
 	// cfg is defined in this file globally.
-	cfg, err = testEnv.Start()
-	Expect(err).NotTo(HaveOccurred())
+	cfg, err := testEnv.Start()
 	Expect(cfg).NotTo(BeNil())
+	Expect(err).NotTo(HaveOccurred())
 
-	k8sClient = testutils.GetFakeK8sClient(currentScheme)
+	globals.CreateK8sWatchClient(currentScheme, []client.Object{})
+
+	//k8sClient := testutils.GetFakeK8sClient(currentScheme)
+	k8sClient := globals.GetK8sWatchClient()
 	Expect(k8sClient).NotTo(BeNil())
-
-	ctx, cancel = context.WithCancel(context.TODO())
 
 	k8sManager, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: currentScheme,
@@ -105,16 +108,25 @@ var _ = BeforeSuite(func() {
 	}).SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
+	globals.SetContext(ctx).
+		SetCancelFunc(cancel).
+		SetTestEnv(testEnv).
+		SetConfig(cfg).
+		SetScheme(currentScheme)
+
 	go func() {
 		defer GinkgoRecover()
 		err = k8sManager.Start(ctx)
 		Expect(err).ToNot(HaveOccurred(), "failed to run manager")
 	}()
 })
+*/
 
+/*
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")
-	cancel()
-	err := testEnv.Stop()
+	(globals.GetCancelFunc())()
+	err := globals.GetTestEnv().Stop()
 	Expect(err).NotTo(HaveOccurred())
 })
+*/

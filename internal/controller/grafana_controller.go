@@ -20,22 +20,19 @@ import (
 	"context"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/runtime"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	//"github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 
-	// internal utils
-
-	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers"
-	extreconciler "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers/grafana"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
+	reconcilers_grafana "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers/grafana"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	"k8s.io/apimachinery/pkg/runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -47,9 +44,9 @@ type GrafanaReconciler struct {
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanaextensions,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanaextensions/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanaextensions/finalizers,verbs=update
+// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanas,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanas/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=telemetry.tenantoperator.stakater.com,resources=grafanas/finalizers,verbs=update
 // +kubebuilder:rbac:groups=tenantoperator.stakater.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups=tenantoperator.stakater.com,resources=tenants/status,verbs=get;list
 // +kubebuilder:rbac:groups=user.openshift.io,resources=groups,verbs=get;list
@@ -81,13 +78,13 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	vars := &extv1alpha1.OperatorReconcileVars{}
-	stages := getInstallationStages()
+	stages := GetInstallationStages()
 	for _, stage := range stages {
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
 		//log.Info("getting reconciler for stage", "stage", stage)
-		reconciler := r.getReconcilerForStage(stage)
+		reconciler := GetReconcilerForStage(stage, r.Client)
 
 		//rec := fmt.Sprintf("%+v\n", reconciler)
 		if reconciler == nil {
@@ -135,11 +132,36 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatusUpdates())).
-		Named("grafanaextension").
+		Named("grafana").
 		Complete(r)
 }
 
-func getInstallationStages() []extv1alpha1.OperatorStageName {
+func ignoreStatusUpdates() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			// Ignore updates to CR status in which case metadata.Generation does not change
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+		},
+	}
+}
+
+var stageFactories = map[extv1alpha1.OperatorStageName]func(client.Client) reconcilers.OperatorReconciler{
+	extv1alpha1.OperatorStageOperatorConfig:  reconcilers_grafana.NewOperatorConfigReconciler,
+	extv1alpha1.OperatorStageGrafanaConfig:   reconcilers_grafana.NewGrafanaConfigReconciler,
+	extv1alpha1.OperatorStageOrganisations:   reconcilers_grafana.NewOrganisationsReconciler,
+	extv1alpha1.OperatorStageSyncDatasources: reconcilers_grafana.NewDatasourcesReconciler,
+	extv1alpha1.OperatorStageSyncDashboards:  reconcilers_grafana.NewDashboardsReconciler,
+	extv1alpha1.OperatorStageComplete:        reconcilers_grafana.NewCompleteReconciler,
+}
+
+func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, client client.Client) reconcilers.OperatorReconciler {
+	if factory, ok := stageFactories[stage]; ok {
+		return factory(client)
+	}
+	return nil
+}
+
+func GetInstallationStages() []extv1alpha1.OperatorStageName {
 	return []extv1alpha1.OperatorStageName{
 		extv1alpha1.OperatorStageOperatorConfig,
 		extv1alpha1.OperatorStageGrafanaConfig,
@@ -147,24 +169,5 @@ func getInstallationStages() []extv1alpha1.OperatorStageName {
 		extv1alpha1.OperatorStageSyncDatasources,
 		extv1alpha1.OperatorStageSyncDashboards,
 		extv1alpha1.OperatorStageComplete,
-	}
-}
-
-func (r *GrafanaReconciler) getReconcilerForStage(stage extv1alpha1.OperatorStageName) reconcilers.OperatorReconciler {
-	switch stage {
-	case extv1alpha1.OperatorStageOperatorConfig:
-		return extreconciler.NewOperatorConfigReconciler(r.Client)
-	case extv1alpha1.OperatorStageGrafanaConfig:
-		return extreconciler.NewGrafanaConfigReconciler(r.Client)
-	case extv1alpha1.OperatorStageOrganisations:
-		return extreconciler.NewOrganisationsReconciler(r.Client)
-	case extv1alpha1.OperatorStageSyncDatasources:
-		return extreconciler.NewDatasourcesReconciler(r.Client)
-	case extv1alpha1.OperatorStageSyncDashboards:
-		return extreconciler.NewDashboardsReconciler(r.Client)
-	case extv1alpha1.OperatorStageComplete:
-		return extreconciler.NewCompleteReconciler(r.Client)
-	default:
-		return nil
 	}
 }

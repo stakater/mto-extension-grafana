@@ -11,9 +11,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
-	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -31,8 +32,9 @@ func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconc
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 
-	grafana, err := findGrafanaInstance(r.client, cr)
-	if grafana == nil || err != nil {
+	grafana := &grafanav1beta1.Grafana{}
+	err := findGrafanaInstance(r.client, cr, grafana)
+	if err != nil {
 		log.V(1).Error(err, "failed to find Grafana resource, there is no reason to continue")
 		return metav1.ConditionFalse, err
 	}

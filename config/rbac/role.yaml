@@ -43,6 +43,7 @@ rules:
   - watch
 - apiGroups:
   - grafana.integreatly.org
+  - telemetry.tenantoperator.stakater.com
   resources:
   - grafanas/status
   verbs:
@@ -52,7 +53,7 @@ rules:
 - apiGroups:
   - telemetry.tenantoperator.stakater.com
   resources:
-  - grafanaextensions
+  - grafanas
   verbs:
   - create
   - delete
@@ -64,16 +65,8 @@ rules:
 - apiGroups:
   - telemetry.tenantoperator.stakater.com
   resources:
-  - grafanaextensions/finalizers
+  - grafanas/finalizers
   verbs:
-  - update
-- apiGroups:
-  - telemetry.tenantoperator.stakater.com
-  resources:
-  - grafanaextensions/status
-  verbs:
-  - get
-  - patch
   - update
 - apiGroups:
   - tenantoperator.stakater.com

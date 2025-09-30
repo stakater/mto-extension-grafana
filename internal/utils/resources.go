@@ -1,10 +1,13 @@
 package utils
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"text/template"
 
 	"k8s.io/apimachinery/pkg/types"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -57,7 +60,7 @@ func NewGrafanaInstance() *appInstance {
 			Namespace: "telemetry",
 		},
 		servicePort:    GrafanaPort,
-		secretName:     "{{ name }}-admin-credentials",
+		secretName:     "{{ .Name }}-admin-credentials",
 		filePathPrefix: "grafana",
 		filePathSuffix: ".yaml",
 	}
@@ -80,13 +83,15 @@ func (c *appInstance) GetServicePort() int {
 }
 
 func (c *appInstance) GetServiceUrl() string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", c.name.Name, c.name.Namespace, c.servicePort)
+	//return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", c.name.Name, c.name.Namespace, c.servicePort)
+	return fmt.Sprintf("http://%s.%s.svc:%d", c.name.Name, c.name.Namespace, c.servicePort)
 }
 
 func (c *appInstance) GetSecretName() string {
-	str := strings.ReplaceAll(c.secretName, "{{ name }}", c.name.Name)
-	str = strings.ReplaceAll(str, "{{ namespace }}", c.name.Namespace)
-	return str
+	if c.secretName == "" {
+		return ""
+	}
+	return c.namespacedNameTemplate(c.secretName)
 }
 
 func (c *appInstance) GetFilePath(file string) string {
@@ -95,4 +100,20 @@ func (c *appInstance) GetFilePath(file string) string {
 		return ""
 	}
 	return fmt.Sprintf("%s/%s%s%s", dir, c.filePathPrefix, file, c.filePathSuffix)
+}
+
+func (c *appInstance) namespacedNameTemplate(entry string) string {
+	log := logf.FromContext(context.TODO())
+	t, err := template.New(c.name.Name + "_" + c.name.Namespace).Parse(entry)
+	if err != nil {
+		log.V(1).Info("failed to parse namespaced name template", "name", c.name.Name, "namespace", c.name.Namespace, "error", err.Error())
+		return entry
+	}
+
+	builder := &strings.Builder{}
+	if err := t.Execute(builder, c.name); err != nil {
+		log.V(1).Info("failed to parse namespaced name template", "name", c.name.Name, "namespace", c.name.Namespace, "error", err.Error())
+		return entry
+	}
+	return builder.String()
 }

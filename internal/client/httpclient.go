@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	//"net/http/httptest"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -169,7 +171,7 @@ type Client interface {
 // ---- HTTP client (Grafana HTTP API) ----
 
 type httpClient struct {
-	base     string // e.g. https://grafana.example:3000
+	base     string
 	hc       *http.Client
 	username string
 	password string
@@ -178,19 +180,23 @@ type httpClient struct {
 
 func NewHTTPClient(baseUrl, username, password string) *httpClient {
 	return &httpClient{
-		base: strings.TrimRight(baseUrl, "/"),
-		hc:   &http.Client{},
-		log:  logf.Log.WithName("httpClient"),
+		base:     strings.TrimRight(baseUrl, "/"),
+		hc:       &http.Client{},
+		log:      logf.Log.WithName("httpClient"),
+		username: username,
+		password: password,
 	}
 }
 
 func (c *httpClient) authReq(method, path string, body any) (*http.Request, error) {
 	req, err := c.req(method, path, body)
 	if err != nil {
+		c.log.Error(err, "failed to create request")
 		return nil, err
 	}
 
 	req.SetBasicAuth(c.username, c.password)
+	c.log.Info("set basic auth", "user", c.username)
 	return req, nil
 }
 
@@ -199,12 +205,14 @@ func (c *httpClient) req(method, path string, body any) (*http.Request, error) {
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
+			c.log.Error(err, "failed to marshal body")
 			return nil, err
 		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(context.TODO(), method, c.base+path, r)
 	if err != nil {
+		c.log.Error(err, "failed to create request", "method", method, "base", c.base, "path", path)
 		return nil, err
 	}
 
@@ -230,6 +238,7 @@ func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
 	}()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
+		c.log.Error(err, "failed to read response body", "method", req.Method, "base", c.base, "path", req.URL.Path)
 		return nil, err
 	}
 	if want2xx && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
@@ -238,6 +247,7 @@ func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
 	return b, nil
 }
 
+// test/http/
 /*
 func (c *httpClient) authReq(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var r io.Reader
@@ -378,7 +388,8 @@ func (c *httpClient) CheckSsoSettings(provider string) (bool, error) {
 
 // PUT /api/v1/sso-settings/:provider
 func (c *httpClient) UpdateSsoSettings(provider string, payload any) error {
-	req, err := c.req("PUT", "/api/v1/sso-settings/"+provider, payload)
+	c.log.Info("updating SSO settings", "provider", provider, "payload", payload)
+	req, err := c.authReq("PUT", "/api/v1/sso-settings/"+provider, payload)
 	if err != nil {
 		c.log.Error(err, "failed to create request")
 		return err
@@ -388,15 +399,10 @@ func (c *httpClient) UpdateSsoSettings(provider string, payload any) error {
 		c.log.Error(err, "failed to do request")
 		return err
 	}
-	var health GrafanaHealth
-	err = json.Unmarshal(response, &health)
+	var settings GrafanaSsoSettings
+	err = json.Unmarshal(response, &settings)
 	if err != nil {
-		c.log.Error(err, "failed to unmarshal response")
 		return err
-	}
-	if health.Database != "ok" {
-		c.log.Error(fmt.Errorf("invalid health response: %s", string(response)), "invalid response", "response", string(response))
-		return fmt.Errorf("invalid health response: %s", string(response))
 	}
 	return nil
 }

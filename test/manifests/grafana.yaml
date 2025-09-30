@@ -6,6 +6,7 @@ metadata:
     datasource: grafana
     folders: grafana
   name: grafana
+  namespace: telemetry
 spec:
   client:
     preferIngress: false

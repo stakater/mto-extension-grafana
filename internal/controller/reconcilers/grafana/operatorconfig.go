@@ -3,6 +3,7 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -13,7 +14,7 @@ import (
 
 	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/reconcilers"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -30,8 +31,26 @@ func NewOperatorConfigReconciler(client client.Client) reconcilers.OperatorRecon
 func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("OperatorConfig")
 
+	err := r.reconcileResource(ctx, cr, vars, scheme, req)
+	if err != nil {
+		log.V(1).Error(err, "failed to reconcile resource")
+		return metav1.ConditionFalse, err
+	}
+
+	err = r.client.Update(ctx, cr)
+	if err != nil {
+		log.V(1).Error(err, "failed to update resource with default values")
+		return metav1.ConditionFalse, err
+	}
+
+	return metav1.ConditionTrue, nil
+}
+
+func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) error {
+	log := logf.FromContext(ctx).WithName("OperatorConfig")
+
 	if trimStr(cr.Spec.Server.Name) == "" || trimStr(cr.Spec.Server.Namespace) == "" {
-		return metav1.ConditionFalse, fmt.Errorf("`spec.server.name` and/or `spec.server.namespace` must be set")
+		return fmt.Errorf("`server.name` and/or `server.namespace` must be set")
 	}
 
 	if trimStr(string(cr.Spec.Sso.Mode)) == "" {
@@ -46,14 +65,16 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 		err := r.reconcileClusterModeInline(ctx, cr, vars, scheme, req)
 		if err != nil {
 			log.V(1).Error(err, "Got error when Reconciling SSO Mode Inline")
-			return metav1.ConditionFalse, err
+			return err
 		}
+		r.verifyScope(vars)
 	case extv1alpha1.ClusterModeSecret:
 		err := r.reconcileClusterModeSecret(ctx, cr, vars, scheme, req)
 		if err != nil {
 			log.V(1).Error(err, "Got error when Reconciling SSO Mode Secret")
-			return metav1.ConditionFalse, err
+			return err
 		}
+		r.verifyScope(vars)
 	}
 
 	r.reconcileRoleMapping(ctx, cr, scheme, req)
@@ -69,43 +90,67 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 	if trimStr(string(cr.Spec.DeletionPolicy)) == "" {
 		cr.Spec.DeletionPolicy = extv1alpha1.DeletionPolicyDelete
 	}
-
-	err := r.client.Update(ctx, cr)
-	if err != nil {
-		log.V(1).Error(err, "failed to update resource with default values")
-		return metav1.ConditionFalse, err
-	}
-
-	return metav1.ConditionTrue, nil
+	return nil
 }
 
 func (r *OperatorConfigReconciler) reconcileClusterModeInline(_ context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, _ ctrl.Request) error {
-	switch "" {
-	case trimStr(cr.Spec.Sso.Idp.Issuer):
-		return fmt.Errorf("missing 'sso.idp.issuer'")
-	case trimStr(cr.Spec.Sso.Idp.ClientID):
-		return fmt.Errorf("missing 'sso.idp.clientId'")
-	case trimStr(cr.Spec.Sso.Idp.ClientSecret):
-		return fmt.Errorf("missing 'sso.idp.clientSecret'")
-	case trimStr(cr.Spec.Sso.Idp.RedirectURI):
-		return fmt.Errorf("missing 'sso.idp.redirectUri'")
-	case trimStr(cr.Spec.Sso.Idp.Scope):
+	if trimStr(cr.Spec.Sso.Idp.Issuer) == "" {
+		return fmt.Errorf("empty value on 'sso.idp.issuer'-key on spec")
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.ClientID) == "" {
+		return fmt.Errorf("empty value on 'sso.idp.clientId'-key on spec")
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.ClientSecret) == "" {
+		return fmt.Errorf("empty value on 'sso.idp.clientSecret'-key on spec")
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.RedirectURI) == "" {
+		return fmt.Errorf("empty value on 'sso.idp.redirectUri'-key on spec")
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.Scope) == "" {
 		cr.Spec.Sso.Idp.Scope = "openid email profile groups offline_access"
-	case trimStr(cr.Spec.Sso.Idp.IdTokenAttributeName):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.IdTokenAttributeName) == "" {
 		cr.Spec.Sso.Idp.IdTokenAttributeName = "id_token"
-	case trimStr(cr.Spec.Sso.Idp.EmailAttributePath):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.EmailAttributePath) == "" {
 		cr.Spec.Sso.Idp.EmailAttributePath = "email"
-	case trimStr(cr.Spec.Sso.Idp.LoginAttributePath):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.RoleAttributeName) == "" {
+		cr.Spec.Sso.Idp.RoleAttributeName = "groups"
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.OrgAttributeName) == "" {
+		cr.Spec.Sso.Idp.OrgAttributeName = "groups"
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.LoginAttributePath) == "" {
 		cr.Spec.Sso.Idp.LoginAttributePath = "preferred_username"
-	case trimStr(cr.Spec.Sso.Idp.NameAttributePath):
-		cr.Spec.Sso.Idp.NameAttributePath = "full_name"
-	case trimStr(cr.Spec.Sso.Idp.EmailAttributeName):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.NameAttributePath) == "" {
+		cr.Spec.Sso.Idp.NameAttributePath = "name"
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.EmailAttributeName) == "" {
 		cr.Spec.Sso.Idp.EmailAttributeName = "email:primary"
-	case trimStr(cr.Spec.Sso.Idp.AuthUrl):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.AuthUrl) == "" {
 		cr.Spec.Sso.Idp.AuthUrl = cr.Spec.Sso.Idp.Issuer + "/dex/auth"
-	case trimStr(cr.Spec.Sso.Idp.TokenUrl):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.TokenUrl) == "" {
 		cr.Spec.Sso.Idp.TokenUrl = cr.Spec.Sso.Idp.Issuer + "/dex/token"
-	case trimStr(cr.Spec.Sso.Idp.ApiUrl):
+	}
+
+	if trimStr(cr.Spec.Sso.Idp.ApiUrl) == "" {
 		cr.Spec.Sso.Idp.ApiUrl = cr.Spec.Sso.Idp.Issuer + "/dex/api"
 	}
 
@@ -115,13 +160,16 @@ func (r *OperatorConfigReconciler) reconcileClusterModeInline(_ context.Context,
 }
 
 func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, req ctrl.Request) error {
-	log := logf.FromContext(ctx).WithName("reconcileClusterModeSecret")
-	s := &corev1.Secret{}
-	if err := r.client.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: cr.Spec.Sso.SecretRef.Name}, s); err != nil {
-		return fmt.Errorf("unable to locate Grafana admin credentials, verify that they exists")
+	objectKey := client.ObjectKey{
+		Namespace: cr.GetObjectMeta().GetNamespace(),
+		Name:      cr.Spec.Sso.SecretRef.Name,
 	}
-	sss := fmt.Sprintf("%+v", s)
-	log.V(1).Info(sss)
+
+	s := &corev1.Secret{}
+	if err := r.client.Get(ctx, objectKey, s); err != nil {
+		return fmt.Errorf("unable to locate SSO settings, verify that they exists, key: %+v", objectKey)
+	}
+
 	if len(s.Data) <= 0 {
 		return fmt.Errorf("empty Grafana SSO settings, verify that the secret exists in namespace '%s'", req.Namespace)
 	}
@@ -148,6 +196,14 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 
 	if val, ok := s.Data["idTokenAttributeName"]; !ok || trimBytes(val) == "" {
 		s.Data["idTokenAttributeName"] = []byte("id_token")
+	}
+
+	if val, ok := s.Data["roleAttributePath"]; !ok || trimBytes(val) == "" {
+		s.Data["roleAttributePath"] = []byte("groups")
+	}
+
+	if val, ok := s.Data["orgAttributePath"]; !ok || trimBytes(val) == "" {
+		s.Data["orgAttributePath"] = []byte("groups")
 	}
 
 	if val, ok := s.Data["emailAttributePath"]; !ok || trimBytes(val) == "" {
@@ -178,13 +234,14 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 		s.Data["apiUrl"] = []byte(string(s.Data["issuer"]) + "/dex/api")
 	}
 
-	vars.Idp = extv1alpha1.Inline{
+	vars.Idp = extv1alpha1.SsoInlineSpec{
 		Issuer:               string(s.Data["issuer"]),
 		ClientID:             string(s.Data["clientId"]),
 		ClientSecret:         string(s.Data["clientSecret"]),
 		RedirectURI:          string(s.Data["redirectUri"]),
 		Scope:                string(s.Data["scope"]),
 		IdTokenAttributeName: string(s.Data["idTokenAttributeName"]),
+		RoleAttributeName:    string(s.Data["roleAttributeName"]),
 		EmailAttributePath:   string(s.Data["emailAttributePath"]),
 		LoginAttributePath:   string(s.Data["loginAttributePath"]),
 		NameAttributePath:    string(s.Data["nameAttributePath"]),
@@ -239,4 +296,32 @@ func (r *OperatorConfigReconciler) reconcileRoleMapping(_ context.Context, cr *e
 	if trimStr(string(cr.Spec.TenantRoleMapping.Fallback)) == "" {
 		cr.Spec.TenantRoleMapping.Fallback = extv1alpha1.FallbackStrategyDeny
 	}
+}
+
+func (r *OperatorConfigReconciler) verifyScope(vars *extv1alpha1.OperatorReconcileVars) error {
+	// Required scope for all login requests.
+	if !strings.Contains(vars.Idp.Scope, "openid") {
+		return fmt.Errorf("the scope 'openid' is required for all login requests, please add it to the scope")
+	}
+
+	// ID token claims should include the end user’s email and if that email was verified by an upstream provider.
+	if !strings.Contains(vars.Idp.Scope, "email") {
+		return fmt.Errorf("the scope 'email' is required for email to work properly with application, please add it to the scope")
+	}
+
+	// ID token claims should include the username of the end user.
+	if !strings.Contains(vars.Idp.Scope, "profile") {
+		return fmt.Errorf("the scope 'profile' is required for username to work properly with application, please add it to the scope")
+	}
+
+	// ID token claims should include a list of groups the end user is a member of.
+	if !strings.Contains(vars.Idp.Scope, "groups") {
+		return fmt.Errorf("the scope 'groups' is required for groups to work properly with application, please add it to the scope")
+	}
+
+	// Token response should include a refresh token.
+	if !strings.Contains(vars.Idp.Scope, "offline_access") {
+		return fmt.Errorf("the scope 'offline_access' is required for refresh tokens to work properly with application, please add it to the scope")
+	}
+	return nil
 }

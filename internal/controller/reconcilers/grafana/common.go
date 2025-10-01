@@ -29,6 +29,7 @@ import (
 	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
@@ -98,10 +99,6 @@ func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiCl
 		return fmt.Errorf("empty Grafana admin credentials")
 	}
 
-	if apiClient == nil {
-		return fmt.Errorf("apiClient pointer is nil")
-	}
-
 	*apiClient = api.NewHTTPClient(
 		grafana.Status.AdminURL,
 		string(credentials.Data["GF_SECURITY_ADMIN_USER"]),
@@ -109,6 +106,38 @@ func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiCl
 	)
 
 	return nil
+}
+
+func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectMetaAccessor, source grafanav1beta1.ValueFromSource) (string, string, error) {
+	objMeta := cr.GetObjectMeta()
+
+	if source.SecretKeyRef != nil {
+		s := &corev1.Secret{}
+
+		err := cl.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.SecretKeyRef.Name}, s)
+		if err != nil {
+			return "", "", err
+		}
+
+		if val, ok := s.Data[source.SecretKeyRef.Key]; ok {
+			return string(val), source.SecretKeyRef.Key, nil
+		} else {
+			return "", "", fmt.Errorf("missing key %s in secret %s", source.SecretKeyRef.Key, source.SecretKeyRef.Name)
+		}
+	} else {
+		s := &corev1.ConfigMap{}
+
+		err := cl.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.ConfigMapKeyRef.Name}, s)
+		if err != nil {
+			return "", "", err
+		}
+
+		if val, ok := s.Data[source.ConfigMapKeyRef.Key]; ok {
+			return val, source.ConfigMapKeyRef.Key, nil
+		} else {
+			return "", "", fmt.Errorf("missing key %s in configmap %s", source.ConfigMapKeyRef.Key, source.ConfigMapKeyRef.Name)
+		}
+	}
 }
 
 func trimStr(val string) string {

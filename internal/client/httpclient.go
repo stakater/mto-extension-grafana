@@ -15,125 +15,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-type GrafanaSearchType string
-
-const (
-	GrafanaSearchTypeFolder    GrafanaSearchType = "dash-folder"
-	GrafanaSearchTypeDashboard GrafanaSearchType = "dash-db"
-)
-
-type GrafanaHealth struct {
-	Database string `json:"database,omitempty"`
-	Commit   string `json:"commit,omitempty"`
-	Version  string `json:"version,omitempty"`
-}
-
-type GrafanaBasicResponse struct {
-	Message string `json:"message,omitempty"`
-	OrgId   int    `json:"orgId,omitempty"`
-	Id      int    `json:"id,omitempty"`
-}
-
-type GrafanaDashboard struct {
-	Dashboard GrafanaDashboardDetail `json:"dashboard,omitempty"`
-	Meta      GrafanaDashboardMeta   `json:"meta,omitempty"`
-}
-
-type GrafanaDashboardDetail struct {
-	Id            int      `json:"id,omitempty"`
-	Uid           string   `json:"uid,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	Timezone      string   `json:"timezone,omitempty"`
-	SchemaVersion int      `json:"schemaVersion,omitempty"`
-	Version       int      `json:"version,omitempty"`
-	// More fields can be added as needed
-}
-
-type GrafanaDashboardMeta struct {
-	IsStarred bool   `json:"isStarred,omitempty"`
-	Url       string `json:"url,omitempty"`
-	FolderId  int    `json:"folderId,omitempty"`
-	FolderUid string `json:"folderUid,omitempty"`
-	Slug      string `json:"slug,omitempty"` // deprecated in Grafana v5.0
-}
-
-type GrafanaDashboardResponse struct {
-	Id      int    `json:"id,omitempty"`
-	Uid     string `json:"uid,omitempty"`
-	Url     string `json:"url,omitempty"`
-	Status  string `json:"status,omitempty"`
-	Version int    `json:"version,omitempty"`
-	Slug    string `json:"slug,omitempty"` // deprecated in Grafana v5.0
-}
-
-type GrafanaSearchResult struct {
-	Id        int               `json:"id,omitempty"`
-	Uid       string            `json:"uid,omitempty"`
-	Title     string            `json:"title,omitempty"`
-	Url       string            `json:"url,omitempty"`
-	Type      GrafanaSearchType `json:"type,omitempty"`
-	Tags      []string          `json:"tags,omitempty"`
-	IsStarred bool              `json:"isStarred,omitempty"`
-	Uri       string            `json:"uri,omitempty"` // deprecated in Grafana v5.0
-}
-
-type GrafanaDataSource struct {
-	Id                int            `json:"id,omitempty"`
-	OrgId             int            `json:"orgId,omitempty"`
-	Uid               string         `json:"uid,omitempty"`
-	Name              string         `json:"name,omitempty"`
-	Type              string         `json:"type,omitempty"`
-	TypeLogoUrl       string         `json:"typeLogoUrl,omitempty"`
-	Access            string         `json:"access,omitempty"`
-	Url               string         `json:"url,omitempty"`
-	Password          string         `json:"password,omitempty"`
-	User              string         `json:"user,omitempty"`
-	Database          string         `json:"database,omitempty"`
-	BasicAuth         bool           `json:"basicAuth,omitempty"`
-	BasicAuthUser     string         `json:"basicAuthUser,omitempty"`
-	BasicAuthPassword string         `json:"basicAuthPassword,omitempty"`
-	WithCredentials   bool           `json:"withCredentials,omitempty"`
-	IsDefault         bool           `json:"isDefault,omitempty"`
-	JsonData          map[string]any `json:"jsonData"`
-	SecureJsonFields  map[string]any `json:"secureJsonFields"`
-	ReadOnly          bool           `json:"readOnly,omitempty"`
-	Version           int            `json:"version,omitempty"`
-}
-
-type GrafanaDataSourceResponse struct {
-	Datasource GrafanaDataSource `json:"datasource"`
-	Message    string            `json:"message,omitempty"`
-	OrgId      int               `json:"orgId,omitempty"`
-	Id         int               `json:"id,omitempty"`
-}
-
-type GrafanaOrganization struct {
-	Id      int            `json:"id,omitempty"`
-	Name    string         `json:"name,omitempty"`
-	Address map[string]any `json:"address,omitempty"`
-}
-
-type GrafanaSsoSettings struct {
-	Id       string         `json:"id,omitempty"`
-	Provider string         `json:"provider,omitempty"`
-	Settings map[string]any `json:"settings,omitempty"`
-	Source   string         `json:"source,omitempty"`
-}
-
-type GrafanaAdminStats struct {
-	Users       int `json:"users,omitempty"`
-	Orgs        int `json:"orgs,omitempty"`
-	Dashboards  int `json:"dashboards,omitempty"`
-	Snapshots   int `json:"snapshots,omitempty"`
-	Tags        int `json:"tags,omitempty"`
-	Datasources int `json:"datasources,omitempty"`
-	Playlists   int `json:"playlists,omitempty"`
-	Stars       int `json:"stars,omitempty"`
-	Alerts      int `json:"alerts,omitempty"`
-	ActiveUsers int `json:"activeUsers,omitempty"`
-}
-
 // ---- Public interface ----
 
 type Client interface {
@@ -144,7 +25,7 @@ type Client interface {
 	CreateOrganization(payload any) error
 	UpdateOrganization(orgId int) error
 	GetOrganization(orgId int) (*GrafanaOrganization, error)
-	GetAllOrganizations(provider string) (*[]GrafanaOrganization, error)
+	GetAllOrganizations() (*[]GrafanaOrganization, error)
 
 	// SSO Settings
 	CheckSsoSettings(provider string) (bool, error)
@@ -165,7 +46,13 @@ type Client interface {
 	DeleteDashboard(uid string) error
 	CreateUpdateDashboards(payload any) error
 	GetDashboard(uid string) (*GrafanaDashboard, error)
-	GetAllDashboards(searchType GrafanaSearchType, query string) (*[]GrafanaDashboard, error)
+	GetAllDashboards(query string) (*[]GrafanaSearchResult, error)
+
+	// Folders
+	GetAllFolders(query string) (*[]GrafanaSearchResult, error)
+
+	// Search
+	Search(searchType GrafanaSearchType, query string) (*[]GrafanaSearchResult, error)
 }
 
 // ---- HTTP client (Grafana HTTP API) ----
@@ -361,9 +248,8 @@ func (c *httpClient) GetOrganization(orgId int) (*GrafanaOrganization, error) {
 }
 
 // GET /api/orgs?perpage=10&page=1
-func (c *httpClient) GetAllOrganizations(provider string) (*[]GrafanaOrganization, error) {
-	// provider is not used in the API path, but could be used for filtering if needed
-	req, err := c.authReq("GET", "/api/orgs?perpage=100&page=1", nil)
+func (c *httpClient) GetAllOrganizations() (*[]GrafanaOrganization, error) {
+	req, err := c.authReq("GET", "/api/orgs", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +274,7 @@ func (c *httpClient) CheckSsoSettings(provider string) (bool, error) {
 
 // PUT /api/v1/sso-settings/:provider
 func (c *httpClient) UpdateSsoSettings(provider string, payload any) error {
-	c.log.Info("updating SSO settings", "provider", provider, "payload", payload)
+	c.log.V(1).Info("updating SSO settings", "provider", provider, "payload", payload)
 	req, err := c.authReq("PUT", "/api/v1/sso-settings/"+provider, payload)
 	if err != nil {
 		c.log.Error(err, "failed to create request")
@@ -409,6 +295,7 @@ func (c *httpClient) UpdateSsoSettings(provider string, payload any) error {
 
 // GET /api/v1/sso-settings/:provider
 func (c *httpClient) GetSsoSettings(provider string) (*GrafanaSsoSettings, error) {
+	c.log.V(1).Info("getting SSO settings", "provider", provider)
 	req, err := c.authReq("GET", "/api/v1/sso-settings/"+provider, nil)
 	if err != nil {
 		return nil, err
@@ -584,7 +471,14 @@ func (c *httpClient) GetDashboard(uid string) (*GrafanaDashboard, error) {
 //     Numbering starts at 1.
 //     limit param acts as page size.
 //     Only available in Grafana v6.2+.
-func (c *httpClient) GetAllDashboards(searchType GrafanaSearchType, query string) (*[]GrafanaDashboard, error) {
+func (c *httpClient) GetAllDashboards(query string) (*[]GrafanaSearchResult, error) {
+	return c.Search(GrafanaSearchTypeDashboard, query)
+}
+func (c *httpClient) GetAllFolders(query string) (*[]GrafanaSearchResult, error) {
+	return c.Search(GrafanaSearchTypeFolder, query)
+}
+
+func (c *httpClient) Search(searchType GrafanaSearchType, query string) (*[]GrafanaSearchResult, error) {
 	// Compose query string
 	q := fmt.Sprintf("/api/search/?type=%s", string(searchType))
 	if query != "" {
@@ -598,10 +492,10 @@ func (c *httpClient) GetAllDashboards(searchType GrafanaSearchType, query string
 	if err != nil {
 		return nil, err
 	}
-	var dashboards []GrafanaDashboard
-	err = json.Unmarshal(resp, &dashboards)
+	var results []GrafanaSearchResult
+	err = json.Unmarshal(resp, &results)
 	if err != nil {
 		return nil, err
 	}
-	return &dashboards, nil
+	return &results, nil
 }

@@ -17,37 +17,62 @@ limitations under the License.
 package grafana
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
+var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("datasources"), func() {
-		BeforeAll(func() {
-			if Label("reconciler").MatchesLabelFilter(GinkgoLabelFilter()) || Label("datasources").MatchesLabelFilter(GinkgoLabelFilter()) {
-				testHelper.ContextBeforeAllHttpTest()
-				testHelper.ContextBeforeAll()
-				// Add Custom BeforeAll steps here
+		ctrlReq := ctrl.Request{}
+		vars := &extensionv1alpha1.OperatorReconcileVars{}
 
-				By("creating the custom resource for the Kind Grafana Extension")
-				ge := &extensionv1alpha1.Grafana{}
-				err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
-				Expect(err).NotTo(HaveOccurred())
-			}
+		BeforeAll(func() {
+			testHelper.ContextBeforeAllHttpTest()
+			testHelper.ContextBeforeAll()
+			// Add Custom BeforeAll steps here
+			//By("creating the custom resource for the Kind Grafana Extension")
+			//ge := &extensionv1alpha1.Grafana{}
+			//err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
+			//Expect(err).NotTo(HaveOccurred())
 		})
 		AfterAll(func() {
-			if Label("reconciler").MatchesLabelFilter(GinkgoLabelFilter()) || Label("datasources").MatchesLabelFilter(GinkgoLabelFilter()) {
-				// Add Custom AfterAll steps here
-				// But keep these last, since they tear down the test environment
-				testHelper.ContextAfterAllHttpTest()
-				testHelper.ContextAfterAll()
-			}
+			// Add Custom AfterAll steps here
+			// But keep these last, since they tear down the test environment
+			testHelper.ContextAfterAllHttpTest()
+			testHelper.ContextAfterAll()
 		})
 
 		It("Should complete without error", func() {
-			Expect(true).To(BeTrue())
+			By("creating the custom resource for the Kind Grafana Extension")
+			ge := &extensionv1alpha1.Grafana{}
+			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ge).NotTo(BeNil())
+
+			err = utils.InstallGrafanaDatasources(testHelper.GetGlobals().GetK8sWatchClient())
+			Expect(err).NotTo(HaveOccurred())
+
+			r := NewOrganisationsReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			Expect(r).NotTo(BeNil())
+
+			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			//result, err := client.GetAllOrganizations()
+			//Expect(err).ShouldNot(HaveOccurred())
+			//Expect(result).NotTo(BeNil())
+			//Expect(len(*result)).To(BeNumerically("==", 2)) // Default + one created for the Tenant
+
+			By("removing the custom resource for the Kind Grafana Extension")
+			err = utils.UninstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetExtension().GetNamespacedName())
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 })

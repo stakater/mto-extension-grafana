@@ -74,6 +74,9 @@ func (g *GlobalType) CreateK8sClient(scheme *runtime.Scheme) *GlobalType {
 }
 
 func (g *GlobalType) GetK8sClient() client.Client {
+	if g.k8sClient == nil {
+		return g.k8sWatchClient
+	}
 	return g.k8sClient
 }
 

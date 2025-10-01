@@ -1,0 +1,42 @@
+{
+    "id": 2,
+    "uid": "loki-datasource",
+    "orgId": 1,
+    "name": "Loki",
+    "type": "loki",
+    "typeLogoUrl": "public/plugins/loki/img/loki_icon.svg",
+    "access": "proxy",
+    "url": "https://loki-gateway-http.loki-instance.svc:8080/api/logs/v1/application",
+    "user": "",
+    "database": "",
+    "basicAuth": false,
+    "basicAuthUser": "",
+    "withCredentials": false,
+    "isDefault": false,
+    "jsonData": {
+        "alertmanager_uid": "",
+        "derivedFields": [
+            {
+                "datasourceUid": "tempo-datasource-application",
+                "matcherRegex": "trace_id",
+                "matcherType": "label",
+                "name": "trace_id",
+                "url": "${__value.raw}",
+                "urlDisplayLabel": "View Trace: ${__value.raw}"
+            }
+        ],
+        "httpHeaderName1": "Authorization",
+        "httpHeaderName2": "X-Scope-OrgID",
+        "manageAlerts": false,
+        "maxLines": 1000,
+        "timeInterval": "5s",
+        "tlsSkipVerify": true
+    },
+    "secureJsonFields": {
+        "httpHeaderValue1": true,
+        "httpHeaderValue2": true
+    },
+    "version": 1,
+    "readOnly": false,
+    "apiVersion": ""
+}

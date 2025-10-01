@@ -2,14 +2,17 @@ package utils
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	//lint:ignore ST1001 ignore lint error for now
+
 	. "github.com/onsi/ginkgo/v2"
 	//lint:ignore ST1001 ignore lint error for now
 	. "github.com/onsi/gomega"
@@ -45,6 +48,7 @@ type TestHelper struct {
 	installGrafana   bool
 	installExtension bool
 	registrars       []ReconcilerRegistrar
+	fakeServerState  map[string][]byte
 }
 
 func NewTestHelper() *TestHelper {
@@ -57,8 +61,10 @@ func NewTestHelper() *TestHelper {
 		installGrafana:   true,
 		installExtension: false,
 		registrars:       []ReconcilerRegistrar{},
+		fakeServerState:  make(map[string][]byte),
 	}
 	helper.globals.CreateK8sClient(helper.currentScheme)
+	helper.createMainOrg()
 	return helper
 }
 
@@ -71,8 +77,10 @@ func NewTestHelperFromGlobals(globals *GlobalType) *TestHelper {
 		installGrafana:   true,
 		installExtension: false,
 		registrars:       []ReconcilerRegistrar{},
+		fakeServerState:  make(map[string][]byte),
 	}
 	helper.globals.CreateK8sClient(helper.currentScheme)
+	helper.createMainOrg()
 	return helper
 }
 
@@ -280,79 +288,7 @@ func (t *TestHelper) ContextBeforeAllHttpTest() {
 		log.Info("Mock HTTP server already running, skipping creation")
 		return
 	}
-	t.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var (
-			err      error
-			username string
-			password string
-		)
-		if r.Header.Get("Authorization") != "" && strings.HasPrefix(r.Header.Get("Authorization"), "Basic") {
-			split := strings.Split(r.Header.Get("Authorization"), " ")
-			if len(split) != 2 || split[1] == "" {
-				w.WriteHeader(http.StatusUnauthorized)
-				err := fmt.Errorf("invalid 'Authorization' header format")
-				log.Error(err, "Error checking response file")
-				return
-			}
-		} else {
-			err = fmt.Errorf("expected 'Authorization' header, got: %s", r.Header.Get("Authorization"))
-			log.Error(err, "Authorization header missing or invalid")
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-
-		if r.Header.Get("Accept") != "application/json" {
-			err = fmt.Errorf("expected 'Accept: application/json' header, got: %s", r.Header.Get("Accept"))
-			log.Error(err, "Error checking response file")
-			w.WriteHeader(http.StatusNotAcceptable)
-			return
-		}
-
-		responseFile := r.Method + "_" + strings.ReplaceAll(strings.TrimLeft(r.URL.Path, "/"), "/", "_") + ".json"
-		responseFile = strings.ToLower(responseFile)
-		responseDir, err := GetProjectDir()
-		if err != nil {
-			log.Error(err, "could not get project directory", "responseFile", responseFile, "responseDir", responseDir, "error", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		responsePath := filepath.Join(responseDir, "test", "http", responseFile)
-		log.V(1).Info("Got path", "path", responsePath)
-		// Check if file exists
-		if _, err := os.Stat(responsePath); err != nil {
-			if os.IsNotExist(err) {
-				err = fmt.Errorf("response file not found: %s", responsePath)
-				log.Error(err, "Error checking response file")
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			// Some other error
-			err = fmt.Errorf("error checking response file: %s", responsePath)
-			log.Error(err, "Error checking response file")
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		log.Info(
-			"Serving mock response",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"responseFile", responseFile,
-			"responsePath", responsePath,
-			"username", username,
-			"password", password,
-		)
-
-		fileContents, err := os.ReadFile(responsePath)
-		if err != nil {
-			err = fmt.Errorf("error reading response file: %s", responsePath)
-			log.Error(err, "Error reading response file")
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(fileContents)
-	}))
+	t.server = httptest.NewServer(http.HandlerFunc(t.fakeHttpServer))
 }
 
 func (t *TestHelper) ContextAfterAll() {
@@ -367,4 +303,167 @@ func (t *TestHelper) ContextAfterAllHttpTest() {
 	if t.server != nil {
 		t.server.Close()
 	}
+}
+
+func (t *TestHelper) fakeHttpServer(w http.ResponseWriter, r *http.Request) {
+	log := logf.FromContext(context.TODO()).WithName("fakeHttpServer")
+	var (
+		err      error
+		username string
+		password string
+	)
+	if r.Header.Get("Authorization") != "" && strings.HasPrefix(r.Header.Get("Authorization"), "Basic") {
+		split := strings.Split(r.Header.Get("Authorization"), " ")
+		if len(split) != 2 || split[1] == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			err := fmt.Errorf("invalid 'Authorization' header format")
+			log.Error(err, "Error checking response file")
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(split[1])
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			log.Error(err, "Error decoding 'Authorization' header")
+			return
+		}
+		username = strings.Split(string(decoded), ":")[0]
+		password = strings.Split(string(decoded), ":")[1]
+	} else {
+		err = fmt.Errorf("expected 'Authorization' header, got: %s", r.Header.Get("Authorization"))
+		log.Error(err, "Authorization header missing or invalid")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	if r.Header.Get("Accept") != "application/json" {
+		err = fmt.Errorf("expected 'Accept: application/json' header, got: %s", r.Header.Get("Accept"))
+		log.Error(err, "Error checking response file")
+		w.WriteHeader(http.StatusNotAcceptable)
+		return
+	}
+
+	log.Info(
+		"Serving mock response",
+		"method", r.Method,
+		"path", r.URL.Path,
+		"username", username,
+		"password", password,
+	)
+
+	/*
+		switch r.Method {
+		case http.MethodGet:
+			if data, ok := t.fakeServerState["POST:/api/orgs"]; ok {
+				w.WriteHeader(http.StatusOK)
+				w.Write(data)
+			}
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			key := r.Method + "_" + r.URL.Path
+			bodyContent := make([]byte, r.ContentLength)
+			r.Body.Read(bodyContent)
+			t.fakeServerState[key] = bodyContent
+			log.V(1).Info("Stored state for key", "key", key, "body", string(bodyContent))
+			// Supported methods
+		case http.MethodDelete:
+			key := r.Method + "_" + r.URL.Path
+			t.fakeServerState[key] = nil
+			log.V(1).Info("Deleted state for key", "key", key)
+		default:
+			err = fmt.Errorf("unsupported HTTP method: %s", r.Method)
+			log.Error(err, "Error checking response file")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+	*/
+
+	content, statusCode := t.readMockDataFiles(r)
+	if statusCode != http.StatusOK {
+		w.WriteHeader(statusCode)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(content)
+}
+
+func (t *TestHelper) createMainOrg() {
+	t.fakeServerState["__orgs"] = []byte(`1`)
+	t.fakeServerState["/api/orgs"] = []byte(`[{"id":1,"name":"Main Org."}]`)
+}
+
+func (t *TestHelper) readMockDataFiles(r *http.Request) ([]byte, int) {
+	log := logf.FromContext(context.TODO()).WithName("readMockDataFiles")
+	replacer := strings.NewReplacer(
+		"/", "_",
+		"?", "_",
+		"&", "_",
+		"=", "_")
+	output := replacer.Replace(strings.TrimLeft(r.URL.Path, "/"))
+
+	responseFile := r.Method + "_" + output + ".json"
+	responseFile = strings.ToLower(responseFile)
+	responseDir, err := GetProjectDir()
+	if err != nil {
+		log.Error(err, "could not get project directory",
+			"responseFile", responseFile,
+			"responseDir", responseDir,
+			"error", err)
+		return nil, http.StatusInternalServerError
+	}
+	responsesDir := filepath.Join(responseDir, "test", "http")
+	responsePath := filepath.Join(responsesDir, responseFile)
+	log.V(1).Info("Got path", "path", responsesDir)
+	// Check if file exists, else try wildcard fallback
+	if _, err := os.Stat(responsePath); err != nil {
+		if os.IsNotExist(err) {
+			// Try wildcard fallback
+			starIdx := strings.LastIndex(responseFile, ".json")
+			pattern := responseFile
+			if starIdx > 0 {
+				// Replace the last number before .json with *
+				pattern = responseFile[:starIdx]
+				pattern = regexp.MustCompile(`_[0-9]+$`).ReplaceAllString(pattern, "_*")
+				pattern += ".json"
+			}
+			wildcardMatches, _ := filepath.Glob(filepath.Join(responsesDir, pattern))
+			if len(wildcardMatches) > 0 {
+				responsePath = wildcardMatches[0]
+				log.Info("Serving wildcard mock response",
+					"pattern", pattern,
+					"responsePath", responsePath)
+			} else {
+				err = fmt.Errorf("response file not found: %s or wildcard %s", responsePath, pattern)
+				log.Error(err, "Error checking response file")
+				return nil, http.StatusNotFound
+			}
+		} else {
+			// Some other error
+			err = fmt.Errorf("error checking response file: %s", responsePath)
+			log.Error(err, "Error checking response file")
+			return nil, http.StatusInternalServerError
+		}
+	}
+
+	log.V(1).Info(
+		"Using mock response file",
+		"responsePath", responsePath,
+		"responseFile", responseFile)
+
+	fileContents, err := os.ReadFile(responsePath)
+	if err != nil {
+		err = fmt.Errorf("error reading response file: %s", responsePath)
+		log.Error(err, "Error reading response file")
+		return nil, http.StatusInternalServerError
+	}
+
+	bodyContent := make([]byte, r.ContentLength)
+	r.Body.Read(bodyContent)
+
+	replacer = strings.NewReplacer(
+		"\"{{PAYLOAD}}\"", string(bodyContent),
+	)
+	stringContents := replacer.Replace(string(fileContents))
+
+	return []byte(stringContents), http.StatusOK
 }

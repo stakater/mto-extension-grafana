@@ -21,7 +21,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
@@ -35,6 +34,8 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("organisations"), func() {
 		ctrlReq := ctrl.Request{}
 		vars := &extv1alpha1.OperatorReconcileVars{}
+		testUtil := utils.NewTestUtils()
+		mockClient := utils.NewMockGrafanaClient()
 
 		BeforeAll(func() {
 			testHelper.ContextBeforeAllHttpTest()
@@ -54,8 +55,8 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 
 		It("Should complete without error", func() {
 			By("creating the custom resource for the Kind Grafana Extension")
-			ge := &extensionv1alpha1.Grafana{}
-			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
+			ge := &extv1alpha1.Grafana{}
+			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeDisabled), ge)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
@@ -85,6 +86,46 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			By("removing the custom resource for the Kind Grafana Extension")
 			err = utils.UninstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetExtension().GetNamespacedName())
 			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("Should handle organization creation with mock client", func() {
+			By("setting up test data using test utilities")
+			testTenant := testUtil.CreateTestTenant("test-tenant", "test-namespace")
+			Expect(testTenant).NotTo(BeNil())
+			Expect(testTenant.Name).To(Equal("test-tenant"))
+			Expect(testTenant.Spec.AccessControl.Owners.Users).To(ContainElements("owner1", "owner2"))
+
+			testGrafana := testUtil.CreateTestGrafanaExtension("test-grafana", "test-namespace", "grafana-instance", "grafana-system")
+			Expect(testGrafana).NotTo(BeNil())
+			Expect(testGrafana.Spec.Server.Name).To(Equal("grafana-instance"))
+
+			By("testing organization operations with mock client")
+			// Test GetAllOrganizations
+			organizations := testUtil.CreateTestOrganizations()
+			mockClient.Organizations = organizations
+
+			ctx := context.Background()
+			result, err := mockClient.GetAllOrganizations(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveLen(4))
+			Expect(result[0].Name).To(Equal("Main Org."))
+			Expect(mockClient.CallCount["GetAllOrganizations"]).To(Equal(1))
+
+			By("testing organization creation")
+			createResp, err := mockClient.CreateOrganization(ctx, map[string]string{"name": "new-org"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(createResp).NotTo(BeNil())
+			Expect(createResp.Message).To(Equal("Organization created"))
+			Expect(mockClient.CallCount["CreateOrganization"]).To(Equal(1))
+
+			By("testing error scenarios")
+			mockClient.SetError(true, "connection failed")
+			_, err = mockClient.GetAllOrganizations(ctx)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("connection failed"))
+
+			// Reset for cleanup
+			mockClient.Reset()
 		})
 	})
 })

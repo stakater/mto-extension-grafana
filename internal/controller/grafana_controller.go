@@ -39,7 +39,9 @@ import (
 // GrafanaReconciler reconciles a Grafana object
 type GrafanaReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme      *runtime.Scheme
+	Metrics     *utils.Metrics
+	PerfMonitor *utils.PerformanceMonitor
 }
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
@@ -65,6 +67,37 @@ type GrafanaReconciler struct {
 func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 	ctx = logf.IntoContext(ctx, log)
+
+	// Record reconciliation metrics and performance if available
+	var result ctrl.Result
+	var finalErr error
+
+	if r.PerfMonitor != nil {
+		finalErr = r.PerfMonitor.TimedOperation("reconcile", func() error {
+			var err error
+			result, err = r.doReconcile(ctx, req)
+			return err
+		})
+	} else {
+		result, finalErr = r.doReconcile(ctx, req)
+	}
+
+	// Record reconciliation metrics if available
+	if r.Metrics != nil {
+		status := "success"
+		if finalErr != nil {
+			status = "error"
+		}
+		// Use zero duration since we already timed it in PerfMonitor
+		r.Metrics.RecordReconciliation("GrafanaReconciler", status, 0)
+	}
+
+	return result, finalErr
+}
+
+//nolint:unparam // Result may vary in future implementations
+func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 
 	ext := &extv1alpha1.Grafana{}
 	if err := r.Get(ctx, req.NamespacedName, ext); err != nil {

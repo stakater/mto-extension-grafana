@@ -34,9 +34,10 @@ import (
 var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 	//log := logf.FromContext(context.TODO()).WithName("GrafanaReconcilerCommon")
 	Context("When reconciling Grafana", Label("reconciler"), Label("common"), func() {
-		ctx := context.Background()
 		instance := &extensionv1alpha1.Grafana{}
 		grafanaInstance := &grafanav1beta1.Grafana{}
+		testUtil := utils.NewTestUtils()
+		mockClient := utils.NewMockGrafanaClient()
 
 		BeforeAll(func() {
 			testHelper.SetInstallGrafana(false)
@@ -64,36 +65,65 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 		})
 
 		It("should work getting Tenants", func() {
+			ctx := context.Background()
 			By("getting all instances of Tenant Operator")
-			tenantList, err := getTenants(testHelper.GetGlobals().GetK8sWatchClient())
+			tenantList, err := getTenants(ctx, testHelper.GetGlobals().GetK8sWatchClient())
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(tenantList).ShouldNot(BeNil())
 			Expect(len(tenantList.Items)).Should(BeNumerically(">", 0))
 		})
 
+		It("should work with test tenant utilities", func() {
+			By("creating test tenant using utilities")
+			testTenant := testUtil.CreateTestTenant("utility-tenant", "test-namespace")
+			Expect(testTenant).NotTo(BeNil())
+			Expect(testTenant.Name).To(Equal("utility-tenant"))
+			Expect(testTenant.Spec.AccessControl.Owners.Users).To(ContainElements("owner1", "owner2"))
+			Expect(testTenant.Spec.AccessControl.Editors.Users).To(ContainElements("edituser1", "edituser2"))
+			Expect(testTenant.Spec.AccessControl.Viewers.Users).To(ContainElements("viewuser1", "viewuser2"))
+
+			// Convert namespace types to strings for comparison
+			namespaceStrings := make([]string, len(testTenant.Spec.Namespaces.WithTenantPrefix))
+			for i, ns := range testTenant.Spec.Namespaces.WithTenantPrefix {
+				namespaceStrings[i] = string(ns)
+			}
+			Expect(namespaceStrings).To(ContainElements("namespace1", "namespace2"))
+
+			By("testing mock Grafana client health check")
+			ctx := context.Background()
+			health, err := mockClient.GetHealth(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(health.Database).To(Equal("ok"))
+			Expect(health.Version).To(Equal("test-version"))
+			Expect(mockClient.CallCount["GetHealth"]).To(Equal(1))
+		})
+
 		It("should not find a grafana instance", func() {
+			ctx := context.Background()
 			By("getting current instances of Grafana Extension Operator")
 			Expect(testHelper.GetGlobals().GetK8sWatchClient().Get(ctx, testHelper.GetExtension().GetNamespacedName(), instance)).Should(Succeed())
 
 			By("trying to locate the Grafana instance based on the Grafana Extension instance")
-			err := findGrafanaInstance(testHelper.GetGlobals().GetK8sWatchClient(), instance, grafanaInstance)
+			err := findGrafanaInstance(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, grafanaInstance)
 			Expect(err).ShouldNot(Succeed())
 			Expect(grafanaInstance).ShouldNot(BeNil())
 		})
 
 		It("should not get an API client", func() {
+			ctx := context.Background()
 			By("trying to get a configured API client instance")
 			var apiClient api.Client
-			err := getApiClient(testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
 			Expect(err).Should(HaveOccurred())
 			Expect(apiClient).Should(BeNil())
 		})
 
 		It("should get an API client", func() {
+			ctx := context.Background()
 			testHelper.InstallGrafana()
 			By("trying to get a configured API client instance")
 			var apiClient api.Client
-			err := getApiClient(testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(apiClient).ShouldNot(BeNil())
 		})

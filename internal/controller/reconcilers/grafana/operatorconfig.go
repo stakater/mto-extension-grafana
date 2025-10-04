@@ -67,14 +67,20 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 			log.V(1).Error(err, "Got error when Reconciling SSO Mode Inline")
 			return err
 		}
-		r.verifyScope(vars)
+		if err = r.verifyScope(vars); err != nil {
+			log.V(1).Error(err, "Got error when verifying scope")
+			return err
+		}
 	case extv1alpha1.ClusterModeSecret:
 		err := r.reconcileClusterModeSecret(ctx, cr, vars, scheme, req)
 		if err != nil {
 			log.V(1).Error(err, "Got error when Reconciling SSO Mode Secret")
 			return err
 		}
-		r.verifyScope(vars)
+		if err = r.verifyScope(vars); err != nil {
+			log.V(1).Error(err, "Got error when verifying scope")
+			return err
+		}
 	}
 
 	r.reconcileRoleMapping(ctx, cr, scheme, req)
@@ -174,67 +180,71 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 		return fmt.Errorf("empty Grafana SSO settings, verify that the secret exists in namespace '%s'", req.Namespace)
 	}
 
-	if val, ok := s.Data["issuer"]; !ok || trimBytes(val) == "" {
-		return fmt.Errorf("empty value on 'issuer'-key in Secret")
+	// Validate required fields
+	if err := r.validateRequiredSecretFields(s); err != nil {
+		return err
 	}
 
-	if val, ok := s.Data["clientId"]; !ok || trimBytes(val) == "" {
-		return fmt.Errorf("empty value on 'clientId'-key in Secret")
+	// Set default values for optional fields
+	r.setDefaultSecretValues(s)
+
+	// Populate vars.Idp from secret data
+	vars.Idp = r.buildIdpSpecFromSecret(s)
+
+	return nil
+}
+
+// validateRequiredSecretFields validates that all required fields are present and non-empty
+func (r *OperatorConfigReconciler) validateRequiredSecretFields(s *corev1.Secret) error {
+	requiredFields := []string{"issuer", "clientId", "clientSecret", "redirectUri"}
+
+	for _, field := range requiredFields {
+		if val, ok := s.Data[field]; !ok || trimBytes(val) == "" {
+			return fmt.Errorf("empty value on '%s'-key in Secret", field)
+		}
 	}
 
-	if val, ok := s.Data["clientSecret"]; !ok || trimBytes(val) == "" {
-		return fmt.Errorf("empty value on 'clientSecret'-key in Secret")
+	return nil
+}
+
+// setDefaultSecretValues sets default values for optional secret fields
+func (r *OperatorConfigReconciler) setDefaultSecretValues(s *corev1.Secret) {
+	defaults := map[string]string{
+		"scope":                "openid email profile groups offline_access",
+		"idTokenAttributeName": "id_token",
+		"roleAttributePath":    "groups",
+		"orgAttributePath":     "groups",
+		"emailAttributePath":   "email",
+		"loginAttributePath":   "preferred_username",
+		"nameAttributePath":    "name",
+		"emailAttributeName":   "email:primary",
 	}
 
-	if val, ok := s.Data["redirectUri"]; !ok || trimBytes(val) == "" {
-		return fmt.Errorf("empty value on 'redirectUri'-key in Secret")
+	// Set defaults for simple fields
+	for field, defaultValue := range defaults {
+		if val, ok := s.Data[field]; !ok || trimBytes(val) == "" {
+			s.Data[field] = []byte(defaultValue)
+		}
 	}
 
-	if val, ok := s.Data["scope"]; !ok || trimBytes(val) == "" {
-		s.Data["scope"] = []byte("openid email profile groups offline_access")
+	// Set defaults for URL fields that depend on issuer
+	issuer := string(s.Data["issuer"])
+	urlDefaults := map[string]string{
+		"authUrl":  issuer + "/dex/auth",
+		"tokenUrl": issuer + "/dex/token",
+		"apiUrl":   issuer + "/dex/api",
 	}
 
-	if val, ok := s.Data["idTokenAttributeName"]; !ok || trimBytes(val) == "" {
-		s.Data["idTokenAttributeName"] = []byte("id_token")
+	for field, defaultValue := range urlDefaults {
+		if val, ok := s.Data[field]; !ok || trimBytes(val) == "" {
+			s.Data[field] = []byte(defaultValue)
+		}
 	}
+}
 
-	if val, ok := s.Data["roleAttributePath"]; !ok || trimBytes(val) == "" {
-		s.Data["roleAttributePath"] = []byte("groups")
-	}
-
-	if val, ok := s.Data["orgAttributePath"]; !ok || trimBytes(val) == "" {
-		s.Data["orgAttributePath"] = []byte("groups")
-	}
-
-	if val, ok := s.Data["emailAttributePath"]; !ok || trimBytes(val) == "" {
-		s.Data["emailAttributePath"] = []byte("email")
-	}
-
-	if val, ok := s.Data["loginAttributePath"]; !ok || trimBytes(val) == "" {
-		s.Data["loginAttributePath"] = []byte("preferred_username")
-	}
-
-	if val, ok := s.Data["nameAttributePath"]; !ok || trimBytes(val) == "" {
-		s.Data["nameAttributePath"] = []byte("name")
-	}
-
-	if val, ok := s.Data["emailAttributeName"]; !ok || trimBytes(val) == "" {
-		s.Data["emailAttributeName"] = []byte("email:primary")
-	}
-
-	if val, ok := s.Data["authUrl"]; !ok || trimBytes(val) == "" {
-		s.Data["authUrl"] = []byte(string(s.Data["issuer"]) + "/dex/auth")
-	}
-
-	if val, ok := s.Data["tokenUrl"]; !ok || trimBytes(val) == "" {
-		s.Data["tokenUrl"] = []byte(string(s.Data["issuer"]) + "/dex/token")
-	}
-
-	if val, ok := s.Data["apiUrl"]; !ok || trimBytes(val) == "" {
-		s.Data["apiUrl"] = []byte(string(s.Data["issuer"]) + "/dex/api")
-	}
-
-	vars.Idp = extv1alpha1.SsoInlineSpec{
+// buildIdpSpecFromSecret creates an SsoInlineSpec from secret data
+func (r *OperatorConfigReconciler) buildIdpSpecFromSecret(s *corev1.Secret) extv1alpha1.SsoInlineSpec {
+	return extv1alpha1.SsoInlineSpec{
 		Issuer:               string(s.Data["issuer"]),
 		ClientID:             string(s.Data["clientId"]),
 		ClientSecret:         string(s.Data["clientSecret"]),
@@ -250,8 +260,6 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 		TokenUrl:             string(s.Data["tokenUrl"]),
 		ApiUrl:               string(s.Data["apiUrl"]),
 	}
-
-	return nil
 }
 
 func (r *OperatorConfigReconciler) reconcileRoleMapping(_ context.Context, cr *extv1alpha1.Grafana, _ *runtime.Scheme, _ ctrl.Request) {

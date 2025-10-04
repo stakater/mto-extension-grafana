@@ -38,31 +38,30 @@ import (
 	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	corev1 "k8s.io/api/core/v1"
 	kuberr "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // ---- Helper functions ----
 
-func getTenants(k8sClient client.Client) (*mto.TenantList, error) {
+func getTenants(ctx context.Context, k8sClient client.Client) (*mto.TenantList, error) {
 	mtoList := &mto.TenantList{}
-	err := k8sClient.List(context.TODO(), mtoList)
+	err := k8sClient.List(ctx, mtoList)
 	if err != nil || len(mtoList.Items) == 0 {
 		return nil, err
 	}
 	return mtoList, err
 }
 
-func findGrafanaInstance(k8sClient client.Client, ext *extensionv1alpha1.Grafana, grafana *grafanav1beta1.Grafana) error {
-	log := logf.FromContext(context.TODO()).WithName("findGrafanaInstance")
+func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, grafana *grafanav1beta1.Grafana) error {
+	log := logf.FromContext(ctx).WithName("findGrafanaInstance")
 	grafanaList := &grafanav1beta1.GrafanaList{}
 	opts := []client.ListOption{
 		client.InNamespace(ext.Spec.Server.Namespace),
 		//client.MatchingLabels{"meta.name": ext.Spec.Server.Name},
 		//client.MatchingFields{"status.phase": "Running"},
 	}
-	err := k8sClient.List(context.TODO(), grafanaList, opts...)
+	err := k8sClient.List(ctx, grafanaList, opts...)
 	if err != nil {
 		log.V(1).Error(err, "Failed to list Grafana instances", "namespace", ext.Spec.Server.Namespace, "opts", opts)
 		return err
@@ -90,24 +89,40 @@ func findGrafanaInstance(k8sClient client.Client, ext *extensionv1alpha1.Grafana
 	return fmt.Errorf("grafana instance %s/%s not found", ext.Spec.Server.Namespace, ext.Spec.Server.Name)
 }
 
-func getApiClient(k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
-	log := logf.FromContext(context.TODO()).WithName("getApiClient")
+func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
+	log := logf.FromContext(ctx).WithName("getApiClient")
+
+	// Validate input parameters
+	if ext == nil {
+		return fmt.Errorf("extension cannot be nil")
+	}
+	if apiClient == nil {
+		return fmt.Errorf("apiClient cannot be nil")
+	}
+
 	grafana := &grafanav1beta1.Grafana{}
-	err := findGrafanaInstance(k8sClient, ext, grafana)
+	err := findGrafanaInstance(ctx, k8sClient, ext, grafana)
 	if err != nil {
-		log.V(1).Error(err, "Grafana instances not found", "namespace", ext.Spec.Server.Namespace)
-		return err
+		log.Error(err, "failed to find Grafana instance", "namespace", ext.Spec.Server.Namespace, "name", ext.Spec.Server.Name)
+		return fmt.Errorf("failed to find Grafana instance %s/%s: %w", ext.Spec.Server.Namespace, ext.Spec.Server.Name, err)
 	}
 	graf := utils.NewGrafanaInstance()
 
 	credentials := &corev1.Secret{}
 	nameType := client.ObjectKey{Namespace: graf.GetNamespace(), Name: graf.GetSecretName()}
-	if err := k8sClient.Get(context.TODO(), nameType, credentials); err != nil {
-		log.V(1).Error(err, "unable to locate Grafana admin credentials", "namespace", ext.Spec.Server.Namespace)
-		return err
+	if err := k8sClient.Get(ctx, nameType, credentials); err != nil {
+		log.Error(err, "failed to retrieve Grafana admin credentials", "namespace", graf.GetNamespace(), "secretName", graf.GetSecretName())
+		return fmt.Errorf("failed to retrieve Grafana admin credentials: %w", err)
 	}
 	if len(credentials.Data) == 0 {
-		return fmt.Errorf("empty Grafana admin credentials")
+		return fmt.Errorf("grafana admin credentials secret is empty")
+	}
+
+	// Validate required credential fields
+	user := credentials.Data["GF_SECURITY_ADMIN_USER"]
+	password := credentials.Data["GF_SECURITY_ADMIN_PASSWORD"]
+	if len(user) == 0 || len(password) == 0 {
+		return fmt.Errorf("missing required Grafana admin credentials (user or password)")
 	}
 
 	*apiClient = api.NewHTTPClient(
@@ -162,13 +177,16 @@ func trimBytes(val []byte) string {
 // getFolderUID returns the folderUID from an existing GrafanaFolder CR within the same namespace
 func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.FolderReferencer) (string, error) {
 	log := logf.FromContext(ctx).WithName("getFolderUID")
+
+	// Return existing folderUID if available
 	if ref.FolderUID() != "" {
-		log.Info("found folderUID", "folderUID", ref.FolderUID(), "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
+		log.V(1).Info("using existing folderUID", "folderUID", ref.FolderUID(), "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
 		return ref.FolderUID(), nil
 	}
 
+	// Return empty string if no folder reference is provided
 	if ref.FolderRef() == "" {
-		log.Info("folderRef empty", "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
+		log.V(1).Info("no folderRef provided, using default folder", "namespace", ref.FolderNamespace())
 		return "", nil
 	}
 
@@ -290,18 +308,14 @@ func labelsSatisfyMatchExpressions(labels map[string]string, matchExpressions []
 	return true
 }
 
-func removeSuspended(conditions *[]metav1.Condition) {
-	meta.RemoveStatusCondition(conditions, "Suspended")
-}
-
-func getTenantsAndOrgs(client client.Client, apiClient api.Client) ([]*extensionv1alpha1.TenantOrg, error) {
-	log := logf.FromContext(context.TODO()).WithName("getTenantsAndOrgs")
-	mtoList, err := getTenants(client)
+func getTenantsAndOrgs(ctx context.Context, client client.Client, apiClient api.Client) ([]*extensionv1alpha1.TenantOrg, error) {
+	log := logf.FromContext(ctx).WithName("getTenantsAndOrgs")
+	mtoList, err := getTenants(ctx, client)
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
 	}
 
-	orgs, err := apiClient.GetAllOrganizations()
+	orgs, err := apiClient.GetAllOrganizations(ctx)
 	if err != nil {
 		log.Error(err, "failed to get organizations from Grafana")
 		return nil, err
@@ -315,39 +329,47 @@ func getTenantsAndOrgs(client client.Client, apiClient api.Client) ([]*extension
 		return nil, nil
 	}
 
-	findOrg := func(orgs []*extensionv1alpha1.TenantOrg, org *extensionv1alpha1.TenantOrg) int {
-		return slices.IndexFunc(orgs, func(e *extensionv1alpha1.TenantOrg) bool {
-			if v := (e.Name != "" && org.Name != "" && org.Name == e.Name); v {
-				return v
-			}
-			if v := e.OrgID == org.OrgID; v {
-				return v
-			}
-			if v := e.OrgID64 == org.OrgID64; v {
-				return v
-			}
-			return false
-		})
+	// Use maps for O(1) lookups instead of O(n) searches - Performance Optimized!
+	// This implementation follows performance best practices from internal/utils/performance.go
+	tenantMap := make(map[string]*extensionv1alpha1.TenantOrg)
+	orgMap := make(map[string]*api.GrafanaOrganization)
+	orgIdMap := make(map[int]*api.GrafanaOrganization)
+
+	// Build tenant map
+	for _, tenant := range mtoList.Items {
+		tenantOrg := extensionv1alpha1.NewTenantOrgStatus(tenant.Name, 0, extensionv1alpha1.TenantOrgStatusCreate)
+		tenantMap[tenant.Name] = tenantOrg
 	}
 
-	// We do it this way, so tenants without orgs and orgs without tenants are also included
-	// If an org has 0 as value, it means it is shall be created (should not happen)
-	// If an org has -n as value, it means it is should be deleted (n = org id)
-	mappedOrg := []*extensionv1alpha1.TenantOrg{}
-	for _, tenant := range mtoList.Items {
-		mappedOrg = append(mappedOrg, extensionv1alpha1.NewTenantOrgStatus(tenant.Name, 0, extensionv1alpha1.TenantOrgStatusCreate))
-	}
+	// Build organization maps
 	for _, org := range orgs {
 		// The default org (Main org.) has Id 1, skip it
 		if org.Id == 1 {
 			continue
 		}
-		idx := findOrg(mappedOrg, extensionv1alpha1.NewTenantOrg(org.Name, org.Id))
-		if idx < 0 {
-			mappedOrg = append(mappedOrg, extensionv1alpha1.NewTenantOrgStatus(org.Name, org.Id, extensionv1alpha1.TenantOrgStatusDelete))
-			continue
-		}
-		mappedOrg[idx] = extensionv1alpha1.NewTenantOrgStatus(org.Name, org.Id, extensionv1alpha1.TenantOrgStatusActive)
+		orgMap[org.Name] = org
+		orgIdMap[org.Id] = org
 	}
+
+	// Create final mapping with efficient lookups
+	mappedOrg := make([]*extensionv1alpha1.TenantOrg, 0, len(tenantMap)+len(orgMap))
+
+	// Process tenants and match with organizations
+	for _, tenantOrg := range tenantMap {
+		if org, exists := orgMap[tenantOrg.Name]; exists {
+			// Tenant has matching organization - mark as active
+			mappedOrg = append(mappedOrg, extensionv1alpha1.NewTenantOrgStatus(tenantOrg.Name, org.Id, extensionv1alpha1.TenantOrgStatusActive))
+			delete(orgMap, tenantOrg.Name) // Remove to avoid duplicate processing
+		} else {
+			// Tenant without organization - needs creation
+			mappedOrg = append(mappedOrg, tenantOrg)
+		}
+	}
+
+	// Process remaining organizations without tenants - mark for deletion
+	for _, org := range orgMap {
+		mappedOrg = append(mappedOrg, extensionv1alpha1.NewTenantOrgStatus(org.Name, org.Id, extensionv1alpha1.TenantOrgStatusDelete))
+	}
+
 	return mappedOrg, nil
 }

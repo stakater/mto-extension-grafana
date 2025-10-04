@@ -36,7 +36,7 @@ func NewDatasourcesReconciler(client client.Client) reconcilers.OperatorReconcil
 func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Datasources")
 	var err error
-	if err = getApiClient(r.client, cr, &r.apiClient); err != nil {
+	if err = getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
 		return metav1.ConditionFalse, err
 	}
 
@@ -64,7 +64,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 				return metav1.ConditionFalse, err
 			}
 
-			_, err = r.apiClient.UpdateDatasource(datasource.UID, datasource)
+			_, err = r.apiClient.UpdateDatasource(ctx, datasource.UID, datasource)
 			if err != nil {
 				log.Error(err, "failed to sync datasource in Grafana", "tenant", org.Name)
 				return metav1.ConditionFalse, err
@@ -173,7 +173,9 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 			log.Error(e, "failed to get status field", "resource", cr.Name)
 			return nil, e
 		}
-		status.Delete()
+		if err = status.Delete(); err != nil {
+			log.Error(err, "failed to delete status field", "resource", cr.Name)
+		}
 	}
 
 	newBytes, err := ajson.Marshal(jsonRoot)

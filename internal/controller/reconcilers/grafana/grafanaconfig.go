@@ -41,13 +41,13 @@ func NewGrafanaConfigReconciler(client client.Client) reconcilers.OperatorReconc
 func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaConfig")
 	grafana := &grafanav1beta1.Grafana{}
-	err := findGrafanaInstance(r.client, cr, grafana)
+	err := findGrafanaInstance(ctx, r.client, cr, grafana)
 	if err != nil {
 		log.V(1).Error(err, "failed to find Grafana resource, there is no reason to continue")
 		return metav1.ConditionFalse, err
 	}
 
-	if err = getApiClient(r.client, cr, &r.apiClient); err != nil {
+	if err = getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
 		return metav1.ConditionFalse, err
 	}
 
@@ -61,15 +61,15 @@ func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) error {
 
 	log := logf.FromContext(ctx).WithName("ssoSettings")
-	sso, err := r.apiClient.GetSsoSettings("generic-oauth")
+	ssoSettings, err := r.apiClient.GetSsoSettings(ctx, "saml")
 	if err != nil {
 		return err
 	}
-	if sso == nil {
-		sso = &api.GrafanaSsoSettings{}
+	if ssoSettings == nil {
+		ssoSettings = &api.GrafanaSsoSettings{}
 	}
-	if len(sso.Settings) == 0 {
-		sso.Settings = make(map[string]any)
+	if len(ssoSettings.Settings) == 0 {
+		ssoSettings.Settings = make(map[string]any)
 	}
 
 	orgAttributePath := r.buildOrgAttributePath(ctx, cr, vars)
@@ -121,7 +121,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 	}
 
 	for k, v := range settings {
-		rawValue, ok := sso.Settings[k]
+		rawValue, ok := ssoSettings.Settings[k]
 		val := fmt.Sprintf("%v", rawValue)
 
 		if k == "autoAssignOrgRole" && trimStr(val) != "" && val != "<nil>" {
@@ -129,20 +129,20 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		}
 
 		if !ok || trimStr(val) == "" {
-			sso.Settings[k] = v
+			ssoSettings.Settings[k] = v
 		} else if val != v && !slices.Contains(no_enforce, k) {
 			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
-			sso.Settings[k] = val
+			ssoSettings.Settings[k] = val
 		}
 	}
 
-	return r.apiClient.UpdateSsoSettings("generic-oauth", sso)
+	return r.apiClient.UpdateSsoSettings(ctx, "generic-oauth", ssoSettings)
 }
 
 // The resulting JMESPath must return an array/list/slice
 func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) string {
 	log := logf.FromContext(ctx)
-	mtoList, err := getTenants(r.client)
+	mtoList, err := getTenants(ctx, r.client)
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
 		return ""
@@ -209,7 +209,7 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 		return r.buildOrgMappingOpenShift(ctx, ext, &groupList)
 	}
 
-	mtoList, err := getTenants(r.client)
+	mtoList, err := getTenants(ctx, r.client)
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
 	}
@@ -242,7 +242,7 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 
 func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, ext *extv1alpha1.Grafana, groupList *userv1.GroupList) string {
 	log := logf.FromContext(ctx)
-	mtoList, err := getTenants(r.client)
+	mtoList, err := getTenants(ctx, r.client)
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
 	}

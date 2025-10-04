@@ -374,7 +374,14 @@ func (t *TestHelper) fakeHttpServer(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(content)
+	bytes, err := w.Write(content)
+	if err != nil {
+		log.Error(err, "Error writing response", "bytesWritten", bytes)
+	}
+	if bytes != len(content) {
+		err = fmt.Errorf("error writing full response, expected %d bytes, wrote %d bytes", len(content), bytes)
+		log.Error(err, "Error writing response")
+	}
 }
 
 func (t *TestHelper) createMainOrg() {
@@ -452,7 +459,12 @@ func (t *TestHelper) readMockDataFiles(r *http.Request) ([]byte, int) {
 	}
 
 	bodyContent := make([]byte, r.ContentLength)
-	r.Body.Read(bodyContent)
+	_, err = r.Body.Read(bodyContent)
+	if err != nil && err.Error() != "EOF" {
+		err = fmt.Errorf("error reading request body: %s", err.Error())
+		log.Error(err, "Error reading request body")
+		return nil, http.StatusInternalServerError
+	}
 
 	// Parse the request body as JSON for field-specific substitution
 	stringContents := string(fileContents)

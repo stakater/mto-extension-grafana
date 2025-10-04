@@ -956,7 +956,8 @@ var _ = Describe("Simplejson", Label("simplejson"), func() {
 			By("using a nil object", func() {
 				var js *Json
 				shouldPanic := func() {
-					yaml.Unmarshal(testyaml, js)
+					err = yaml.Unmarshal(testyaml, js)
+					Expect(err).ShouldNot(HaveOccurred())
 				}
 				Expect(shouldPanic).To(PanicWith("reflect: reflect.Value.Set using unaddressable value"))
 			})
@@ -1082,6 +1083,8 @@ var _ = Describe("Simplejson", Label("simplejson"), func() {
 		})
 	})
 
+	const strNot = " not"
+
 	Context("Float64", func() {
 		type testCase struct {
 			value     any
@@ -1112,7 +1115,7 @@ var _ = Describe("Simplejson", Label("simplejson"), func() {
 		for _, c := range cases {
 			shouldFail := ""
 			if c.expectErr {
-				shouldFail = " not"
+				shouldFail = strNot
 			}
 			It(fmt.Sprintf("should%s handle %T", shouldFail, c.value), func() {
 				j := &Json{data: c.value}
@@ -1158,7 +1161,7 @@ var _ = Describe("Simplejson", Label("simplejson"), func() {
 		for _, c := range cases {
 			shouldFail := ""
 			if c.expectErr {
-				shouldFail = " not"
+				shouldFail = strNot
 			}
 			It(fmt.Sprintf("should%s handle %T to Int", shouldFail, c.value), func() {
 				j := &Json{data: c.value}
@@ -1204,7 +1207,7 @@ var _ = Describe("Simplejson", Label("simplejson"), func() {
 		for _, c := range cases {
 			shouldFail := ""
 			if c.expectErr {
-				shouldFail = " not"
+				shouldFail = strNot
 			}
 			It(fmt.Sprintf("should%s handle %T to Int64", shouldFail, c.value), func() {
 				j := &Json{data: c.value}
@@ -1251,7 +1254,7 @@ var _ = Describe("Simplejson", Label("simplejson"), func() {
 		for _, c := range cases {
 			shouldFail := ""
 			if c.expectErr {
-				shouldFail = " not"
+				shouldFail = strNot
 			}
 			It(fmt.Sprintf("should%s handle %T to Uint64", shouldFail, c.value), func() {
 				j := &Json{data: c.value}

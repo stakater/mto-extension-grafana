@@ -30,12 +30,12 @@ func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconc
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 
-	if err := getApiClient(r.client, cr, &r.apiClient); err != nil {
+	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err
 	}
 
-	mappings, err := getTenantsAndOrgs(r.client, r.apiClient)
+	mappings, err := getTenantsAndOrgs(ctx, r.client, r.apiClient)
 	if err != nil {
 		log.Error(err, "failed to get tenants and organizations")
 		return metav1.ConditionFalse, err
@@ -45,7 +45,7 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 	// --- Create Organizations in Grafana for each Tenant ---
 	for _, mapping := range mappings {
 		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
-			resp, err := r.apiClient.DeleteOrganization(mapping.OrgID)
+			resp, err := r.apiClient.DeleteOrganization(ctx, mapping.OrgID)
 			if err != nil {
 				log.Error(err, "failed to delete organization", "orgId", mapping.OrgID)
 				return metav1.ConditionFalse, err
@@ -64,7 +64,7 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		orgPayload := map[string]any{
 			"name": mapping.Name,
 		}
-		resp, err := r.apiClient.CreateOrganization(orgPayload)
+		resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
 		if err != nil {
 			return metav1.ConditionFalse, err
 		}

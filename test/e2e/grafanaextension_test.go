@@ -17,6 +17,7 @@ limitations under the License.
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"time"
@@ -267,14 +268,15 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 		})
 
 		It("should be able to communicate with Grafana", func() {
+			ctx := context.Background()
 			By("checking if Grafana is healthy")
-			Expect(api.GetHealth()).Should(Succeed())
+			Expect(api.GetHealth(ctx)).Should(Succeed())
 
 			By("checking if it is possible read admin stats")
-			Expect(api.GetAdminStats()).Should(Succeed())
+			Expect(api.GetAdminStats(ctx)).Should(Succeed())
 
 			By("checking if it is possible read sso settings")
-			Expect(api.ListSsoSettings()).Should(Succeed())
+			Expect(api.ListSsoSettings(ctx)).Should(Succeed())
 		})
 
 		It("should set correct settings in Grafana when sso mode = disabled", func() {

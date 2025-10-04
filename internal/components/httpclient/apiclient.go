@@ -3,20 +3,20 @@ package httpclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-
-	//"net/http/httptest"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type Client interface {
-	Request(method httpVerb, path string, body any, object any, want2xx bool) error
+	Request(ctx context.Context, method httpVerb, path string, body any, object any, want2xx bool) error
 }
 
 // ---- HTTP verbs ----
@@ -39,6 +39,17 @@ const (
 
 // ---- HTTP client (Grafana HTTP API) ----
 
+// maskString masks sensitive information in logs with enhanced security
+func maskString(s string) string {
+	if s == "" {
+		return "<empty>"
+	}
+	if len(s) <= 4 {
+		return "****"
+	}
+	return s[:2] + "****" + s[len(s)-2:]
+}
+
 type httpClient struct {
 	base     string
 	hc       *http.Client
@@ -48,28 +59,46 @@ type httpClient struct {
 }
 
 func NewHTTPClient(baseUrl, username, password string) *httpClient {
+	// Enhanced security configuration
+	transport := &http.Transport{
+		TLSHandshakeTimeout:   10 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
+		// Enhanced TLS security
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: false,            // Always verify TLS
+			MinVersion:         tls.VersionTLS12, // Minimum TLS 1.2
+		},
+	}
+
 	return &httpClient{
-		base:     strings.TrimRight(baseUrl, "/"),
-		hc:       &http.Client{},
+		base: strings.TrimRight(baseUrl, "/"),
+		hc: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: transport,
+		},
 		log:      logf.Log.WithName("httpClient"),
 		username: username,
 		password: password,
 	}
 }
 
-func (c *httpClient) authReq(method, path string, body any) (*http.Request, error) {
-	req, err := c.req(method, path, body)
+func (c *httpClient) authReq(ctx context.Context, method, path string, body any) (*http.Request, error) {
+	req, err := c.req(ctx, method, path, body)
 	if err != nil {
 		c.log.Error(err, "failed to create request")
 		return nil, err
 	}
 
 	req.SetBasicAuth(c.username, c.password)
-	c.log.Info("set basic auth", "user", c.username)
+	c.log.V(1).Info("authentication configured", "user", maskString(c.username))
 	return req, nil
 }
 
-func (c *httpClient) req(method, path string, body any) (*http.Request, error) {
+func (c *httpClient) req(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -79,7 +108,7 @@ func (c *httpClient) req(method, path string, body any) (*http.Request, error) {
 		}
 		r = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(context.TODO(), method, c.base+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
 	if err != nil {
 		c.log.Error(err, "failed to create request", "method", method, "base", c.base, "path", path)
 		return nil, err
@@ -94,38 +123,50 @@ func (c *httpClient) req(method, path string, body any) (*http.Request, error) {
 }
 
 func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
-	c.log.Info("Doing request", "url", req.URL.String(), "method", req.Method, "headers", req.Header, "body", req.Body)
+	start := time.Now()
+	c.log.V(1).Info("Executing request", "url", req.URL.String(), "method", req.Method)
+
 	resp, err := c.hc.Do(req)
+	duration := time.Since(start)
+
 	if err != nil {
+		c.log.Error(err, "HTTP request failed", "duration", duration, "url", req.URL.String())
 		return nil, err
 	}
-	c.log.Info("Got response", "status", resp.Status, "headers", resp.Header, "body", resp.Body)
+
+	c.log.V(1).Info("Received response", "status", resp.Status, "contentLength", resp.ContentLength, "duration", duration)
+
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
 			c.log.Error(err, "http response body close")
 		}
 	}()
+
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		c.log.Error(err, "failed to read response body", "method", req.Method, "base", c.base, "path", req.URL.Path)
 		return nil, err
 	}
+
 	if want2xx && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return nil, fmt.Errorf("HttpClient %s %s: %s", req.Method, req.URL.Path, strings.TrimSpace(string(b)))
+		// Don't log the full response body as it might contain sensitive data
+		c.log.Error(fmt.Errorf("HTTP error"), "HTTP request failed", "method", req.Method, "path", req.URL.Path, "status", resp.StatusCode)
+		return nil, fmt.Errorf("HttpClient %s %s: status %d", req.Method, req.URL.Path, resp.StatusCode)
 	}
+
 	return b, nil
 }
 
-func (c *httpClient) Request(method httpVerb, path string, body any, object any, want2xx bool) error {
+func (c *httpClient) Request(ctx context.Context, method httpVerb, path string, body any, object any, want2xx bool) error {
 	var (
 		req  *http.Request
 		err  error
 		data []byte
 	)
 	if c.username == "" || c.password == "" {
-		req, err = c.authReq(string(method), path, body)
+		req, err = c.authReq(ctx, string(method), path, body)
 	} else {
-		req, err = c.authReq(string(method), path, body)
+		req, err = c.authReq(ctx, string(method), path, body)
 	}
 	if err != nil {
 		return err

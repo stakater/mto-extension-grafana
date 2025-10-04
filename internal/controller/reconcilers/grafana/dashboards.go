@@ -39,7 +39,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	log := logf.FromContext(ctx).WithName("Dashboards")
 
 	var err error
-	if err = getApiClient(r.client, cr, &r.apiClient); err != nil {
+	if err = getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
 		return metav1.ConditionFalse, err
 	}
 
@@ -90,7 +90,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			folders = append(folders, folderUID)
 
 			log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
-			payload, err := r.apiClient.CreateUpdateDashboards(req)
+			payload, err := r.apiClient.CreateUpdateDashboards(ctx, req)
 			if err != nil {
 				log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
 				return metav1.ConditionFalse, err
@@ -104,7 +104,10 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	}
 
 	for _, folderUID := range folders {
-		r.apiClient.UpdateFolderPermissions(folderUID, &permissions)
+		_, err = r.apiClient.UpdateFolderPermissions(ctx, folderUID, &permissions)
+		if err != nil {
+			log.Error(err, "failed to update folder permissions", "folderUID", folderUID)
+		}
 	}
 	return metav1.ConditionTrue, nil
 }
@@ -190,13 +193,13 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if cr.Spec.CustomUID == "" {
 		log.V(1).Info(".spec.uid empty, verifying uid has not changed using search")
 
-		remoteUID, err = r.Exists(uid, title, folderUID)
+		remoteUID, err = r.Exists(ctx, uid, title, folderUID)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	dashWithMeta, err := r.apiClient.GetDashboard(remoteUID)
+	dashWithMeta, err := r.apiClient.GetDashboard(ctx, remoteUID)
 	if err != nil {
 		var notFound *dashboards.GetDashboardByUIDNotFound
 		if !errors.As(err, &notFound) {
@@ -217,7 +220,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			"folderUID", folderUID,
 		)
 
-		_, err = r.apiClient.DeleteDashboard(remoteUID)
+		_, err := r.apiClient.DeleteDashboard(ctx, uid)
 		if err != nil {
 			var notFound *dashboards.DeleteDashboardByUIDNotFound
 			if !errors.As(err, &notFound) {
@@ -245,7 +248,9 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			log.Error(e, "failed to get status field", "resource", cr.Name)
 			return nil, e
 		}
-		status.Delete()
+		if err = status.Delete(); err != nil {
+			log.Error(err, "failed to delete status field", "resource", cr.Name)
+		}
 	}
 
 	newBytes, err := ajson.Marshal(jsonRoot)
@@ -310,7 +315,10 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 					"type": ajson.StringNode("", typeStr),
 					"uid":  ajson.StringNode("", vars.Datasources[typeStr]),
 				}
-				ds.SetObject(datasource)
+				if err := ds.SetObject(datasource); err != nil {
+					log.Error(err, "failed to set datasource", "resource", source.Name)
+					return err
+				}
 			}
 		}
 	}
@@ -318,7 +326,7 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 	return nil
 }
 
-func (r *DashboardsReconciler) Exists(uid string, title string, folderUID string) (string, error) {
+func (r *DashboardsReconciler) Exists(ctx context.Context, uid string, title string, folderUID string) (string, error) {
 	page := 1
 	limit := 1000
 	for {
@@ -327,7 +335,7 @@ func (r *DashboardsReconciler) Exists(uid string, title string, folderUID string
 			WithLimit(limit).
 			WithPage(page)
 
-		hits, err := r.apiClient.Search(params)
+		hits, err := r.apiClient.Search(ctx, params)
 		if err != nil {
 			return "", err
 		}
@@ -338,7 +346,7 @@ func (r *DashboardsReconciler) Exists(uid string, title string, folderUID string
 			}
 		}
 
-		if len(hits) < int(limit) {
+		if len(hits) < limit {
 			break
 		}
 
@@ -348,13 +356,13 @@ func (r *DashboardsReconciler) Exists(uid string, title string, folderUID string
 	return "", nil
 }
 
-func (r *DashboardsReconciler) GetOrCreateFolder(cr *grafanav1beta1.GrafanaDashboard) (string, error) {
+func (r *DashboardsReconciler) GetOrCreateFolder(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard) (string, error) {
 	title := cr.Namespace
 	if cr.Spec.FolderTitle != "" {
 		title = cr.Spec.FolderTitle
 	}
 
-	exists, folderUID, err := r.GetFolderUID(title)
+	exists, folderUID, err := r.GetFolderUID(ctx, title)
 	if err != nil {
 		return "", err
 	}
@@ -368,7 +376,7 @@ func (r *DashboardsReconciler) GetOrCreateFolder(cr *grafanav1beta1.GrafanaDashb
 		Title: title,
 	}
 
-	resp, err := r.apiClient.CreateFolder(body)
+	resp, err := r.apiClient.CreateFolder(ctx, body)
 	if err != nil {
 		return "", err
 	}
@@ -380,7 +388,7 @@ func (r *DashboardsReconciler) GetOrCreateFolder(cr *grafanav1beta1.GrafanaDashb
 	return resp.UID, nil
 }
 
-func (r *DashboardsReconciler) GetFolderUID(title string) (bool, string, error) {
+func (r *DashboardsReconciler) GetFolderUID(ctx context.Context, title string) (bool, string, error) {
 	// Pre-existing folder that is not returned in Folder API
 	if strings.EqualFold(title, "General") {
 		return true, "", nil
@@ -395,7 +403,7 @@ func (r *DashboardsReconciler) GetFolderUID(title string) (bool, string, error) 
 			WithLimit(limit).
 			WithPage(page)
 
-		folders, err := r.apiClient.Search(params)
+		folders, err := r.apiClient.Search(ctx, params)
 		if err != nil {
 			return false, "", err
 		}
@@ -406,7 +414,7 @@ func (r *DashboardsReconciler) GetFolderUID(title string) (bool, string, error) 
 			}
 		}
 
-		if len(folders) < int(limit) {
+		if len(folders) < limit {
 			break
 		}
 
@@ -416,10 +424,10 @@ func (r *DashboardsReconciler) GetFolderUID(title string) (bool, string, error) 
 	return false, "", nil
 }
 
-func (r *DashboardsReconciler) DeleteFolderIfEmpty(folderUID string) error {
+func (r *DashboardsReconciler) DeleteFolderIfEmpty(ctx context.Context, folderUID string) error {
 	params := api.NewGrafanaSearchParams().WithFolderUIDs(folderUID)
 
-	results, err := r.apiClient.Search(params)
+	results, err := r.apiClient.Search(ctx, params)
 	if err != nil {
 		return err
 	}
@@ -428,7 +436,7 @@ func (r *DashboardsReconciler) DeleteFolderIfEmpty(folderUID string) error {
 		return fmt.Errorf("resource is still in use")
 	}
 
-	if _, err = r.apiClient.DeleteFolder(folderUID); err != nil {
+	if _, err = r.apiClient.DeleteFolder(ctx, folderUID); err != nil {
 		var notFound *folders.DeleteFolderNotFound
 		if !errors.As(err, &notFound) {
 			return err

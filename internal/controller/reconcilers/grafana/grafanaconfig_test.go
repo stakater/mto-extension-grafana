@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -33,7 +34,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("grafanaconfig"), Label("config"), func() {
 		//log := logf.FromContext(context.TODO()).WithName("GrafanaConfigReconciler")
 		ctrlReq := ctrl.Request{}
-		vars := &extensionv1alpha1.OperatorReconcileVars{}
+		vars := &extv1alpha1.OperatorReconcileVars{}
 
 		BeforeAll(func() {
 			testHelper.ContextBeforeAllHttpTest()

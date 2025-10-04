@@ -215,7 +215,7 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 	}
 
 	if val, ok := s.Data["nameAttributePath"]; !ok || trimBytes(val) == "" {
-		s.Data["nameAttributePath"] = []byte("full_name")
+		s.Data["nameAttributePath"] = []byte("name")
 	}
 
 	if val, ok := s.Data["emailAttributeName"]; !ok || trimBytes(val) == "" {

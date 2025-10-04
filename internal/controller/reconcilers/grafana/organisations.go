@@ -35,20 +35,47 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		return metav1.ConditionFalse, err
 	}
 
-	mtoList, err := getTenants(r.client)
+	mappings, err := getTenantsAndOrgs(r.client, r.apiClient)
 	if err != nil {
+		log.Error(err, "failed to get tenants and organizations")
 		return metav1.ConditionFalse, err
 	}
+	vars.Organisations = mappings
 
 	// --- Create Organizations in Grafana for each Tenant ---
-	for _, tenant := range mtoList.Items {
-		orgPayload := map[string]any{
-			"name": tenant.Name,
+	for _, mapping := range mappings {
+		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
+			resp, err := r.apiClient.DeleteOrganization(mapping.OrgID)
+			if err != nil {
+				log.Error(err, "failed to delete organization", "orgId", mapping.OrgID)
+				return metav1.ConditionFalse, err
+			}
+			if resp.Message != "" {
+				log.V(1).Info("organization deleted", "orgId", mapping.OrgID, "message", resp.Message)
+			}
+			vars.DelOrg(mapping)
+			continue
 		}
-		err := r.apiClient.CreateOrganization(orgPayload)
+		if mapping.Status == extv1alpha1.TenantOrgStatusActive {
+			// Organization already exists
+			continue
+		}
+		// Create organization
+		orgPayload := map[string]any{
+			"name": mapping.Name,
+		}
+		resp, err := r.apiClient.CreateOrganization(orgPayload)
 		if err != nil {
 			return metav1.ConditionFalse, err
 		}
+		orgId, err := resp.OrgId.Int64()
+		if err != nil {
+			log.Error(err, "failed to convert organization ID to int64", "orgId", resp.OrgId)
+			return metav1.ConditionFalse, err
+		}
+		orgIdInt := int(orgId)
+		vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
+		log.V(1).Info("organization created", "orgId", orgIdInt, "name", mapping.Name)
 	}
 
 	return metav1.ConditionTrue, nil

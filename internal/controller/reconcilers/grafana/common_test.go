@@ -39,17 +39,33 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 		grafanaInstance := &grafanav1beta1.Grafana{}
 
 		BeforeAll(func() {
+			testHelper.SetInstallGrafana(false)
+			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
+		})
+		AfterAll(func() {
+			// Add Custom AfterAll steps here
+			// But keep these last, since they tear down the test environment
+			testHelper.ContextAfterAllHttpTest()
+			testHelper.ContextAfterAll()
+			testHelper.SetInstallGrafana(true)
+		})
+
+		BeforeEach(func() {
 			By("creating the custom resource for the Kind Grafana Extension")
 			ge := &extensionv1alpha1.Grafana{}
-			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
+			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
 			Expect(err).NotTo(HaveOccurred())
 		})
-		AfterAll(testHelper.ContextAfterAll)
+		AfterEach(func() {
+			By("removing the custom resource for the Kind Grafana Extension")
+			err := utils.UninstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetExtension().GetNamespacedName())
+			Expect(err).NotTo(HaveOccurred())
+		})
 
 		It("should work getting Tenants", func() {
 			By("getting all instances of Tenant Operator")
-			tenantList, err := getTenants(testHelper.GetGlobals().GetK8sClient())
+			tenantList, err := getTenants(testHelper.GetGlobals().GetK8sWatchClient())
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(tenantList).ShouldNot(BeNil())
 			Expect(len(tenantList.Items)).Should(BeNumerically(">", 0))
@@ -57,17 +73,27 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 
 		It("should not find a grafana instance", func() {
 			By("getting current instances of Grafana Extension Operator")
-			Expect(testHelper.GetGlobals().GetK8sClient().Get(ctx, testHelper.GetExtension().GetNamespacedName(), instance)).Should(Succeed())
+			Expect(testHelper.GetGlobals().GetK8sWatchClient().Get(ctx, testHelper.GetExtension().GetNamespacedName(), instance)).Should(Succeed())
 
 			By("trying to locate the Grafana instance based on the Grafana Extension instance")
-			Expect(findGrafanaInstance(testHelper.GetGlobals().GetK8sClient(), instance, grafanaInstance)).ShouldNot(Succeed())
-			Expect(grafanaInstance).Should(BeNil())
+			err := findGrafanaInstance(testHelper.GetGlobals().GetK8sWatchClient(), instance, grafanaInstance)
+			Expect(err).ShouldNot(Succeed())
+			Expect(grafanaInstance).ShouldNot(BeNil())
 		})
 
 		It("should not get an API client", func() {
-			By("getting a configured API client instance")
+			By("trying to get a configured API client instance")
 			var apiClient api.Client
-			err := getApiClient(testHelper.GetGlobals().GetK8sClient(), instance, &apiClient)
+			err := getApiClient(testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			Expect(err).Should(HaveOccurred())
+			Expect(apiClient).Should(BeNil())
+		})
+
+		It("should get an API client", func() {
+			testHelper.InstallGrafana()
+			By("trying to get a configured API client instance")
+			var apiClient api.Client
+			err := getApiClient(testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(apiClient).ShouldNot(BeNil())
 		})

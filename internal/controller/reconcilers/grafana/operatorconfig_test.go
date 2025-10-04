@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,7 +39,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 		ctrlReq := ctrl.Request{}
 		//ctrlReq.NamespacedName = testHelper.GetExtension().GetNamespacedName()
 
-		vars := &extensionv1alpha1.OperatorReconcileVars{}
+		vars := &extv1alpha1.OperatorReconcileVars{}
 
 		BeforeAll(func() {
 			if Label("reconciler").MatchesLabelFilter(GinkgoLabelFilter()) || Label("operatorconfig").MatchesLabelFilter(GinkgoLabelFilter()) ||
@@ -134,7 +135,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(vars.Idp.IdTokenAttributeName).To(Equal("id_token"))
 			Expect(vars.Idp.EmailAttributePath).To(Equal("email"))
 			Expect(vars.Idp.LoginAttributePath).To(Equal("preferred_username"))
-			Expect(vars.Idp.NameAttributePath).To(Equal("full_name"))
+			Expect(vars.Idp.NameAttributePath).To(Equal("name"))
 			Expect(vars.Idp.EmailAttributeName).To(Equal("email:primary"))
 			Expect(vars.Idp.AuthUrl).To(Equal(vars.Idp.Issuer + "/dex/auth"))
 			Expect(vars.Idp.TokenUrl).To(Equal(vars.Idp.Issuer + "/dex/token"))
@@ -175,7 +176,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(vars.Idp.IdTokenAttributeName).To(Equal("id_token"))
 			Expect(vars.Idp.EmailAttributePath).To(Equal("email"))
 			Expect(vars.Idp.LoginAttributePath).To(Equal("preferred_username"))
-			Expect(vars.Idp.NameAttributePath).To(Equal("full_name"))
+			Expect(vars.Idp.NameAttributePath).To(Equal("name"))
 			Expect(vars.Idp.EmailAttributeName).To(Equal("email:primary"))
 			Expect(vars.Idp.AuthUrl).To(Equal(vars.Idp.Issuer + "/dex/auth"))
 			Expect(vars.Idp.TokenUrl).To(Equal(vars.Idp.Issuer + "/dex/token"))

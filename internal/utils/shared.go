@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -217,6 +218,7 @@ func (t *TestHelper) CommonAfterSuite() {
 }
 
 func (t *TestHelper) ContextBeforeAll() {
+	log := logf.FromContext(context.TODO()).WithName("ContextBeforeAll")
 
 	By("creating tenant in Tenant Operator")
 	ten := &tenantv1beta3.Tenant{
@@ -251,34 +253,22 @@ func (t *TestHelper) ContextBeforeAll() {
 	err := CreateNamespace(t.globals.GetK8sWatchClient(), t.grafana.GetNamespace())
 	Expect(err).ShouldNot(HaveOccurred())
 
-	By("creating the custom resource for the Kind Grafana")
 	if t.installGrafana {
-		err = InstallGrafana(t.globals.GetK8sWatchClient(), func(g *grafanav1beta1.Grafana) {
-			if t.server != nil && t.server.URL != "" {
-				g.Status = grafanav1beta1.GrafanaStatus{
-					AdminURL:    t.server.URL,
-					Stage:       grafanav1beta1.OperatorStageComplete,
-					StageStatus: grafanav1beta1.OperatorStageResultSuccess,
-					Dashboards:  grafanav1beta1.NamespacedResourceList{},
-					Datasources: grafanav1beta1.NamespacedResourceList{
-						"grafana/loki/loki-datasource",
-						"grafana/mimir/mimir-datasource",
-						"grafana/tempo/tempo-datasource",
-					},
-					Version: "11.3.0",
-				}
-			}
-		})
-		Expect(err).NotTo(HaveOccurred())
+		t.InstallGrafana()
+	} else {
+		log.Info("Skipping Grafana installation as per configuration")
 	}
 
 	By("creating namespace for extension")
 	err = CreateNamespace(t.globals.GetK8sWatchClient(), t.extension.GetNamespace())
 	Expect(err).ShouldNot(HaveOccurred())
 
-	//By("creating the custom resource for the Kind Grafana Extension")
-	//err = InstallGrafanaExtension(globals.GetK8sWatchClient(), string(mode))
-	//Expect(err).NotTo(HaveOccurred())
+	if t.installExtension {
+		log.Info("Installing Grafana Extension as per configuration")
+		//By("creating the custom resource for the Kind Grafana Extension")
+		//err = InstallGrafanaExtension(t.globals.GetK8sWatchClient(), string(mode))
+		//Expect(err).NotTo(HaveOccurred())
+	}
 }
 
 func (t *TestHelper) ContextBeforeAllHttpTest() {
@@ -300,9 +290,35 @@ func (t *TestHelper) ContextAfterAll() {
 }
 
 func (t *TestHelper) ContextAfterAllHttpTest() {
-	if t.server != nil {
-		t.server.Close()
+	log := logf.FromContext(context.TODO()).WithName("ContextAfterAllHttpTest")
+	if t.server == nil {
+		log.Info("Mock HTTP server not running, skipping closure")
+		return
 	}
+	log.Info("Mock HTTP server running, closing it")
+	t.server.Close()
+	t.server = nil
+}
+
+func (t *TestHelper) InstallGrafana() {
+	By("creating the custom resource for the Kind Grafana")
+	err := InstallGrafana(t.globals.GetK8sWatchClient(), func(g *grafanav1beta1.Grafana) {
+		if t.server != nil && t.server.URL != "" {
+			g.Status = grafanav1beta1.GrafanaStatus{
+				AdminURL:    t.server.URL,
+				Stage:       grafanav1beta1.OperatorStageComplete,
+				StageStatus: grafanav1beta1.OperatorStageResultSuccess,
+				Dashboards:  grafanav1beta1.NamespacedResourceList{},
+				Datasources: grafanav1beta1.NamespacedResourceList{
+					"grafana/loki/loki-datasource",
+					"grafana/mimir/mimir-datasource",
+					"grafana/tempo/tempo-datasource",
+				},
+				Version: "11.3.0",
+			}
+		}
+	})
+	Expect(err).NotTo(HaveOccurred())
 }
 
 func (t *TestHelper) fakeHttpServer(w http.ResponseWriter, r *http.Request) {
@@ -349,32 +365,6 @@ func (t *TestHelper) fakeHttpServer(w http.ResponseWriter, r *http.Request) {
 		"username", username,
 		"password", password,
 	)
-
-	/*
-		switch r.Method {
-		case http.MethodGet:
-			if data, ok := t.fakeServerState["POST:/api/orgs"]; ok {
-				w.WriteHeader(http.StatusOK)
-				w.Write(data)
-			}
-		case http.MethodPost, http.MethodPut, http.MethodPatch:
-			key := r.Method + "_" + r.URL.Path
-			bodyContent := make([]byte, r.ContentLength)
-			r.Body.Read(bodyContent)
-			t.fakeServerState[key] = bodyContent
-			log.V(1).Info("Stored state for key", "key", key, "body", string(bodyContent))
-			// Supported methods
-		case http.MethodDelete:
-			key := r.Method + "_" + r.URL.Path
-			t.fakeServerState[key] = nil
-			log.V(1).Info("Deleted state for key", "key", key)
-		default:
-			err = fmt.Errorf("unsupported HTTP method: %s", r.Method)
-			log.Error(err, "Error checking response file")
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-	*/
 
 	content, statusCode := t.readMockDataFiles(r)
 	if statusCode != http.StatusOK {
@@ -423,8 +413,9 @@ func (t *TestHelper) readMockDataFiles(r *http.Request) ([]byte, int) {
 			if starIdx > 0 {
 				// Replace the last number before .json with *
 				pattern = responseFile[:starIdx]
-				pattern = regexp.MustCompile(`_[0-9]+$`).ReplaceAllString(pattern, "_*")
+				pattern = regexp.MustCompile(`_[a-z0-9-]+$`).ReplaceAllString(pattern, "_*")
 				pattern += ".json"
+				log.Info("built wildcard pattern", "starIdx", starIdx, "pattern", pattern)
 			}
 			wildcardMatches, _ := filepath.Glob(filepath.Join(responsesDir, pattern))
 			if len(wildcardMatches) > 0 {
@@ -433,8 +424,11 @@ func (t *TestHelper) readMockDataFiles(r *http.Request) ([]byte, int) {
 					"pattern", pattern,
 					"responsePath", responsePath)
 			} else {
-				err = fmt.Errorf("response file not found: %s or wildcard %s", responsePath, pattern)
-				log.Error(err, "Error checking response file")
+				err = fmt.Errorf("response file not found: '%s' or wildcard '%s'", responsePath, pattern)
+				log.Error(err, "Error checking response file",
+					"responseFile", responseFile,
+					"responseDir", responsesDir,
+					"pattern", pattern)
 				return nil, http.StatusNotFound
 			}
 		} else {
@@ -460,10 +454,71 @@ func (t *TestHelper) readMockDataFiles(r *http.Request) ([]byte, int) {
 	bodyContent := make([]byte, r.ContentLength)
 	r.Body.Read(bodyContent)
 
+	// Parse the request body as JSON for field-specific substitution
+	stringContents := string(fileContents)
+	if len(bodyContent) > 0 {
+		var payloadData map[string]interface{}
+		if err := json.Unmarshal(bodyContent, &payloadData); err == nil {
+			// Support field-specific replacements like {{PAYLOAD.Dashboard}}, {{PAYLOAD.FolderUID}}
+			stringContents = t.replacePayloadFields(stringContents, payloadData)
+		}
+	}
+
+	// Fallback to simple payload replacement for backward compatibility
 	replacer = strings.NewReplacer(
 		"\"{{PAYLOAD}}\"", string(bodyContent),
 	)
-	stringContents := replacer.Replace(string(fileContents))
+	stringContents = replacer.Replace(stringContents)
 
 	return []byte(stringContents), http.StatusOK
+}
+
+// replacePayloadFields replaces {{PAYLOAD.field}} placeholders with values from the parsed JSON payload
+func (t *TestHelper) replacePayloadFields(content string, payloadData map[string]interface{}) string {
+	// Use regex to find all {{PAYLOAD.field}} patterns
+	re := regexp.MustCompile(`\{\{PAYLOAD\.([^}]+)\}\}`)
+	matches := re.FindAllStringSubmatch(content, -1)
+
+	for _, match := range matches {
+		if len(match) != 2 {
+			continue
+		}
+		fullMatch := match[0] // {{PAYLOAD.field}}
+		fieldPath := match[1] // field
+
+		// Get the value from the payload using dot notation
+		value := t.getNestedValue(payloadData, fieldPath)
+		if value != nil {
+			// Convert value to JSON string
+			valueBytes, err := json.Marshal(value)
+			if err == nil {
+				content = strings.ReplaceAll(content, fullMatch, string(valueBytes))
+			}
+		}
+	}
+
+	return content
+}
+
+// getNestedValue retrieves a value from nested map using dot notation (e.g., "dashboard.title")
+func (t *TestHelper) getNestedValue(data map[string]interface{}, path string) interface{} {
+	keys := strings.Split(path, ".")
+	current := data
+
+	for i, key := range keys {
+		if i == len(keys)-1 {
+			// Last key, return the value
+			return current[key]
+		}
+
+		// Navigate deeper
+		if nextLevel, ok := current[key].(map[string]interface{}); ok {
+			current = nextLevel
+		} else {
+			// Path doesn't exist or isn't a nested object
+			return nil
+		}
+	}
+
+	return nil
 }

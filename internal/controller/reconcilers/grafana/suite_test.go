@@ -17,26 +17,17 @@ limitations under the License.
 package grafana
 
 import (
-	//"context"
-	//"net/http/httptest"
-	//"path/filepath"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	//"sigs.k8s.io/controller-runtime/pkg/manager"
-	//controller "github.com/stakater-ab/mto-extension-grafana/internal/controller"
+	//grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+	//extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	//tenantv1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
-
-	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/scheme"
-	//clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	//ctrl "sigs.k8s.io/controller-runtime"
-	//"sigs.k8s.io/controller-runtime/pkg/client"
-	//"sigs.k8s.io/controller-runtime/pkg/envtest"
-	//logf "sigs.k8s.io/controller-runtime/pkg/log"
-	//"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
 
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
@@ -46,8 +37,26 @@ var (
 	testHelper = utils.NewTestHelper()
 )
 
-func TestControllers(t *testing.T) {
-	testHelper.SetCurrentScheme(scheme.Scheme)
+func TestReconcilerGrafana(t *testing.T) {
+	/*
+		// Create a new scheme with all required types
+		scheme := clientgoscheme.Scheme
+
+		// Add extension types
+		err := extensionv1alpha1.AddToScheme(scheme)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Add tenant operator types
+		err = tenantv1beta3.AddToScheme(scheme)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Add grafana operator types
+		err = grafanav1beta1.AddToScheme(scheme)
+		Expect(err).NotTo(HaveOccurred())
+
+		testHelper.SetCurrentScheme(scheme)
+	*/
+	testHelper.SetCurrentScheme(clientgoscheme.Scheme)
 	RegisterFailHandler(Fail)
 
 	RunSpecs(t, "Grafana Reconciler Suite")

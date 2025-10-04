@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 )
 
 // returns the current implementation version
@@ -109,7 +110,28 @@ func New() *Json {
 
 // NewFromAny returns a pointer to a new `Json` object with provided data.
 func NewFromAny(data any) *Json {
-	return &Json{data: data}
+	t := reflect.ValueOf(data)
+	if t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return &Json{data: data}
+	}
+
+	var err error
+	var b []byte
+	b, err = json.Marshal(data)
+	if err != nil {
+		log.Panic("NewFromAny json.Marshal failed")
+		return nil
+	}
+	m := make(map[string]any)
+	err = json.Unmarshal(b, &m)
+	if err != nil {
+		log.Panic("NewFromAny json.Unmarshal failed")
+		return nil
+	}
+	return &Json{data: m}
 }
 
 // Interface returns the underlying data

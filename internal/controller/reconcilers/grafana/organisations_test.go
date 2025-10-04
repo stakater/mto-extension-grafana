@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	corev1 "k8s.io/api/core/v1"
@@ -33,7 +34,7 @@ import (
 var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("organisations"), func() {
 		ctrlReq := ctrl.Request{}
-		vars := &extensionv1alpha1.OperatorReconcileVars{}
+		vars := &extv1alpha1.OperatorReconcileVars{}
 
 		BeforeAll(func() {
 			testHelper.ContextBeforeAllHttpTest()

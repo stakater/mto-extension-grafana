@@ -20,8 +20,28 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// ---- Types ----
+
+type TenantOrgStatus string
+
+const (
+	TenantOrgStatusCreate TenantOrgStatus = "Create"
+	TenantOrgStatusDelete TenantOrgStatus = "Delete"
+	TenantOrgStatusActive TenantOrgStatus = "Active"
+)
+
+type TenantOrg struct {
+	Name    string          `json:"name,omitempty"`
+	OrgID   int             `json:"orgId,omitempty"`
+	OrgID64 int64           `json:"id,omitempty"`
+	Status  TenantOrgStatus `json:"status,omitempty"`
+}
+
 type OperatorReconcileVars struct {
-	Idp SsoInlineSpec `json:"idp,omitempty"`
+	Idp           SsoInlineSpec     `json:"idp,omitempty"`
+	Organisations []*TenantOrg      `json:"organisations,omitempty"`
+	Datasources   map[string]string `json:"datasources,omitempty"`
+	Dashboards    map[string]string `json:"dashboards,omitempty"`
 }
 
 // --- Operator Spec Types ---

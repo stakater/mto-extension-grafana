@@ -206,7 +206,8 @@ func CreateSecret(k8sClient client.Client, name types.NamespacedName, data map[s
 		},
 		Data: data,
 	}
-	log.V(1).Info("creating secret", "name", name.Name, "namespace", name.Namespace, "dataKeys", data)
+	//log.V(1).Info("creating secret", "name", name.Name, "namespace", name.Namespace, "dataKeys", data)
+	log.V(1).Info("creating secret", "name", name.Name, "namespace", name.Namespace)
 	return k8sClient.Create(context.TODO(), resource)
 }
 
@@ -230,7 +231,8 @@ func CreateSecretFromFile(k8sClient client.Client, name string) error {
 		Name:      resource.GetObjectMeta().GetName(),
 		Namespace: resource.GetObjectMeta().GetNamespace(),
 	}
-	log.V(1).Info("creating secret", "name", typedName.Name, "namespace", typedName.Namespace, "dataKeys", resource.Data)
+	//log.V(1).Info("creating secret", "name", typedName.Name, "namespace", typedName.Namespace, "dataKeys", resource.Data)
+	log.V(1).Info("creating secret from file", "file", name, "name", typedName.Name, "namespace", typedName.Namespace)
 	return CreateSecret(k8sClient, typedName, resource.Data)
 }
 
@@ -283,6 +285,11 @@ func InstallGrafana(k8sClient client.Client, patchFns ...func(*grafanav1beta1.Gr
 	}
 
 	err = CreateSecretFromFile(k8sClient, "grafana-admin-credentials.yaml")
+	if err != nil {
+		return err
+	}
+
+	err = CreateSecretFromFile(k8sClient, "grafana-service-account-token.yaml")
 	if err != nil {
 		return err
 	}
@@ -358,6 +365,111 @@ func UninstallGrafana(k8sClient client.Client, name client.ObjectKey) error {
 	return nil
 }
 
+func InstallGrafanaDashboards(k8sClient client.Client) error {
+	log := logf.FromContext(context.TODO()).WithName("InstallGrafanaDashboards")
+	dir, err := GetManifestsDir()
+	if err != nil {
+		return err
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "dashboard-*.yaml"))
+
+	for _, match := range matches {
+		log.Info("processing file", "file", match)
+		data, err := os.ReadFile(match)
+		if err != nil {
+			return err
+		}
+		ds := &grafanav1beta1.GrafanaDashboard{}
+		err = yaml.Unmarshal(data, ds)
+		if err != nil {
+			return err
+		}
+		err = k8sClient.Create(context.TODO(), ds)
+		if err != nil {
+			log.Error(err, "failed to create Grafana dashboard", "name", ds.Name)
+			return err
+		}
+	}
+
+	return nil
+}
+
+func UninstallGrafanaDashboards(k8sClient client.Client, namespace string) error {
+	log := logf.FromContext(context.TODO()).WithName("UninstallGrafanaDashboards")
+	dashboardList := &grafanav1beta1.GrafanaDashboardList{}
+	opts := []client.ListOption{
+		client.InNamespace(namespace),
+	}
+	err := k8sClient.List(context.TODO(), dashboardList, opts...)
+	if err != nil || len(dashboardList.Items) == 0 {
+		log.V(1).Info("no GrafanaDashboard resources found", "namespace", namespace)
+		return nil
+	}
+
+	for _, ds := range dashboardList.Items {
+		log.V(1).Info("deleting GrafanaDashboard resource", "name", ds.Name, "namespace", ds.Namespace)
+		err = k8sClient.Delete(context.TODO(), &ds)
+		if err != nil {
+			log.Error(err, "failed to delete GrafanaDashboard resource", "name", ds.Name)
+		}
+	}
+
+	return nil
+}
+
+func InstallGrafanaDashboard(k8sClient client.Client, name string) error {
+	log := logf.FromContext(context.TODO())
+	ds := &grafanav1beta1.GrafanaDashboard{}
+
+	dir, err := GetManifestsDir()
+	if err != nil {
+		return err
+	}
+	log.Info("processing file", "file", "dashboard-"+name+".yaml")
+	data, err := os.ReadFile(fmt.Sprintf(dir+"/dashboard-%s.yaml", name))
+	if err != nil {
+		return err
+	}
+
+	err = yaml.Unmarshal(data, &ds)
+	if err != nil {
+		return err
+	}
+
+	err = k8sClient.Create(context.TODO(), ds)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func UninstallGrafanaDashboard(k8sClient client.Client, name types.NamespacedName) error {
+	log := logf.FromContext(context.TODO())
+	ds := &grafanav1beta1.GrafanaDashboard{}
+	err := k8sClient.Get(context.TODO(), name, ds)
+	if err != nil {
+		return err
+	}
+	log.V(1).Info("deleting instance", "name", name.Name, "namespace", name.Namespace)
+	err = k8sClient.Delete(context.TODO(), ds)
+	if err != nil {
+		return err
+	}
+	Eventually(func() error {
+		ds := &grafanav1beta1.GrafanaDashboard{}
+		err := k8sClient.Get(context.TODO(), name, ds)
+		if err == nil {
+			return fmt.Errorf("grafana resource %s still exists", name.String())
+		}
+		return client.IgnoreNotFound(err)
+	}).
+		WithTimeout(90 * time.Second).
+		WithPolling(2 * time.Second).
+		ShouldNot(HaveOccurred())
+
+	return nil
+}
+
 func InstallGrafanaDatasources(k8sClient client.Client) error {
 	log := logf.FromContext(context.TODO()).WithName("InstallGrafanaDatasources")
 	dir, err := GetManifestsDir()
@@ -367,6 +479,7 @@ func InstallGrafanaDatasources(k8sClient client.Client) error {
 	matches, _ := filepath.Glob(filepath.Join(dir, "datasource-*.yaml"))
 
 	for _, match := range matches {
+		log.Info("processing file", "file", match)
 		data, err := os.ReadFile(match)
 		if err != nil {
 			return err
@@ -410,13 +523,14 @@ func UninstallGrafanaDatasources(k8sClient client.Client, namespace string) erro
 }
 
 func InstallGrafanaDatasource(k8sClient client.Client, name string) error {
-	//log := logf.FromContext(context.TODO())
+	log := logf.FromContext(context.TODO())
 	ds := &grafanav1beta1.GrafanaDatasource{}
 
 	dir, err := GetManifestsDir()
 	if err != nil {
 		return err
 	}
+	log.Info("processing file", "file", "datasource-"+name+".yaml")
 	data, err := os.ReadFile(fmt.Sprintf(dir+"/datasource-%s.yaml", name))
 	if err != nil {
 		return err
@@ -480,6 +594,8 @@ func GetGrafanaExtensionCR(mode string) (*extv1alpha1.Grafana, error) {
 }
 
 func InstallGrafanaExtension(k8sClient client.Client, mode string, ge *extv1alpha1.Grafana) error {
+	log := logf.FromContext(context.TODO()).WithName("InstallGrafanaExtension")
+	log.Info("Getting Grafana Extension CR", "mode", mode)
 	g, err := GetGrafanaExtensionCR(mode)
 	if err != nil {
 		return err
@@ -488,8 +604,10 @@ func InstallGrafanaExtension(k8sClient client.Client, mode string, ge *extv1alph
 	// Copy the contents of g into ge
 	*ge = *g
 
+	log.Info("Creating Grafana Extension CR", "name", ge.Name, "namespace", ge.Namespace)
 	err = k8sClient.Create(context.TODO(), ge)
 	if err != nil {
+		log.Error(err, "failed to create Grafana Extension CR", "name", ge.Name, "namespace", ge.Namespace)
 		return err
 	}
 

@@ -1,0 +1,6 @@
+{
+  "dashboard": "{{PAYLOAD.dashboard}}",
+  "folderUid": "{{PAYLOAD.folderUid}}",
+  "message": "{{PAYLOAD.message}}",
+  "overwrite": "{{PAYLOAD.overwrite}}"
+}

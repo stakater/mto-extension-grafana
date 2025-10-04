@@ -57,6 +57,18 @@ const (
 	GrafanaNone GrafanaRoleType = "none"
 )
 
+// Defines the different Grafana Permissions.
+type GrafanaPermissionType int
+
+const (
+	// Grafana Viewer Permission
+	GrafanaPermissionTypeViewer GrafanaPermissionType = 1
+	// Grafana Editor Permission
+	GrafanaPermissionTypeEditor GrafanaPermissionType = 2
+	// Grafana Admin Permission
+	GrafanaPermissionTypeAdmin GrafanaPermissionType = 4
+)
+
 // Strategy for resolving multiple role matches.
 type TieBreakStrategyType string
 

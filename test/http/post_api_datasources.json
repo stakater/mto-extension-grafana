@@ -2,5 +2,5 @@
   "datasource": "{{PAYLOAD}}",
   "id": 1,
   "message": "Datasource added",
-  "name": "test_datasource"
+  "name": "{{PAYLOAD.name}}"
 }

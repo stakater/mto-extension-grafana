@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,7 +31,16 @@ import (
 var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("datasources"), func() {
 		ctrlReq := ctrl.Request{}
-		vars := &extensionv1alpha1.OperatorReconcileVars{}
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Datasources: map[string]string{
+				"prometheus": "mimir-uid",
+				"loki":       "loki-uid",
+				"tempo":      "tempo-uid",
+			},
+			Organisations: []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("mytenant", 2, extv1alpha1.TenantOrgStatusActive),
+			},
+		}
 
 		BeforeAll(func() {
 			testHelper.ContextBeforeAllHttpTest()
@@ -55,20 +65,21 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
+			By("installing all datasources for Grafana")
 			err = utils.InstallGrafanaDatasources(testHelper.GetGlobals().GetK8sWatchClient())
 			Expect(err).NotTo(HaveOccurred())
 
-			r := NewOrganisationsReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			By("calling the reconciler")
+			r := NewDatasourcesReconciler(testHelper.GetGlobals().GetK8sWatchClient())
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(status).To(Equal(metav1.ConditionTrue))
 
-			//result, err := client.GetAllOrganizations()
-			//Expect(err).ShouldNot(HaveOccurred())
-			//Expect(result).NotTo(BeNil())
-			//Expect(len(*result)).To(BeNumerically("==", 2)) // Default + one created for the Tenant
+			By("removing all the datasources for Grafana")
+			err = utils.UninstallGrafanaDatasources(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetGrafana().GetNamespace())
+			Expect(err).NotTo(HaveOccurred())
 
 			By("removing the custom resource for the Kind Grafana Extension")
 			err = utils.UninstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetExtension().GetNamespacedName())

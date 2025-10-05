@@ -22,7 +22,7 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the grafana-tenant-extension itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
-- grafana_admin_role.yaml
-- grafana_editor_role.yaml
-- grafana_viewer_role.yaml
+- grafanaextension_admin_role.yaml
+- grafanaextension_editor_role.yaml
+- grafanaextension_viewer_role.yaml
 

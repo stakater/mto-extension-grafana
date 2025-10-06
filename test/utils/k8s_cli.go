@@ -589,8 +589,12 @@ func (o *k8SCliOutput) Object(obj any) error {
 	case "json":
 		return json.Unmarshal(o.output, obj)
 	case "jsonpath":
-		obj = strings.Split(string(o.output), "\n")
-		return nil
+		// For jsonpath, we expect obj to be a pointer to a slice of strings
+		if ptr, ok := obj.(*[]string); ok {
+			*ptr = strings.Split(string(o.output), "\n")
+			return nil
+		}
+		return fmt.Errorf("jsonpath format expects *[]string, got %T", obj)
 	}
 	return fmt.Errorf("unsupported format: %s", o.format)
 }

@@ -271,32 +271,32 @@ func (mm *MetricsMiddleware) WithReconciliationMetrics(controller string, fn fun
 }
 
 // Helper functions to categorize errors
-func isTimeoutError(err error) bool {
+func isTimeoutError(_ error) bool {
 	// Implement timeout error detection logic
 	return false // Placeholder
 }
 
-func isConnectionError(err error) bool {
+func isConnectionError(_ error) bool {
 	// Implement connection error detection logic
 	return false // Placeholder
 }
 
-func isAuthError(err error) bool {
+func isAuthError(_ error) bool {
 	// Implement authentication error detection logic
 	return false // Placeholder
 }
 
-func isResourceConflict(err error) bool {
+func isResourceConflict(_ error) bool {
 	// Implement resource conflict detection logic
 	return false // Placeholder
 }
 
-func isNotFound(err error) bool {
+func isNotFound(_ error) bool {
 	// Implement not found error detection logic
 	return false // Placeholder
 }
 
-func isValidationError(err error) bool {
+func isValidationError(_ error) bool {
 	// Implement validation error detection logic
 	return false // Placeholder
 }

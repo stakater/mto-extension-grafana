@@ -59,7 +59,7 @@ type K8SClient interface {
 	For(condition string) *k8SCli
 	WithTimeout(timeout time.Duration) *k8SCli
 	ShowAll() *k8SCli
-	WithFormat(format string) *k8SCli
+	WithFormat(format ...string) *k8SCli
 	InNamespace(namespace string) *k8SCli
 	InAllNamespaces() *k8SCli
 	UseCluster(cluster string) *k8SCli
@@ -325,15 +325,22 @@ func (k *k8SCli) GetResource(obj any, name string) *k8SCli {
 	return r
 }
 
-func (k *k8SCli) WithFormat(format string) *k8SCli {
-	switch format {
-	case "yaml", "json":
+// Helper to get resource and name in correct order
+func (k *k8SCli) WithFormat(format ...string) *k8SCli {
+	switch format[0] {
+	case "yaml", "json", "jsonpath":
 		// valid formats
 	default:
 		k._errors = append(k._errors, fmt.Errorf("unsupported format: %s", format))
 		return k
 	}
-	k.format = format
+	argument := format[0]
+	if len(format) > 1 {
+		arg := strings.TrimSpace(strings.Join(format[1:], "}{"))
+		argument += "=\"{" + arg + "}\""
+	}
+
+	k.format = argument
 	return k
 }
 
@@ -348,7 +355,8 @@ func (k *k8SCli) WithSelector(selectors ...string) *k8SCli {
 		paired[i/2] = fmt.Sprintf("%s=%s", selectors[i], selectors[i+1])
 	}
 	//k.args["-l"] = "'" + strings.Join(paired, ",") + "'"
-	k.args["--selector="] = "'" + strings.Join(paired, ",") + "'"
+	//k.args["--selector"] = "'" + strings.Join(paired, ",") + "'"
+	k.args["--selector"] = strings.Join(paired, ",")
 	return k
 }
 
@@ -486,6 +494,28 @@ func (k *k8SCli) buildArguments() []string {
 	var args = []string{
 		k.args["__action"],
 	}
+	/*
+		esc := func(s string) string {
+			if strings.ContainsAny(s, " \t\n\"'`$\\") {
+				var b strings.Builder
+				b.WriteRune('"')
+				for _, r := range s {
+					if r == '"' || r == '\\' || r == '$' || r == '`' {
+						b.WriteRune('\\')
+					}
+					if unicode.IsControl(r) {
+						// replace control characters with a space
+						b.WriteRune(' ')
+					} else {
+						b.WriteRune(r)
+					}
+				}
+				b.WriteRune('"')
+				return b.String()
+			}
+			return s
+		}
+	*/
 	for key, value := range k.args {
 		if strings.HasPrefix(key, "__") {
 			continue
@@ -511,12 +541,16 @@ func (k *k8SCli) buildArguments() []string {
 	if k.format != "" && k.args["__action"] == "get" {
 		args = append(args, "-o", k.format)
 	}
+	k.utils.log.V(1).Info("Command arguments", "args", args)
 
 	return args
 }
 
 func (k *k8SCli) getResourceName(action, resource, name string) map[string]string {
-	resourceName := fmt.Sprintf("%s/%s", strings.ToLower(resource), strings.ToLower(name))
+	resourceName := strings.ToLower(resource)
+	if name != "" {
+		resourceName += "/" + strings.ToLower(name)
+	}
 	return map[string]string{
 		"__action":   action,
 		resourceName: "",
@@ -543,12 +577,20 @@ func (o *k8SCliOutput) String() string {
 
 func (o *k8SCliOutput) Object(obj any) error {
 	o.utils.log.Info("Unmarshalling output", "format", o.format, "type", reflect.TypeOf(obj).String())
-	switch o.format {
+	format := strings.ToLower(o.format)
+	if strings.Contains(format, "=") {
+		parts := strings.SplitN(format, "=", 2)
+		format = strings.TrimSpace(parts[0])
+	}
+	switch format {
 	case "yaml":
 		return yaml.Unmarshal(o.output, obj)
 
 	case "json":
 		return json.Unmarshal(o.output, obj)
+	case "jsonpath":
+		obj = strings.Split(string(o.output), "\n")
+		return nil
 	}
 	return fmt.Errorf("unsupported format: %s", o.format)
 }

@@ -32,14 +32,6 @@ import (
 )
 
 const (
-	prometheusOperatorVersion = "v0.85.0"
-	prometheusOperatorURL     = "https://github.com/prometheus-operator/prometheus-operator/" +
-		"releases/download/%s/bundle.yaml"
-
-	certmanagerVersion = "v1.18.2"
-	certmanagerURLTmpl = "https://github.com/cert-manager/cert-manager/" +
-		"releases/download/%s/cert-manager.yaml"
-
 	grafanaOperatorVersion = "v5.19.4"
 	grafanaOperatorURL     = "https://github.com/grafana/grafana-operator/" +
 		"releases/download/%s/kustomize-cluster_scoped.yaml"
@@ -48,76 +40,6 @@ const (
 
 	strKind = "kind"
 )
-
-// --- Prometheus related utils ---
-
-// InstallPrometheusOperator installs the prometheus Operator to be used to export the enabled metrics.
-func InstallPrometheusOperator() error {
-	url := fmt.Sprintf(prometheusOperatorURL, prometheusOperatorVersion)
-	cli := NewK8SCli()
-	if _, err := cli.Create(url, "").Do(); err != nil {
-		warnError(err)
-		return err
-	}
-	//return cli.WaitForDeployment("prometheus-operator", "default", 5*time.Minute)
-	return nil
-}
-
-// UninstallPrometheusOperator uninstalls the prometheus
-func UninstallPrometheusOperator() {
-	url := fmt.Sprintf(prometheusOperatorURL, prometheusOperatorVersion)
-	if _, err := NewK8SCli().Delete(url, "").Do(); err != nil {
-		warnError(err)
-	}
-}
-
-// --- Cert Manager related utils ---
-
-// InstallCertManager installs the cert manager bundle.
-func InstallCertManager() error {
-	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	cli := NewK8SCli()
-	if _, err := cli.Create(url, "").Do(); err != nil {
-		warnError(err)
-		return err
-	}
-	//cmd := exec.Command("kubectl", "apply", "-f", url)
-	//if _, err := Run(cmd); err != nil {
-	//	return err
-	//}
-
-	// Wait for cert-manager-webhook to be ready, which can take time if cert-manager
-	// was re-installed after uninstalling on a cluster.
-	if _, err := cli.Wait("deployment.apps", "cert-manager-webhook").
-		For("condition=Available").
-		InNamespace("cert-manager").
-		WithTimeout(5 * time.Minute).
-		Do(); err != nil {
-		warnError(err)
-		return err
-	}
-	//cmd = exec.Command("kubectl", "wait", "deployment.apps/cert-manager-webhook",
-	//	"--for", "condition=Available",
-	//	"--namespace", "cert-manager",
-	//	"--timeout", "5m",
-	//)
-	//_, err := Run(cmd)
-	//return err
-
-	return nil
-}
-
-// UninstallCertManager uninstalls the cert manager
-func UninstallCertManager() {
-	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	if _, err := NewK8SCli().Delete(url, "").Do(); err != nil {
-		warnError(err)
-	}
-	//cmd := exec.Command("kubectl", "delete", "-f", url)
-	//if _, err := Run(cmd); err != nil {
-	//	warnError(err)
-	//}
-}
 
 // --- KIND related utils ---
 
@@ -244,6 +166,40 @@ func Run(cmd *exec.Cmd) ([]byte, error) {
 }
 
 // --- Grafana related utils ---
+
+// CreateGrafanaOperatorNamespace creates the operator namespace if needed.
+func CreateGrafanaOperatorNamespace() error {
+	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
+
+	if !strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
+		return nil
+	}
+	By("creating grafana operator namespace")
+	cli := NewK8SCli().Create("ns", "grafana-operator")
+
+	if _, err := cli.Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	return nil
+}
+
+// DeleteGrafanaOperatorNamespace deletes the operator namespace if needed.
+func DeleteGrafanaOperatorNamespace() error {
+	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
+
+	if !strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
+		return nil
+	}
+	By("deleting grafana operator namespace")
+	cli := NewK8SCli().Delete("ns", "grafana-operator")
+
+	if _, err := cli.Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	return nil
+}
 
 // InstallGrafanaOperator installs the operator bundle.
 func InstallGrafanaOperator() error {

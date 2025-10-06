@@ -4,9 +4,12 @@
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
 VERSION ?= 0.0.1
-OPERATOR_NAME ?= grafana-tenant-extension
+OPERATOR_NAME ?= grafana-extension
 CATALOG_DIR_PATH ?= catalog
 DOCKER_REPO_BASE ?= ghcr.io/stakater
+PROJECT_NAME ?= telemetry.tenantoperator.stakater.com
+
+TEST_NAMESPACE ?= grafana-extension-system
 
 # CHANNELS define the bundle channels used in the bundle.
 # Add a new line here if you would like to change its default config. (E.g CHANNELS = "candidate,fast,stable")
@@ -39,7 +42,7 @@ IMAGE_TAG_BASE ?= $(DOCKER_REPO_BASE)/$(OPERATOR_NAME)
 BUNDLE_IMG ?= $(IMAGE_TAG_BASE)-bundle:v$(VERSION)$(GIT_TAG)
 
 # BUNDLE_GEN_FLAGS are the flags passed to the operator-sdk generate bundle command
-BUNDLE_GEN_FLAGS ?= -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)
+BUNDLE_GEN_FLAGS ?= -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)©
 
 # USE_IMAGE_DIGESTS defines if images are resolved via tags or digests
 # You can enable this value if you would like to use SHA Based Digests
@@ -115,7 +118,7 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
-TEST_ARGS = 
+TEST_ARGS = -v -test.v
 ifdef VERBOSE
 	TEST_ARGS += -ginkgo.v
 endif
@@ -124,27 +127,54 @@ ifdef VERY_VERBOSE
 	TEST_ARGS += -ginkgo.vv
 endif
 
+ifdef QUIET
+	TEST_ARGS = ""
+endif
+
 ifdef LABEL
 	TEST_ARGS += -ginkgo.label-filter="$(LABEL)"
 endif
 
 .PHONY: test
 test: manifests generate fmt vet envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out -v -test.v $(TEST_ARGS)
-#ifndef LABEL
-#	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out -v -test.v -ginkgo.vv 
-#else
-#	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out -v -test.v -ginkgo.vv -ginkgo.label-filter="$(LABEL)"
-#endif
-#	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out -v -test.v -ginkgo.v
-#	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out -v -test.v -ginkgo.vv
-#	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out -v -test.v
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out $(TEST_ARGS)
 
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
-.PHONY: test-e2e  # Run the e2e tests against a Kind k8s instance that is spun up.
+.PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
 test-e2e:
-#	go test ./test/e2e/ -v -ginkgo.vv -ginkgo.label-filter="!operator"
-	go test ./test/e2e/ -v -ginkgo.vv
+	@{ \
+		$(MAKE) pre-e2e-test && \
+		$(MAKE) run-e2e-test; \
+		exit_code=$$?; \
+		echo "Cleaning up..."; \
+		$(MAKE) post-e2e-test; \
+		exit $$exit_code; \
+	}
+
+.PHONY: run-e2e-test
+run-e2e-test:
+	go test ./test/e2e/ $(TEST_ARGS)
+
+.PHONY: pre-e2e-test
+#pre-e2e-test: kind kustomize install-prometheus-operator install-certmanager install-gateway docker-build
+pre-e2e-test: kind kustomize install-prometheus-operator install-certmanager docker-build load-image-to-kind
+	@echo "Loading docker image into kind cluster..."
+	$(KIND) load docker-image $(IMG) --name $(TEST_CLUSTER_NAME)
+	@echo "Installing CRDs and deploying operator..."
+	$(MAKE) install
+	$(MAKE) deploy
+
+#	kubectl get pods -l control-plane=controller-manager \
+#		-o go-template="{{ range .items }}{{ if not .metadata.deletionTimestamp }}{{ .metadata.name }}{{ \"\\n\" }}{{ end }}{{ end }}" \
+#		-n $(TEST_NAMESPACE)
+
+#	# controller-manager
+#	kubectl get pods controllerPodName -o jsonpath={.status.phase} -n $(TEST_NAMESPACE)
+
+.PHONY: post-e2e-test
+#post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
+post-e2e-test: uninstall-certmanager uninstall-prometheus-operator
+	## Make sure to undeploy before uninstalling CRDs
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
@@ -202,6 +232,10 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	$(KUSTOMIZE) build config/default > dist/install.yaml
 
+.PHONY: load-image-to-kind
+load-image-to-kind: kind docker-build ## Load the operator image into the kind cluster.
+	$(KIND) load docker-image $(IMG)
+
 ##@ Deployment
 
 ifndef ignore-not-found
@@ -238,8 +272,8 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
-HELM ?= $(shell command -v helm || echo $(PWD)/bin/helm)
-KIND ?= $(LOCALBIN)/kind
+HELM ?= $(shell command -v helm || echo $(LOCALBIN)/helm)
+KIND ?= $(shell command -v kind || echo $(LOCALBIN)/kind)
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.4.3
@@ -249,6 +283,10 @@ ENVTEST_VERSION ?= release-0.19
 GOLANGCI_LINT_VERSION ?= v1.64.4
 HELM_VERSION ?= v3.19.0
 KIND_VERSION ?= v0.30.0
+
+PROMETHEUS_OPERATOR_VERSION ?= v0.72.0
+CERTMANAGER_VERSION ?= v1.14.4
+GATEWAY_VERSION ?= v1.3.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -278,22 +316,82 @@ $(HELMIFY): $(LOCALBIN)
 .PHONY: helm
 helm: $(HELM)
 $(HELM): $(LOCALBIN)
-	@if [ ! -f $(HELM) ]; then \
-		echo "Downloading helm $(HELM_VERSION)" ;\
+ifeq ("$(wildcard $(HELM))","$(LOCALBIN)/helm")
+	@echo "Downloading helm $(HELM_VERSION)" ;\
 		curl -sSLO https://get.helm.sh/helm-$(HELM_VERSION)-linux-amd64.tar.gz ;\
 		tar -zxvf helm-$(HELM_VERSION)-linux-amd64.tar.gz ;\
 		mv linux-amd64/helm $(HELM) ;\
 		rm -rf linux-amd64 helm-$(HELM_VERSION)-linux-amd64.tar.gz ;\
-		chmod +x $(HELM) ;\
-	else \
-		echo "Helm already installed at $(HELM)" ;\
-	fi
+		chmod +x $(HELM) ;
+endif
 
 .PHONY: kind
 kind: $(KIND)
 $(KIND): $(LOCALBIN)
+ifeq ("$(wildcard $(KIND))","$(LOCALBIN)/kind")
 	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
+endif
+ifneq ("$(shell $(KIND) get clusters)","$(TEST_CLUSTER_NAME)")
+	$(error No kind cluster named $(TEST_CLUSTER_NAME) found! Please create one with 'kind create cluster --name $(TEST_CLUSTER_NAME)' before running e2e tests)
+endif
 
+.PHONY: install-prometheus-operator
+install-prometheus-operator:
+	@echo "Installing Prometheus Operator..."
+	-$(call k8s-tool,create,prometheus-operator/prometheus-operator,$(PROMETHEUS_OPERATOR_VERSION),bundle.yaml)
+	@echo "Prometheus Operator installation completed (may have been already installed)"
+
+.PHONY: uninstall-prometheus-operator
+uninstall-prometheus-operator:
+	@echo "Uninstalling Prometheus Operator..."
+	-$(call k8s-tool,delete,prometheus-operator/prometheus-operator,$(PROMETHEUS_OPERATOR_VERSION),bundle.yaml)
+	@echo "Prometheus Operator uninstall completed"
+
+.PHONY: install-certmanager
+install-certmanager:
+	@echo "Installing Cert Manager..."
+	-$(call k8s-tool,create,jetstack/cert-manager,$(CERTMANAGER_VERSION),cert-manager.yaml)
+	@echo "Waiting for cert-manager to be ready..."
+	$(KUBECTL) wait --for=condition=Available --timeout=300s deployment.apps/cert-manager-webhook -n cert-manager
+
+.PHONY: uninstall-certmanager
+uninstall-certmanager:
+	@echo "Uninstalling Cert Manager..."
+	-$(call k8s-tool,delete,jetstack/cert-manager,$(CERTMANAGER_VERSION),cert-manager.yaml)
+	@echo "Cert Manager uninstall completed"
+
+.PHONY: install-gateway
+install-gateway:
+	$(call k8s-tool,create,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
+
+.PHONY: uninstall-gateway
+uninstall-gateway:
+	$(call k8s-tool,delete,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
+
+ifndef CI
+KUBECTL_OUTPUT_REDIRECT = > /dev/null
+else
+KUBECTL_OUTPUT_REDIRECT = 
+endif
+
+# k8s-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
+# $1 - action taken (create/apply/replace/delete)
+# $2 - Github org/repo of package which can be installed
+# $3 - specific version of package
+# $4 - file to be applied
+define k8s-tool
+{ \
+set -e; \
+package=https://github.com/$(2)/releases/download/$(3)/$(4) ;\
+if [ "$(1)" = "delete" ]; then \
+	$(info Running: $(KUBECTL) delete --ignore-not-found=true -f $${package}) \
+	$(KUBECTL) delete --ignore-not-found=true -f $${package} $(KUBECTL_OUTPUT_REDIRECT) ;\
+else \
+	$(info Running: $(KUBECTL) $(1) -f $${package}) \
+	$(KUBECTL) $(1) -f $${package} $(KUBECTL_OUTPUT_REDIRECT) ;\
+fi \
+}
+endef
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary

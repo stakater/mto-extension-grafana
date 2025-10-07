@@ -5,11 +5,10 @@
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
 VERSION ?= 0.0.1
 OPERATOR_NAME ?= grafana-extension
+OPERATOR_NS ?= grafana-extension-system
 CATALOG_DIR_PATH ?= catalog
 DOCKER_REPO_BASE ?= ghcr.io/stakater
 PROJECT_NAME ?= telemetry.tenantoperator.stakater.com
-
-TEST_NAMESPACE ?= grafana-extension-system
 
 # CHANNELS define the bundle channels used in the bundle.
 # Add a new line here if you would like to change its default config. (E.g CHANNELS = "candidate,fast,stable")
@@ -155,21 +154,15 @@ test-e2e:
 run-e2e-test:
 	go test ./test/e2e/ $(TEST_ARGS)
 
-.PHONY: pre-e2e-test
-#pre-e2e-test: kind kustomize install-prometheus-operator install-certmanager install-gateway docker-build
-pre-e2e-test: kind kustomize install-prometheus-operator install-certmanager docker-build load-image-to-kind
-	@echo "Loading docker image into kind cluster..."
-	$(KIND) load docker-image $(IMG) --name $(TEST_CLUSTER_NAME)
-	@echo "Installing CRDs and deploying operator..."
-	$(MAKE) install
-	$(MAKE) deploy
+.PHONY: deploy
+deploy: manifests kustomize cluster load-image install-dependencies install
+		cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+		cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
+		$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
+		$(KUBECTL) -n $(OPERATOR_NS) rollout status deployment/$(OPERATOR_NAME)-controller-manager --timeout=180s
 
-#	kubectl get pods -l control-plane=controller-manager \
-#		-o go-template="{{ range .items }}{{ if not .metadata.deletionTimestamp }}{{ .metadata.name }}{{ \"\\n\" }}{{ end }}{{ end }}" \
-#		-n $(TEST_NAMESPACE)
-
-#	# controller-manager
-#	kubectl get pods controllerPodName -o jsonpath={.status.phase} -n $(TEST_NAMESPACE)
+.PHONY: install-dependencies
+install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager
 
 .PHONY: post-e2e-test
 #post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
@@ -232,9 +225,42 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	$(KUSTOMIZE) build config/default > dist/install.yaml
 
+.PHONY: cluster
+cluster: kind ## Ensure Kind cluster exists.
+	@if ! $(KIND) get clusters | grep -q "^$(TEST_CLUSTER_NAME)"; then \
+		echo "Creating kind cluster '$(TEST_CLUSTER_NAME)'"; \
+		$(KIND) create cluster --name $(TEST_CLUSTER_NAME); \
+	else \
+		echo "Kind cluster '$(TEST_CLUSTER_NAME)' already exists"; \
+	fi
+
+.PHONY: kind
+kind: $(KIND)
+$(KIND): $(LOCALBIN)
+	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
+
 .PHONY: load-image-to-kind
 load-image-to-kind: kind docker-build ## Load the operator image into the kind cluster.
 	$(KIND) load docker-image $(IMG)
+
+.PHONY: load-image
+load-image: kind ## Load local image into Kind (if present).
+	@if $(CONTAINER_TOOL) images --format "table {{.Repository}}:{{.Tag}}" | grep "^$(IMG)"; then \
+		echo "Found local image $(IMG), loading into Kind cluster $(TEST_CLUSTER_NAME)"; \
+		$(KIND) load docker-image $(IMG) --name $(TEST_CLUSTER_NAME); \
+	else \
+		echo "Local image $(IMG) not found, cluster will pull from registry"; \
+	fi
+
+.PHONY: pull-secret
+pull-secret: ## Create GHCR pull secret in operator namespace.
+	echo "Creating pull secret in namespace '$(OPERATOR_NS)'"; \
+	$(KUBECTL) create namespace $(OPERATOR_NS) --dry-run=client -o yaml | $(KUBECTL) apply -f - ;\
+	$(KUBECTL) -n $(OPERATOR_NS) create secret docker-registry saap-dockerconfigjson \
+		--docker-server=ghcr.io \
+		--docker-username=${GHCR_USERNAME} \
+		--docker-password=${GHCR_TOKEN} \
+		--dry-run=client -o yaml | $(KUBECTL) apply -f -
 
 ##@ Deployment
 
@@ -245,15 +271,11 @@ endif
 .PHONY: install
 install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
+	$(KUBECTL) wait --for=condition=Established crd/grafanas.telemetry.tenantoperator.stakater.com --timeout=60s
 
 .PHONY: uninstall
 uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
-
-.PHONY: deploy
-deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
-	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
 
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
@@ -273,7 +295,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 HELM ?= $(shell command -v helm || echo $(LOCALBIN)/helm)
-KIND ?= $(shell command -v kind || echo $(LOCALBIN)/kind)
+KIND ?= $(LOCALBIN)/kind
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.4.3
@@ -334,6 +356,12 @@ endif
 ifneq ("$(shell $(KIND) get clusters)","$(TEST_CLUSTER_NAME)")
 	$(error No kind cluster named $(TEST_CLUSTER_NAME) found! Please create one with 'kind create cluster --name $(TEST_CLUSTER_NAME)' before running e2e tests)
 endif
+
+.PHONY: tenant-crd-install
+tenant-crd-install:
+	@echo "Installing Tenant CRD"
+	$(KUBECTL) apply -f hack/e2e/mto/tenant-crd.yaml
+	$(KUBECTL) wait --for=condition=Established crd/tenants.tenantoperator.stakater.com --timeout=60s
 
 .PHONY: install-prometheus-operator
 install-prometheus-operator:

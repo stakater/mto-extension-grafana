@@ -27,7 +27,6 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	apiclient "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -230,19 +229,13 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 
 	Context("Extension", Ordered, Label("extension"), func() {
 		var (
-			portForward testutils.K8SPortforward
-			api         apiclient.Client
-			namespaces  []string
+			namespaces []string
 		)
-		localPort := 13000
 		//ctx := testEnv.Context()
 
 		BeforeAll(func() {
 			extension = utils.NewGrafanaExtensionInstance()
 			grafana = utils.NewGrafanaInstance()
-
-			By("creating grafana operator namespace")
-			Expect(testutils.CreateGrafanaOperatorNamespace()).NotTo(HaveOccurred())
 
 			By("getting all namespaces")
 			res, err := testutils.NewK8SCli().
@@ -256,46 +249,7 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 
 			By("checking namespaces")
 			Expect(namespaces).ShouldNot(ContainElement(extension.GetNamespace()))
-			Expect(namespaces).ShouldNot(ContainElement(grafana.GetNamespace()))
-
-			By("creating grafana namespace")
-			_, err = testutils.NewK8SCli().Create("ns", grafana.GetNamespace()).Do()
-			Expect(err).NotTo(HaveOccurred())
-
-			By("installing Grafana Operator")
-			Expect(testutils.InstallGrafanaOperator()).Should(Succeed())
-
-			By("Creating a Grafana instance")
-			Expect(testutils.InstallGrafana()).Should(Succeed())
-
-			By("setting up API client")
-			secret, err := testutils.GetSecret(grafana.GetSecretName(), grafana.GetNamespace())
-			Expect(err).NotTo(HaveOccurred())
-			Expect(secret.Data[utils.GrafanaAdminUserKey]).NotTo(BeEmpty())
-			Expect(secret.Data[utils.GrafanaAdminPasswordKey]).NotTo(BeEmpty())
-			api = apiclient.NewHTTPClient(
-				//fmt.Sprintf("http://localhost:%d", localPort),
-				fmt.Sprintf("http://127.0.0.1:%d", localPort),
-				string(secret.Data[utils.GrafanaAdminUserKey]),
-				string(secret.Data[utils.GrafanaAdminPasswordKey]))
-
-			By("see if Grafana service is up")
-			_, err = testutils.NewK8SCli().
-				Wait("service", grafana.GetName()+"-service").
-				For("jsonpath={.status.loadBalancer}").
-				InNamespace(grafana.GetNamespace()).
-				WithTimeout(5 * time.Minute).
-				Do()
-			Expect(err).NotTo(HaveOccurred())
-
-			By("starting port-forward for Grafana instance")
-			portForward = testutils.NewK8SPortforward(
-				"service/"+grafana.GetName()+"-service",
-				grafana.GetNamespace(),
-				13000,
-				grafana.GetServicePort(),
-			)
-			portForward.Start()
+			// (removed) Expect(namespaces).ShouldNot(ContainElement(grafana.GetNamespace()))
 		})
 
 		BeforeEach(func() {
@@ -305,23 +259,7 @@ var _ = Describe("Grafana Extension E2E", Ordered, func() {
 		})
 
 		AfterAll(func() {
-			if portForward != nil {
-				By("stopping port-forward for Grafana instance")
-				Expect(portForward.Stop()).ToNot(Panic())
-			}
-
-			By("deleting Grafana instance")
-			testutils.UninstallGrafana()
-
-			By("uninstalling Grafana operator")
-			testutils.UninstallGrafanaOperator()
-
-			By("deleting grafana namespace")
-			cmd := exec.Command("kubectl", "delete", "ns", grafana.GetNamespace())
-			_, _ = testutils.Run(cmd)
-
-			By("deleting grafana operator namespace")
-			Expect(testutils.DeleteGrafanaOperatorNamespace()).NotTo(HaveOccurred())
+			// grafana cleanup moved to AfterSuite
 		})
 
 		AfterEach(func() {

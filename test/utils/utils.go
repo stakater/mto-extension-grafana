@@ -204,11 +204,11 @@ func DeleteGrafanaOperatorNamespace() error {
 // InstallGrafanaOperator installs the operator bundle.
 func InstallGrafanaOperator() error {
 	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
-	cli := NewK8SCli().Create(url, "")
-	//cli := NewK8SCli().Apply(url, "")
+	cli := NewK8SCli().Apply(url, "")
+	ns := "grafana-operator"
 
 	if strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
-		cli.InNamespace("grafana-operator")
+		cli.InNamespace(ns)
 	}
 
 	if _, err := cli.Do(); err != nil {
@@ -217,7 +217,7 @@ func InstallGrafanaOperator() error {
 	}
 	if _, err := NewK8SCli().Wait("deployment.apps", "grafana-operator-controller-manager").
 		For("condition=Available").
-		InNamespace("grafana").
+		InNamespace(ns).
 		WithTimeout(5 * time.Minute).
 		Do(); err != nil {
 		warnError(err)

@@ -211,13 +211,22 @@ docker-push: ## Push docker image with the manager.
 PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name grafana-tenant-extension-builder
-	$(CONTAINER_TOOL) buildx use grafana-tenant-extension-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm grafana-tenant-extension-builder
-	rm Dockerfile.cross
+	@set -euo pipefail; \
+	# make a temp Dockerfile that injects --platform=${BUILDPLATFORM} in the FIRST FROM
+	tmp="$$(mktemp -t Dockerfile.cross.XXXXXX)"; \
+	awk 'BEGIN{done=0} !done && $$1=="FROM"{ sub(/^FROM/,"FROM --platform=\\$${BUILDPLATFORM}"); done=1 } {print}' Dockerfile > "$$tmp"; \
+	# ensure the builder exists (idempotent)
+	if ! $(CONTAINER_TOOL) buildx inspect grafana-extension-builder >/dev/null 2>&1; then \
+	  $(CONTAINER_TOOL) buildx create --name grafana-extension-builder --driver docker-container >/dev/null; \
+	fi; \
+	# build using that builder (don’t mutate global builder state)
+	$(CONTAINER_TOOL) buildx build \
+	  --builder grafana-extension-builder \
+	  --push \
+	  --platform="$(PLATFORMS)" \
+	  --tag "$(IMG)" \
+	  -f "$$tmp" .; \
+	rm -f "$$tmp"
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
@@ -226,7 +235,7 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	$(KUSTOMIZE) build config/default > dist/install.yaml
 
 .PHONY: cluster
-cluster: kind ## Ensure Kind cluster exists.
+cluster: kind
 	@if ! $(KIND) get clusters | grep -q "^$(TEST_CLUSTER_NAME)"; then \
 		echo "Creating kind cluster '$(TEST_CLUSTER_NAME)'"; \
 		$(KIND) create cluster --name $(TEST_CLUSTER_NAME); \
@@ -307,7 +316,9 @@ HELM_VERSION ?= v3.19.0
 KIND_VERSION ?= v0.30.0
 
 PROMETHEUS_OPERATOR_VERSION ?= v0.72.0
+PO_BUNDLE_URL := https://github.com/prometheus-operator/prometheus-operator/releases/download/$(PROMETHEUS_OPERATOR_VERSION)/bundle.yaml
 CERTMANAGER_VERSION ?= v1.14.4
+CM_URL := https://github.com/jetstack/cert-manager/releases/download/$(CERTMANAGER_VERSION)/cert-manager.yaml
 GATEWAY_VERSION ?= v1.3.0
 
 .PHONY: kustomize
@@ -347,27 +358,28 @@ ifeq ("$(wildcard $(HELM))","$(LOCALBIN)/helm")
 		chmod +x $(HELM) ;
 endif
 
-.PHONY: kind
-kind: $(KIND)
-$(KIND): $(LOCALBIN)
-ifeq ("$(wildcard $(KIND))","$(LOCALBIN)/kind")
-	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
-endif
-ifneq ("$(shell $(KIND) get clusters)","$(TEST_CLUSTER_NAME)")
-	$(error No kind cluster named $(TEST_CLUSTER_NAME) found! Please create one with 'kind create cluster --name $(TEST_CLUSTER_NAME)' before running e2e tests)
-endif
-
 .PHONY: tenant-crd-install
 tenant-crd-install:
 	@echo "Installing Tenant CRD"
-	$(KUBECTL) apply -f hack/e2e/mto/tenant-crd.yaml
+	$(KUBECTL) apply -f hack/e2e/tenant-crd.yaml
 	$(KUBECTL) wait --for=condition=Established crd/tenants.tenantoperator.stakater.com --timeout=60s
 
 .PHONY: install-prometheus-operator
 install-prometheus-operator:
-	@echo "Installing Prometheus Operator..."
-	-$(call k8s-tool,create,prometheus-operator/prometheus-operator,$(PROMETHEUS_OPERATOR_VERSION),bundle.yaml)
-	@echo "Prometheus Operator installation completed (may have been already installed)"
+	@echo "Installing/ensuring Prometheus Operator (server-side apply)…"
+	$(KUBECTL) apply --server-side --field-manager=po-installer -f $(PO_BUNDLE_URL)
+	# Wait for CRDs to be established so subsequent resources don’t race
+	$(KUBECTL) wait --for=condition=Established --timeout=120s \
+	  crd/alertmanagerconfigs.monitoring.coreos.com \
+	  crd/alertmanagers.monitoring.coreos.com \
+	  crd/podmonitors.monitoring.coreos.com \
+	  crd/probes.monitoring.coreos.com \
+	  crd/prometheusagents.monitoring.coreos.com \
+	  crd/prometheuses.monitoring.coreos.com \
+	  crd/prometheusrules.monitoring.coreos.com \
+	  crd/servicemonitors.monitoring.coreos.com \
+	  crd/thanosrulers.monitoring.coreos.com
+	@echo "Prometheus Operator ensured."
 
 .PHONY: uninstall-prometheus-operator
 uninstall-prometheus-operator:
@@ -377,10 +389,14 @@ uninstall-prometheus-operator:
 
 .PHONY: install-certmanager
 install-certmanager:
-	@echo "Installing Cert Manager..."
-	-$(call k8s-tool,create,jetstack/cert-manager,$(CERTMANAGER_VERSION),cert-manager.yaml)
-	@echo "Waiting for cert-manager to be ready..."
-	$(KUBECTL) wait --for=condition=Available --timeout=300s deployment.apps/cert-manager-webhook -n cert-manager
+	@echo "Installing/ensuring cert-manager (server-side apply)…"
+	$(KUBECTL) apply --server-side --force-conflicts --field-manager=cm-installer --validate=false -f $(CM_URL)
+	$(KUBECTL) wait --for=condition=Established --timeout=180s \
+	  crd/certificates.cert-manager.io crd/certificaterequests.cert-manager.io \
+	  crd/issuers.cert-manager.io crd/clusterissuers.cert-manager.io \
+	  crd/challenges.acme.cert-manager.io crd/orders.acme.cert-manager.io
+	$(KUBECTL) -n cert-manager rollout status deploy/cert-manager-webhook --timeout=300s || true
+	@echo "cert-manager ensured."
 
 .PHONY: uninstall-certmanager
 uninstall-certmanager:

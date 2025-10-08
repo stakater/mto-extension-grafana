@@ -17,11 +17,9 @@ limitations under the License.
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"flag"
 	"os"
-	"time"
 
 	mtov1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -39,7 +37,6 @@ import (
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	controller "github.com/stakater-ab/mto-extension-grafana/internal/controller"
 	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
-	"github.com/stakater-ab/mto-extension-grafana/internal/validation"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -154,17 +151,6 @@ func main() {
 	// Initialize performance monitoring
 	perfMonitor := utils.NewPerformanceMonitor()
 	setupLog.Info("Initialized performance monitoring")
-
-	// Initialize startup validator and run validation
-	validator := validation.NewStartupValidator(mgr)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	if err := validator.ValidateConfiguration(ctx); err != nil {
-		setupLog.Error(err, "startup validation failed")
-		os.Exit(1)
-	}
-	setupLog.Info("Startup validation completed successfully")
 
 	if err := (&controller.GrafanaReconciler{
 		Client:      mgr.GetClient(),

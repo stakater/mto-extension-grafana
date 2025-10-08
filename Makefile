@@ -141,17 +141,6 @@ test: manifests generate fmt vet envtest ## Run tests.
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
 test-e2e:
-	@{ \
-		$(MAKE) pre-e2e-test && \
-		$(MAKE) run-e2e-test; \
-		exit_code=$$?; \
-		echo "Cleaning up..."; \
-		$(MAKE) post-e2e-test; \
-		exit $$exit_code; \
-	}
-
-.PHONY: run-e2e-test
-run-e2e-test:
 	go test ./test/e2e/ $(TEST_ARGS)
 
 .PHONY: deploy

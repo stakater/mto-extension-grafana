@@ -159,10 +159,15 @@ deploy: manifests kustomize cluster load-image install-dependencies install
 		cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
 		cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
 		$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
-		$(KUBECTL) -n $(OPERATOR_NS) rollout status deployment/$(OPERATOR_NAME)-controller-manager --timeout=180s
+		# ensure a fresh ReplicaSet even if a previous rollout failed
+		$(KUBECTL) -n $(OPERATOR_NS) rollout restart deployment/$(OPERATOR_NAME)-controller-manager
+		# if stale/crashed pods linger, delete them (idempotent)
+		-$(KUBECTL) -n $(OPERATOR_NS) delete pod -l control-plane=controller-manager --ignore-not-found
+		# wait for readiness with a bit more time
+		$(KUBECTL) -n $(OPERATOR_NS) rollout status deployment/$(OPERATOR_NAME)-controller-manager --timeout=300s
 
 .PHONY: install-dependencies
-install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager
+install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana
 
 .PHONY: post-e2e-test
 #post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
@@ -411,6 +416,30 @@ install-gateway:
 .PHONY: uninstall-gateway
 uninstall-gateway:
 	$(call k8s-tool,delete,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
+
+GRAFANA_NS         ?= grafana
+GRAFANA_CHART      ?= grafana/grafana
+GRAFANA_VERSION    ?= 8.6.0
+GRAFANA_PORT       ?= 3000
+GRAFANA_ADMIN_USER ?= admin
+GRAFANA_ADMIN_PASS ?= admin
+
+.PHONY: install-grafana
+install-grafana:
+	@echo "Installing Grafana..."
+	@set -e; \
+	$(HELM) repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true; \
+	$(HELM) repo update >/dev/null; \
+	$(KUBECTL) get ns $(GRAFANA_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_NS); \
+	$(HELM) upgrade --install grafana $(GRAFANA_CHART) \
+	  --namespace $(GRAFANA_NS) --version $(GRAFANA_VERSION) \
+	  --set adminUser=$(GRAFANA_ADMIN_USER) \
+	  --set adminPassword=$(GRAFANA_ADMIN_PASS) \
+	  --set service.type=ClusterIP \
+	  --set persistence.enabled=false; \
+	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/grafana --timeout=300s; \
+	echo "Grafana installed."
+	echo "Grafana in-cluster URL: http://grafana.$(GRAFANA_NS).svc.cluster.local:$(GRAFANA_PORT)"
 
 ifndef CI
 KUBECTL_OUTPUT_REDIRECT = > /dev/null

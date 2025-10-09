@@ -1,19 +1,3 @@
-/*
-Copyright 2025 Stakater.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
 package controller
 
 import (
@@ -21,19 +5,25 @@ import (
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	krtunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	reconcilers_grafana "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers/grafana"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
-	"k8s.io/apimachinery/pkg/runtime"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // GrafanaReconciler reconciles a Grafana object
@@ -55,20 +45,10 @@ type GrafanaReconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=configmaps;secrets;serviceaccounts;services;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the Grafana object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
 func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 	ctx = logf.IntoContext(ctx, log)
 
-	// Record reconciliation metrics and performance if available
 	var result ctrl.Result
 	var finalErr error
 
@@ -82,20 +62,18 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		result, finalErr = r.doReconcile(ctx, req)
 	}
 
-	// Record reconciliation metrics if available
 	if r.Metrics != nil {
 		status := "success"
 		if finalErr != nil {
 			status = "error"
 		}
-		// Use zero duration since we already timed it in PerfMonitor
 		r.Metrics.RecordReconciliation("GrafanaReconciler", status, 0)
 	}
 
 	return result, finalErr
 }
 
-//nolint:unparam // Result may vary in future implementations
+//nolint:unparam
 func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 
@@ -116,17 +94,13 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
-		//log.Info("getting reconciler for stage", "stage", stage)
 		reconciler := GetReconcilerForStage(stage, r.Client)
-
-		//rec := fmt.Sprintf("%+v\n", reconciler)
 		if reconciler == nil {
 			log.Info("no reconciler known for stage", "stage", stage)
 			continue
 		}
 
 		log.V(1).Info("running stage", "stage", stage)
-		//stageStatus, err := reconciler.Reconcile(ctx, ext, vars, r.Scheme)
 		stageStatus, err := reconciler.Reconcile(ctx, ext, vars, r.Scheme, req)
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
@@ -134,37 +108,74 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			if err2 := r.Status().Update(ctx, ext); err2 != nil {
 				log.Error(err2, "failed to update status")
 			}
-
 			return ctrl.Result{}, fmt.Errorf("reconciler error in stage '%s': %w", stage, err)
 		}
 		log.V(1).Info("updating conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonSuccess, fmt.Sprintf("%s: %s", stage, stageStatus))
 	}
 
-	// All done.
 	if err := utils.RecomputeReadyAndPatch(ctx, r.Client, req.NamespacedName); err != nil {
 		log.Error(err, "failed to recompute ready and patch")
 	}
-
-	//utils.RecomputeReadyInPlace(ext)
-	//r.Status().Update(ctx, ext)
-
-	//meta.SetStatusCondition(&ext.Status.Conditions, metav1.Condition{
-	//	Type:               "Grafana", // Maybe use Grafana instead to be consistent with other conditions
-	//	Reason:             "GrafanaReady",
-	//	Message:            "Grafana reconcile completed",
-	//	ObservedGeneration: ext.Generation,
-	//	Status:             metav1.ConditionTrue,
-	//	LastTransitionTime: metav1.Time{Time: time.Now()},
-	//})
 
 	return ctrl.Result{}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
+// Adds a watch on Tenants so Tenant changes enqueue the extension Grafana CR(s).
 func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	mapTenantToExtGrafana := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+		log := logf.FromContext(ctx).WithName("mapTenantToExtGrafana")
+
+		var extList extv1alpha1.GrafanaList
+		if err := r.Client.List(ctx, &extList); err != nil {
+			log.Error(err, "failed to list extension Grafana CRs")
+			return nil
+		}
+		reqs := make([]ctrl.Request, 0, len(extList.Items))
+		for i := range extList.Items {
+			g := &extList.Items[i]
+			reqs = append(reqs, ctrl.Request{
+				NamespacedName: types.NamespacedName{Namespace: g.Namespace, Name: g.Name},
+			})
+		}
+		return reqs
+	})
+
+	ignoreStatus := predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			// ignore status-only updates
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+		},
+	}
+
+	// Target GVK for Tenant
+	tenantGVK := schema.GroupVersionKind{
+		Group:   "tenantoperator.stakater.com",
+		Version: "v1beta3",
+		Kind:    "Tenant",
+	}
+
+	// Build a prototype object for Watches(); prefer typed if already registered.
+	var tenantProto client.Object
+	if r.Scheme != nil {
+		if obj, err := r.Scheme.New(tenantGVK); err == nil {
+			// Typed Tenant is already in the scheme (e.g., via tenant-operator import)
+			if co, ok := obj.(client.Object); ok {
+				tenantProto = co
+			}
+		}
+	}
+	if tenantProto == nil {
+		// Fall back to unstructured without re-registering (avoid double-registration)
+		tu := &krtunstructured.Unstructured{}
+		tu.SetGroupVersionKind(tenantGVK)
+		tenantProto = tu
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatusUpdates())).
+		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
+		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
 		Named("grafana").
 		Complete(r)
 }
@@ -172,7 +183,6 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func ignoreStatusUpdates() predicate.Predicate {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			// Ignore updates to CR status in which case metadata.Generation does not change
 			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
 		},
 	}

@@ -33,6 +33,7 @@ rules:
 - apiGroups:
   - grafana.integreatly.org
   resources:
+  - grafanadashboards
   - grafanadatasources
   verbs:
   - create
@@ -45,6 +46,8 @@ rules:
 - apiGroups:
   - grafana.integreatly.org
   resources:
+  - grafanadashboards/finalizers
+  - grafanadashboards/status
   - grafanadatasources/finalizers
   - grafanadatasources/status
   - grafanas/status

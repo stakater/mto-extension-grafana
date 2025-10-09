@@ -335,56 +335,76 @@ func getTenantsAndOrgs(ctx context.Context, k8sClient client.Client, apiClient a
 		return nil, fmt.Errorf("api client is nil")
 	}
 
+	// --- Tenants from MTO ---
 	mtoList, err := getTenants(ctx, k8sClient)
 	if err != nil {
 		log.V(1).Error(err, "failed to get Tenant resources")
-		// continue to try orgs; we’ll handle the empty list below
 	}
-	if len(mtoList.Items) == 0 {
+	var tenantItems []mto.Tenant
+	if mtoList != nil {
+		tenantItems = mtoList.Items
+	} else {
+		tenantItems = nil
+	}
+	if len(tenantItems) == 0 {
 		log.V(1).Info("no Tenant resources found")
 	}
 
+	// --- Orgs from Grafana ---
 	orgs, err := apiClient.GetAllOrganizations(ctx)
 	if err != nil {
 		log.Error(err, "failed to get organizations from Grafana")
 		return nil, err
 	}
-
-	noOfTenants := len(mtoList.Items)
-	noOfOrgs := len(orgs)
-	if noOfTenants == 0 && noOfOrgs == 0 {
-		log.Info("No Tenants and Organizations found")
-		return nil, nil
+	if orgs == nil {
+		orgs = []*api.GrafanaOrganization{}
 	}
 
-	tenantMap := make(map[string]*extensionv1alpha1.TenantOrg)
-	orgMap := make(map[string]*api.GrafanaOrganization)
-
-	for _, tenant := range mtoList.Items {
-		tenantMap[tenant.Name] = extensionv1alpha1.NewTenantOrgStatus(tenant.Name, 0, extensionv1alpha1.TenantOrgStatusCreate)
+	if len(tenantItems) == 0 && len(orgs) == 0 {
+		log.V(1).Info("No Tenants and Organizations found")
+		// return empty slice (not nil) to keep callers safe to range over it
+		return []*extensionv1alpha1.TenantOrg{}, nil
 	}
 
+	tenantMap := make(map[string]*extensionv1alpha1.TenantOrg, len(tenantItems))
+	orgMap := make(map[string]*api.GrafanaOrganization, len(orgs))
+
+	// Build tenant map
+	for _, t := range tenantItems {
+		tenantMap[t.Name] = extensionv1alpha1.NewTenantOrgStatus(t.Name, 0, extensionv1alpha1.TenantOrgStatusCreate)
+	}
+
+	// Build org map (skip default id=1 and nil entries)
 	for _, org := range orgs {
-		if org.Id == 1 { // skip default
+		if org == nil {
+			continue
+		}
+		if org.Id == 1 {
 			continue
 		}
 		orgMap[org.Name] = org
 	}
 
-	mappedOrg := make([]*extensionv1alpha1.TenantOrg, 0, len(tenantMap)+len(orgMap))
+	// Compose mapping
+	mapped := make([]*extensionv1alpha1.TenantOrg, 0, len(tenantMap)+len(orgMap))
 
-	for _, tenantOrg := range tenantMap {
-		if org, exists := orgMap[tenantOrg.Name]; exists {
-			mappedOrg = append(mappedOrg, extensionv1alpha1.NewTenantOrgStatus(tenantOrg.Name, org.Id, extensionv1alpha1.TenantOrgStatusActive))
-			delete(orgMap, tenantOrg.Name)
+	// Match tenants to orgs
+	for name, to := range tenantMap {
+		if org, ok := orgMap[name]; ok && org != nil {
+			mapped = append(mapped, extensionv1alpha1.NewTenantOrgStatus(name, org.Id, extensionv1alpha1.TenantOrgStatusActive))
+			delete(orgMap, name)
 		} else {
-			mappedOrg = append(mappedOrg, tenantOrg)
+			mapped = append(mapped, to) // needs creation
 		}
 	}
 
+	// Orgs without tenants → delete
 	for _, org := range orgMap {
-		mappedOrg = append(mappedOrg, extensionv1alpha1.NewTenantOrgStatus(org.Name, org.Id, extensionv1alpha1.TenantOrgStatusDelete))
+		if org == nil {
+			continue
+		}
+		mapped = append(mapped, extensionv1alpha1.NewTenantOrgStatus(org.Name, org.Id, extensionv1alpha1.TenantOrgStatusDelete))
 	}
 
-	return mappedOrg, nil
+	return mapped, nil
 }

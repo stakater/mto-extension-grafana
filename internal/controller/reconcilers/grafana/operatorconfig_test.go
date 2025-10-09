@@ -79,13 +79,16 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			err = r.reconcileResource(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
 			Expect(err).NotTo(HaveOccurred())
 
+			// Mode should remain disabled
 			Expect(ge.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeDisabled))
-			Expect(ge.Spec.Sso.SecretRef.Name).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.ClientID).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.ClientID).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.ClientSecret).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.Issuer).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.RedirectURI).To(Equal(""))
+
+			// With pointer semantics, idp MUST be nil when not inline
+			Expect(ge.Spec.Sso.Idp).To(BeNil())
+
+			// SecretRef is unused in disabled mode; should be empty
+			Expect(ge.Spec.Sso.SecretRef.Name).To(BeEmpty())
+
+			// Any other default/value checks your suite expects
 			ExpectDefaultValues(ge)
 
 			By("removing the custom resource for the Kind Grafana Extension")
@@ -95,6 +98,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 
 		It("should successfully reconcile the resource when using sso mode = secret", Label("mode:secret"), func() {
 			r := &OperatorConfigReconciler{client: testHelper.GetGlobals().GetK8sWatchClient()}
+
 			By("creating the secret for sso settings " + utils.IdpSecretName)
 			ssoSecretName := types.NamespacedName{
 				Name:      utils.IdpSecretName,
@@ -105,13 +109,11 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(r).NotTo(BeNil())
 
 			By("creating the Grafana Extension resource with sso mode = secret")
-			//ge, _ := utils.GetGrafanaExtensionCR(string(extensionv1alpha1.ClusterModeSecret))
 			ge := &extensionv1alpha1.Grafana{}
 			err = utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeSecret), ge)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
-			log.Info("Grafana Extension found", "ge", ge, "vars", vars, "scheme", testHelper.GetScheme(), "req", ctrlReq)
 			err = r.reconcileResource(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -119,14 +121,14 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			ssoSecret := &corev1.Secret{}
 			Expect(testHelper.GetGlobals().GetK8sWatchClient().Get(ctx, ssoSecretName, ssoSecret)).Should(Succeed())
 
+			// Mode and SecretRef should be set
 			Expect(ge.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeSecret))
 			Expect(ge.Spec.Sso.SecretRef.Name).To(Equal(utils.IdpSecretName))
-			Expect(ge.Spec.Sso.Idp.Issuer).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.ClientID).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.ClientSecret).To(Equal(""))
-			Expect(ge.Spec.Sso.Idp.RedirectURI).To(Equal(""))
-			ExpectDefaultValues(ge)
 
+			// In secret mode, Idp must be absent (nil), not an empty object
+			Expect(ge.Spec.Sso.Idp).To(BeNil())
+
+			// Vars must be populated from the secret
 			Expect(vars.Idp.Issuer).To(Equal(utils.IdpURL))
 			Expect(vars.Idp.ClientID).To(Equal(utils.ClientId))
 			Expect(vars.Idp.ClientSecret).To(Equal(utils.ClientSecret))

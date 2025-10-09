@@ -150,11 +150,18 @@ type SsoSpec struct {
 	// +kubebuilder:validation:Enum=secret;inline;disabled
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:secret","urn:alm:descriptor:com.tectonic.ui:select:inline","urn:alm:descriptor:com.tectonic.ui:select:disabled"},displayName="SSO Mode"
 	Mode ClusterModeType `json:"mode"`
-	// Reference to a Kubernetes secret within **the same namespace as the extension** containing the configuration when mode is set to 'secret'.
+
+	// Reference to a Kubernetes secret within **the same namespace as the extension**
+	// containing the configuration when mode is set to 'secret'.
+	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:io.kubernetes:Secret","urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:secret"}
 	SecretRef SecretRef `json:"secretRef,omitempty"`
+
+	// Inline IdP configuration. Present only when mode == 'inline'.
+	// NOTE: pointer so it can be truly omitted; avoids empty object {} that triggers CRD "required" validation.
+	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:inline"}
-	Idp SsoInlineSpec `json:"idp,omitempty"`
+	Idp *SsoInlineSpec `json:"idp,omitempty"`
 }
 
 // Patterns is a list of role patterns to match against the claim value.

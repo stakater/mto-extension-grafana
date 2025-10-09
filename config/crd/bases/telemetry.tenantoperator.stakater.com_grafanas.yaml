@@ -83,8 +83,9 @@ spec:
                   extension.
                 properties:
                   idp:
-                    description: Define the SSO configuration directly within the
-                      custom resource when mode is set to 'inline'.
+                    description: |-
+                      Inline IdP configuration. Present only when mode == 'inline'.
+                      NOTE: pointer so it can be truly omitted; avoids empty object {} that triggers CRD "required" validation.
                     properties:
                       apiUrl:
                         default: '{{ issuer }}/dex/api'
@@ -170,9 +171,9 @@ spec:
                     - disabled
                     type: string
                   secretRef:
-                    description: Reference to a Kubernetes secret within **the same
-                      namespace as the extension** containing the configuration when
-                      mode is set to 'secret'.
+                    description: |-
+                      Reference to a Kubernetes secret within **the same namespace as the extension**
+                      containing the configuration when mode is set to 'secret'.
                     properties:
                       name:
                         description: Name of the secret containing Grafana authentication

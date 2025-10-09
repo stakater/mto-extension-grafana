@@ -53,8 +53,20 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 		return fmt.Errorf("`server.name` and/or `server.namespace` must be set")
 	}
 
+	// Default SSO mode if unset
 	if trimStr(string(cr.Spec.Sso.Mode)) == "" {
 		cr.Spec.Sso.Mode = extv1alpha1.ClusterModeDisabled
+	}
+
+	// Ensure idp presence only when mode == inline; otherwise remove it to satisfy CRD
+	switch cr.Spec.Sso.Mode {
+	case extv1alpha1.ClusterModeInline:
+		if cr.Spec.Sso.Idp == nil {
+			cr.Spec.Sso.Idp = &extv1alpha1.SsoInlineSpec{}
+		}
+	default:
+		// secret/disabled -> must not carry an empty {} which would trigger required-field validation
+		cr.Spec.Sso.Idp = nil
 	}
 
 	switch cr.Spec.Sso.Mode {
@@ -71,7 +83,11 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 			log.V(1).Error(err, "Got error when verifying scope")
 			return err
 		}
+
 	case extv1alpha1.ClusterModeSecret:
+		// hard-ensure idp stays nil in secret mode
+		cr.Spec.Sso.Idp = nil
+
 		err := r.reconcileClusterModeSecret(ctx, cr, vars, scheme, req)
 		if err != nil {
 			log.V(1).Error(err, "Got error when Reconciling SSO Mode Secret")
@@ -100,67 +116,62 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 }
 
 func (r *OperatorConfigReconciler) reconcileClusterModeInline(_ context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, _ *runtime.Scheme, _ ctrl.Request) error {
-	if trimStr(cr.Spec.Sso.Idp.Issuer) == "" {
+	// Ensure pointer is present (defensive; also handled in reconcileResource)
+	if cr.Spec.Sso.Idp == nil {
+		cr.Spec.Sso.Idp = &extv1alpha1.SsoInlineSpec{}
+	}
+
+	idp := cr.Spec.Sso.Idp
+
+	if trimStr(idp.Issuer) == "" {
 		return fmt.Errorf("empty value on 'sso.idp.issuer'-key on spec")
 	}
-
-	if trimStr(cr.Spec.Sso.Idp.ClientID) == "" {
+	if trimStr(idp.ClientID) == "" {
 		return fmt.Errorf("empty value on 'sso.idp.clientId'-key on spec")
 	}
-
-	if trimStr(cr.Spec.Sso.Idp.ClientSecret) == "" {
+	if trimStr(idp.ClientSecret) == "" {
 		return fmt.Errorf("empty value on 'sso.idp.clientSecret'-key on spec")
 	}
-
-	if trimStr(cr.Spec.Sso.Idp.RedirectURI) == "" {
+	if trimStr(idp.RedirectURI) == "" {
 		return fmt.Errorf("empty value on 'sso.idp.redirectUri'-key on spec")
 	}
 
-	if trimStr(cr.Spec.Sso.Idp.Scope) == "" {
-		cr.Spec.Sso.Idp.Scope = "openid email profile groups offline_access"
+	if trimStr(idp.Scope) == "" {
+		idp.Scope = "openid email profile groups offline_access"
+	}
+	if trimStr(idp.IdTokenAttributeName) == "" {
+		idp.IdTokenAttributeName = "id_token"
+	}
+	if trimStr(idp.EmailAttributePath) == "" {
+		idp.EmailAttributePath = "email"
+	}
+	if trimStr(idp.RoleAttributeName) == "" {
+		idp.RoleAttributeName = "groups"
+	}
+	if trimStr(idp.OrgAttributeName) == "" {
+		idp.OrgAttributeName = "groups"
+	}
+	if trimStr(idp.LoginAttributePath) == "" {
+		idp.LoginAttributePath = "preferred_username"
+	}
+	if trimStr(idp.NameAttributePath) == "" {
+		idp.NameAttributePath = "name"
+	}
+	if trimStr(idp.EmailAttributeName) == "" {
+		idp.EmailAttributeName = "email:primary"
+	}
+	if trimStr(idp.AuthUrl) == "" {
+		idp.AuthUrl = idp.Issuer + "/dex/auth"
+	}
+	if trimStr(idp.TokenUrl) == "" {
+		idp.TokenUrl = idp.Issuer + "/dex/token"
+	}
+	if trimStr(idp.ApiUrl) == "" {
+		idp.ApiUrl = idp.Issuer + "/dex/api"
 	}
 
-	if trimStr(cr.Spec.Sso.Idp.IdTokenAttributeName) == "" {
-		cr.Spec.Sso.Idp.IdTokenAttributeName = "id_token"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.EmailAttributePath) == "" {
-		cr.Spec.Sso.Idp.EmailAttributePath = "email"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.RoleAttributeName) == "" {
-		cr.Spec.Sso.Idp.RoleAttributeName = "groups"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.OrgAttributeName) == "" {
-		cr.Spec.Sso.Idp.OrgAttributeName = "groups"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.LoginAttributePath) == "" {
-		cr.Spec.Sso.Idp.LoginAttributePath = "preferred_username"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.NameAttributePath) == "" {
-		cr.Spec.Sso.Idp.NameAttributePath = "name"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.EmailAttributeName) == "" {
-		cr.Spec.Sso.Idp.EmailAttributeName = "email:primary"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.AuthUrl) == "" {
-		cr.Spec.Sso.Idp.AuthUrl = cr.Spec.Sso.Idp.Issuer + "/dex/auth"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.TokenUrl) == "" {
-		cr.Spec.Sso.Idp.TokenUrl = cr.Spec.Sso.Idp.Issuer + "/dex/token"
-	}
-
-	if trimStr(cr.Spec.Sso.Idp.ApiUrl) == "" {
-		cr.Spec.Sso.Idp.ApiUrl = cr.Spec.Sso.Idp.Issuer + "/dex/api"
-	}
-
-	vars.Idp = cr.Spec.Sso.Idp
+	// Export a concrete copy into vars for downstream use
+	vars.Idp = *idp
 
 	return nil
 }

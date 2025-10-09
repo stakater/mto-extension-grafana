@@ -33,6 +33,28 @@ rules:
 - apiGroups:
   - grafana.integreatly.org
   resources:
+  - grafanadatasources
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - grafana.integreatly.org
+  resources:
+  - grafanadatasources/finalizers
+  - grafanadatasources/status
+  - grafanas/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - grafana.integreatly.org
+  resources:
   - grafanas
   verbs:
   - create
@@ -41,15 +63,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - grafana.integreatly.org
-  - telemetry.tenantoperator.stakater.com
-  resources:
-  - grafanas/status
-  verbs:
-  - get
-  - patch
-  - update
 - apiGroups:
   - telemetry.tenantoperator.stakater.com
   resources:
@@ -67,6 +80,14 @@ rules:
   resources:
   - grafanas/finalizers
   verbs:
+  - update
+- apiGroups:
+  - telemetry.tenantoperator.stakater.com
+  resources:
+  - grafanas/status
+  verbs:
+  - get
+  - patch
   - update
 - apiGroups:
   - tenantoperator.stakater.com

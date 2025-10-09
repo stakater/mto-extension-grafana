@@ -38,20 +38,43 @@ func NewGrafanaConfigReconciler(client client.Client) reconcilers.OperatorReconc
 	}
 }
 
-func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+func (r *GrafanaConfigReconciler) Reconcile(
+	ctx context.Context,
+	cr *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+	scheme *runtime.Scheme,
+	req ctrl.Request,
+) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaConfig")
+
+	// Only manage SSO here when mode is inline. Otherwise skip.
+	if cr.Spec.Sso.Mode != extv1alpha1.ClusterModeInline {
+		log.V(1).Info("SSO mode is not 'inline'; skipping GrafanaConfig stage", "mode", cr.Spec.Sso.Mode)
+		return metav1.ConditionTrue, nil
+	}
+
+	// Find the backing Grafana instance (kept for completeness; not strictly needed for the HTTP call)
 	grafana := &grafanav1beta1.Grafana{}
-	err := findGrafanaInstance(ctx, r.client, cr, grafana)
-	if err != nil {
+	if err := findGrafanaInstance(ctx, r.client, cr, grafana); err != nil {
 		log.V(1).Error(err, "failed to find Grafana resource, there is no reason to continue")
 		return metav1.ConditionFalse, err
 	}
 
-	if err = getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	// Initialize API client (includes health check in your implementation)
+	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+		log.Error(err, "failed to initialize Grafana API client")
 		return metav1.ConditionFalse, err
 	}
 
+	// Apply/read SSO settings. If endpoint is missing (e.g., OSS or no fixture), do not fail the stage.
 	if err := r.ssoSettings(ctx, cr, vars); err != nil {
+		// Treat HTTP 404 as non-fatal
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "status 404") || strings.Contains(msg, "not found") {
+			log.V(1).Info("SSO settings endpoint not found; continuing without remote SSO sync")
+			return metav1.ConditionTrue, nil
+		}
+		log.Error(err, "failed to sync SSO settings")
 		return metav1.ConditionFalse, err
 	}
 

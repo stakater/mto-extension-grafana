@@ -207,7 +207,7 @@ func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, client client.Cl
 func GetInstallationStages() []extv1alpha1.OperatorStageName {
 	return []extv1alpha1.OperatorStageName{
 		extv1alpha1.OperatorStageOperatorConfig,
-		extv1alpha1.OperatorStageGrafanaConfig,
+		//extv1alpha1.OperatorStageGrafanaConfig,
 		extv1alpha1.OperatorStageOrganisations,
 		extv1alpha1.OperatorStageSyncDatasources,
 		extv1alpha1.OperatorStageSyncDashboards,

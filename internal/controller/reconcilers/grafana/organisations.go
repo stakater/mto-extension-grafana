@@ -2,6 +2,7 @@ package grafana
 
 import (
 	"context"
+	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -34,6 +35,12 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err
 	}
+	// avoid nil deref if getApiClient returned nil err but didn't set the client
+	if r.apiClient == nil {
+		err := fmt.Errorf("api client is nil after getApiClient; cannot proceed")
+		log.Error(err, "invalid api client")
+		return metav1.ConditionFalse, err
+	}
 
 	mappings, err := getTenantsAndOrgs(ctx, r.client, r.apiClient)
 	if err != nil {
@@ -57,13 +64,9 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 			continue
 		}
 		if mapping.Status == extv1alpha1.TenantOrgStatusActive {
-			// Organization already exists
 			continue
 		}
-		// Create organization
-		orgPayload := map[string]any{
-			"name": mapping.Name,
-		}
+		orgPayload := map[string]any{"name": mapping.Name}
 		resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
 		if err != nil {
 			return metav1.ConditionFalse, err

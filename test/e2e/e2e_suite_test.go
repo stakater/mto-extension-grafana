@@ -17,7 +17,9 @@ limitations under the License.
 package e2e
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -32,11 +34,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
-// Expose these for specs
+// Exposed for specs
 var (
 	api         apiclient.Client
 	grafana     utils.Application
 	portForward testutils.K8SPortforward
+
+	pfReady bool // set to true once /api/health succeeds at least once
+)
+
+const (
+	grafanaExtManifestPath = "test/manifests/grafana-extension.yaml"
+	extNamespace           = "grafana-extension-system" // must match metadata.namespace in the manifest
+	extName                = "grafana-sample"
 )
 
 // Run e2e tests using the Ginkgo runner.
@@ -47,79 +57,72 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
+	// Logger to Ginkgo
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
+	// Assume operator + instance are already installed by Makefile
 	grafana = utils.NewGrafanaInstance()
 
-	By("creating grafana operator namespace")
-	Expect(testutils.CreateGrafanaOperatorNamespace()).To(Succeed())
-
-	By("asserting grafana namespace does not exist yet")
-	var namespaces []string
-	res, err := testutils.NewK8SCli().
-		Get("ns", "").
-		WithFormat("jsonpath", "range .items[*]", ".metadata.name", "\"\\n\"", "end").
-		Do()
-	Expect(err).ToNot(HaveOccurred())
-	err = res.Object(&namespaces)
-	Expect(err).ToNot(HaveOccurred())
-	Expect(namespaces).ShouldNot(ContainElement(grafana.GetNamespace()))
-
-	By("creating grafana namespace")
-	_, err = testutils.NewK8SCli().Create("ns", grafana.GetNamespace()).Do()
-	Expect(err).NotTo(HaveOccurred())
-
-	By("installing Grafana Operator")
-	Expect(testutils.InstallGrafanaOperator()).To(Succeed())
-
-	By("creating a Grafana instance")
-	Expect(testutils.InstallGrafana()).To(Succeed())
-
-	By("waiting for Grafana service to be up")
-	_, err = testutils.NewK8SCli().
-		Wait("service", grafana.GetName()+"-service").
-		For("jsonpath={.status.loadBalancer}").
-		InNamespace(grafana.GetNamespace()).
-		WithTimeout(5 * time.Minute).
-		Do()
-	Expect(err).NotTo(HaveOccurred())
-
-	By("setting up API client from admin Secret")
+	By("fetching admin credentials from Secret (created by operator)")
 	secret, err := testutils.GetSecret(grafana.GetSecretName(), grafana.GetNamespace())
-	Expect(err).NotTo(HaveOccurred())
-	Expect(secret.Data[utils.GrafanaAdminUserKey]).NotTo(BeEmpty())
-	Expect(secret.Data[utils.GrafanaAdminPasswordKey]).NotTo(BeEmpty())
+	Expect(err).ToNot(HaveOccurred(), "admin Secret must exist in %s", grafana.GetNamespace())
+	Expect(secret.Data[utils.GrafanaAdminUserKey]).NotTo(BeEmpty(), "GF_SECURITY_ADMIN_USER missing")
+	Expect(secret.Data[utils.GrafanaAdminPasswordKey]).NotTo(BeEmpty(), "GF_SECURITY_ADMIN_PASSWORD missing")
+
+	By("constructing Grafana API client (localhost:13000 via port-forward)")
 	api = apiclient.NewHTTPClient(
 		"http://127.0.0.1:13000",
 		string(secret.Data[utils.GrafanaAdminUserKey]),
 		string(secret.Data[utils.GrafanaAdminPasswordKey]),
 	)
 
-	By("starting port-forward for Grafana instance")
+	By("starting port-forward to Grafana service")
 	portForward = testutils.NewK8SPortforward(
 		"service/"+grafana.GetName()+"-service",
 		grafana.GetNamespace(),
-		13000,
-		grafana.GetServicePort(),
+		13000,                    // local port
+		grafana.GetServicePort(), // remote service port (usually 3000)
 	)
+	// Start is async/best-effort in our helper; don't assume readiness here.
 	portForward.Start()
+
+	By("waiting for Grafana API to become reachable via port-forward")
+	ctx := context.Background()
+	Eventually(func(g Gomega) {
+		// Poll /api/health until it succeeds; tolerate transient connection errors while PF settles.
+		_, err := api.GetHealth(ctx)
+		if err == nil {
+			pfReady = true
+		}
+		g.Expect(err).NotTo(HaveOccurred())
+	}).WithTimeout(90*time.Second).
+		WithPolling(2*time.Second).
+		Should(Succeed(), "Grafana /api/health should become reachable on 127.0.0.1:13000")
+
+	By("applying the Grafana Extension CR (telemetry.tenantoperator.stakater.com/v1alpha1, kind Grafana)")
+	cmd := exec.Command("kubectl", "apply", "-f", grafanaExtManifestPath)
+	_, err = testutils.Run(cmd)
+	Expect(err).NotTo(HaveOccurred(), "kubectl apply failed for %s", grafanaExtManifestPath)
+
+	By("waiting for the Grafana Extension CR to exist")
+	Eventually(func() error {
+		// Use the plural GVR form to avoid Kind registration issues.
+		_, err := testutils.NewK8SCli().
+			Get("grafanas.telemetry.tenantoperator.stakater.com", extName).
+			InNamespace(extNamespace).
+			Do()
+		return err
+	}).WithTimeout(60*time.Second).
+		WithPolling(2*time.Second).
+		Should(Succeed(), "expected Grafana extension CR %s/%s to be created", extNamespace, extName)
 })
 
 var _ = AfterSuite(func() {
-	if portForward != nil {
+	// No cluster teardown here; handled by Makefile if needed.
+	if portForward != nil && pfReady {
 		By("stopping port-forward for Grafana instance")
+		// Be defensive: avoid panicking if the helper has nil internals.
+		defer func() { _ = recover() }()
 		_ = portForward.Stop()
 	}
-
-	By("deleting Grafana instance")
-	testutils.UninstallGrafana()
-
-	By("uninstalling Grafana operator")
-	testutils.UninstallGrafanaOperator()
-
-	By("deleting grafana namespace")
-	_, _ = testutils.NewK8SCli().Delete("ns", grafana.GetNamespace()).Do()
-
-	By("deleting grafana operator namespace")
-	_ = testutils.DeleteGrafanaOperatorNamespace()
 })

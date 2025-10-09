@@ -156,7 +156,7 @@ deploy: manifests kustomize cluster load-image install-dependencies install
 		$(KUBECTL) -n $(OPERATOR_NS) rollout status deployment/$(OPERATOR_NAME)-controller-manager --timeout=300s
 
 .PHONY: install-dependencies
-install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana
+install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance
 
 .PHONY: post-e2e-test
 #post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
@@ -406,29 +406,61 @@ install-gateway:
 uninstall-gateway:
 	$(call k8s-tool,delete,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
 
-GRAFANA_NS         ?= grafana
-GRAFANA_CHART      ?= grafana/grafana
-GRAFANA_VERSION    ?= 8.6.0
-GRAFANA_PORT       ?= 3000
-GRAFANA_ADMIN_USER ?= admin
-GRAFANA_ADMIN_PASS ?= admin
+GRAFANA_OPERATOR_NS        ?= grafana-operator
+GRAFANA_OPERATOR_RELEASE   ?= grafana-operator
+GRAFANA_OPERATOR_REPO_NAME ?= grafana
+GRAFANA_OPERATOR_REPO_URL  ?= https://grafana.github.io/helm-charts
+GRAFANA_OPERATOR_CHART     ?= $(GRAFANA_OPERATOR_REPO_NAME)/grafana-operator
+GRAFANA_OPERATOR_VERSION   ?= v5.19.4
 
-.PHONY: install-grafana
-install-grafana:
-	@echo "Installing Grafana..."
+# ===== Grafana Operator =====
+GRAFANA_OPERATOR_NS        ?= grafana-operator
+GRAFANA_OPERATOR_RELEASE   ?= grafana-operator
+GRAFANA_OPERATOR_REPO_NAME ?= grafana
+GRAFANA_OPERATOR_REPO_URL  ?= https://grafana.github.io/helm-charts
+GRAFANA_OPERATOR_CHART     ?= $(GRAFANA_OPERATOR_REPO_NAME)/grafana-operator
+GRAFANA_OPERATOR_VERSION   ?= v5.19.4
+
+.PHONY: install-grafana-operator
+install-grafana-operator:
+	@echo "Installing Grafana Operator..."
 	@set -e; \
 	$(HELM) repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true; \
 	$(HELM) repo update >/dev/null; \
+	$(KUBECTL) get ns $(GRAFANA_OPERATOR_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_OPERATOR_NS); \
+	CHART_VERSION_FLAG=""; if [ -n "$(GRAFANA_OPERATOR_VERSION)" ]; then CHART_VERSION_FLAG="--version $(GRAFANA_OPERATOR_VERSION)"; fi; \
+	$(HELM) upgrade --install $(GRAFANA_OPERATOR_RELEASE) grafana/grafana-operator \
+	  --namespace $(GRAFANA_OPERATOR_NS) $$CHART_VERSION_FLAG; \
+	echo "Waiting for Grafana Operator CRDs..."; \
+	for base in grafanas grafanadashboards grafanadatasources grafanafolders; do \
+	  CRD_NAME=$$($(KUBECTL) get crd -o name | grep -E "/$$base\.(grafana\.)?integreatly\.org$$" || true); \
+	  if [ -z "$$CRD_NAME" ]; then echo "Expected CRD $$base.(grafana.)?integreatly.org not found"; exit 1; fi; \
+	  $(KUBECTL) wait --for=condition=Established $$CRD_NAME --timeout=180s; \
+	done; \
+	echo "Waiting for operator deployment..."; \
+	DEPLOY_NAME=$$($(KUBECTL) -n $(GRAFANA_OPERATOR_NS) get deploy -l app.kubernetes.io/name=grafana-operator -o jsonpath='{.items[0].metadata.name}'); \
+	if [ -z "$$DEPLOY_NAME" ]; then DEPLOY_NAME="$(GRAFANA_OPERATOR_RELEASE)-controller-manager"; fi; \
+	$(KUBECTL) -n $(GRAFANA_OPERATOR_NS) rollout status deploy/$$DEPLOY_NAME --timeout=300s; \
+	echo "Grafana Operator installed."
+
+# ===== Grafana instance via CR =====
+GRAFANA_NS        ?= telemetry
+GRAFANA_NAME      ?= grafana
+# Path your test helper resolves to (GetManifestsDir()/grafana.yaml). Adjust if needed.
+GRAFANA_CR_FILE   ?= test/manifests/grafana.yaml
+
+.PHONY: install-grafana-instance
+install-grafana-instance:
+	@echo "Applying Grafana CR: $(GRAFANA_CR_FILE)"
+	@set -e; \
 	$(KUBECTL) get ns $(GRAFANA_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_NS); \
-	$(HELM) upgrade --install grafana $(GRAFANA_CHART) \
-	  --namespace $(GRAFANA_NS) --version $(GRAFANA_VERSION) \
-	  --set adminUser=$(GRAFANA_ADMIN_USER) \
-	  --set adminPassword=$(GRAFANA_ADMIN_PASS) \
-	  --set service.type=ClusterIP \
-	  --set persistence.enabled=false; \
-	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/grafana --timeout=300s; \
-	echo "Grafana installed."
-	echo "Grafana in-cluster URL: http://grafana.$(GRAFANA_NS).svc.cluster.local:$(GRAFANA_PORT)"
+	$(KUBECTL) apply -n $(GRAFANA_NS) -f $(GRAFANA_CR_FILE); \
+	echo "Waiting for deployment $(GRAFANA_NAME)-deployment creation..."; \
+	$(KUBECTL) -n $(GRAFANA_NS) wait --for=create deployment/$(GRAFANA_NAME)-deployment --timeout=300s; \
+	echo "Waiting for deployment $(GRAFANA_NAME)-deployment Available..."; \
+	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$(GRAFANA_NAME)-deployment --timeout=300s; \
+	echo "Grafana is ready."
+
 
 ifndef CI
 KUBECTL_OUTPUT_REDIRECT = > /dev/null

@@ -1,0 +1,98 @@
+package e2e
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
+)
+
+var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
+	const (
+		tenantFile = "test/manifests/tenant-mytenant.yaml"
+		tenantName = "mytenant"
+	)
+
+	var (
+		ctx    = context.Background()
+		k8sCli = testutils.NewK8SCli()
+	)
+
+	// helper: find org by name via Grafana API
+	orgByName := func(name string) (exists bool, id int, err error) {
+		orgs, err := api.GetAllOrganizations(ctx)
+		if err != nil {
+			return false, 0, err
+		}
+		for _, o := range orgs {
+			if o != nil && o.Name == name {
+				return true, o.Id, nil
+			}
+		}
+		return false, 0, nil
+	}
+
+	BeforeAll(func() {
+		// Sanity: Grafana must be reachable (port-forward started in BeforeSuite)
+		_, err := api.GetHealth(ctx)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("creates an org when a matching Tenant is created, and deletes it on Tenant removal", func() {
+		// Ensure clean start (best-effort delete Tenant & ignore errors)
+		_, _ = k8sCli.Delete("tenant", tenantName).Do()
+		Eventually(func() bool {
+			ok, _, _ := orgByName(tenantName)
+			return !ok
+		}).WithTimeout(30*time.Second).WithPolling(2*time.Second).Should(BeTrue(), "org should not exist before the test")
+
+		By("applying the Tenant manifest")
+		// Using kubectl to apply the YAML so we exercise the CRD as it is.
+		// TODO(you): replace with your testutils helper if you have an ApplyFile wrapper.
+		cmd := exec.Command("kubectl", "apply", "-f", repoRelative(tenantFile))
+		out, err := cmd.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), "kubectl apply failed: %s", string(out))
+
+		By("eventually seeing the org in Grafana")
+		Eventually(func(g Gomega) {
+			ok, id, e := orgByName(tenantName)
+			g.Expect(e).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected Grafana org %q to be created", tenantName)
+			g.Expect(id).NotTo(Equal(1), "should not be the default 'Main org.' (ID 1)")
+		}).WithTimeout(90 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+
+		By("deleting the Tenant")
+		_, err = k8sCli.Delete("tenant", tenantName).Do()
+		Expect(err).NotTo(HaveOccurred())
+
+		By("eventually seeing the org removed from Grafana")
+		Eventually(func(g Gomega) {
+			ok, _, e := orgByName(tenantName)
+			g.Expect(e).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeFalse(), "expected Grafana org %q to be deleted", tenantName)
+		}).WithTimeout(120 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+	})
+})
+
+func repoRelative(p string) string {
+	// Try as given (works if CWD=repo root)
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+
+	// Try relative to this test file’s dir (works if CWD is anything)
+	_, file, _, _ := runtime.Caller(0)                // this source file
+	alt := filepath.Join(filepath.Dir(file), "..", p) // e2e/.. = repo root
+	if _, err := os.Stat(alt); err == nil {
+		return alt
+	}
+
+	panic("cannot find path: " + p)
+}

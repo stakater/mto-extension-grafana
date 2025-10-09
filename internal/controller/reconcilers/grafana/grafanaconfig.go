@@ -61,7 +61,7 @@ func (r *GrafanaConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) error {
 
 	log := logf.FromContext(ctx).WithName("ssoSettings")
-	ssoSettings, err := r.apiClient.GetSsoSettings(ctx, "saml")
+	ssoSettings, err := r.apiClient.GetSsoSettings(ctx, "generic_oauth")
 	if err != nil {
 		return err
 	}

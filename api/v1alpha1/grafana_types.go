@@ -211,6 +211,7 @@ type TenantRoleMapping struct {
 type ScaffoldingSpec struct {
 	// +optional
 	// +default="OnAnnotation"
+	// +kubebuilder:validation:Enum=OnAnnotation;Always;Never;OnLabel
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Scaffolding Mode"
 	Mode ScaffoldingModeType `json:"mode,omitempty"`
 	// Annotations to add help with how resources are provisioned to organisations/tenants.
@@ -226,8 +227,7 @@ type GrafanaSpec struct {
 	Sso SsoSpec `json:"sso,omitempty"`
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	TenantRoleMapping TenantRoleMapping `json:"tenantRoleMapping,omitempty"`
-	// +kubebuilder:validation:Enum=OnAnnotation;Always;Never;OnLabel
-	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:OnAnnotation","urn:alm:descriptor:com.tectonic.ui:select:Always","urn:alm:descriptor:com.tectonic.ui:select:Never","urn:alm:descriptor:com.tectonic.ui:select:OnLabel"},displayName="Scaffolding Mode"
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	Scaffolding ScaffoldingSpec `json:"scaffolding,omitempty"`
 	// +optional
 	// +default="Delete"

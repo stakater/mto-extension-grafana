@@ -48,11 +48,6 @@ spec:
                 type: string
               scaffolding:
                 description: Additional configuration for scaffolding resources.
-                enum:
-                - OnAnnotation
-                - Always
-                - Never
-                - OnLabel
                 properties:
                   annotations:
                     additionalProperties:
@@ -63,6 +58,11 @@ spec:
                   mode:
                     default: OnAnnotation
                     description: Mode for scaffolding resources.
+                    enum:
+                    - OnAnnotation
+                    - Always
+                    - Never
+                    - OnLabel
                     type: string
                 type: object
               server:

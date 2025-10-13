@@ -1,25 +1,15 @@
-/*
-Copyright 2025 Stakater.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
 package e2e
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
+	"runtime"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,22 +24,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
-// Exposed for specs
 var (
-	api         apiclient.Client
-	grafana     utils.Application
-	portForward testutils.K8SPortforward
+	api     apiclient.Client
+	grafana utils.Application
 
-	pfReady bool // set to true once /api/health succeeds at least once
+	pf struct {
+		cmd       *exec.Cmd
+		cancel    context.CancelFunc
+		drainWg   sync.WaitGroup
+		lastLines bytes.Buffer // ring-ish buffer for last ~few KB of logs (not printed; for local debug)
+	}
 )
 
 const (
 	grafanaExtManifestPath = "test/manifests/grafana-extension.yaml"
-	extNamespace           = "grafana-extension-system" // must match metadata.namespace in the manifest
+	extNamespace           = "grafana-extension-system"
 	extName                = "grafana-sample"
 )
 
-// Run e2e tests using the Ginkgo runner.
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting grafana-tenant-extension suite\n")
@@ -57,10 +49,8 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	// Logger to Ginkgo
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
-	// Assume operator + instance are already installed by Makefile
 	grafana = utils.NewGrafanaInstance()
 
 	By("fetching admin credentials from Secret (created by operator)")
@@ -76,37 +66,120 @@ var _ = BeforeSuite(func() {
 		string(secret.Data[utils.GrafanaAdminPasswordKey]),
 	)
 
-	By("starting port-forward to Grafana service")
-	portForward = testutils.NewK8SPortforward(
-		"service/"+grafana.GetName()+"-service",
-		grafana.GetNamespace(),
-		13000,                    // local port
-		grafana.GetServicePort(), // remote service port (usually 3000)
-	)
-	// Start is async/best-effort in our helper; don't assume readiness here.
-	portForward.Start()
+	By("starting kubectl port-forward (draining stdout/stderr to avoid I/O hang)")
+	startPF := func() error {
+		ctx, cancel := context.WithCancel(context.Background())
+		pf.cancel = cancel
 
-	By("waiting for Grafana API to become reachable via port-forward")
+		args := []string{
+			"-n", grafana.GetNamespace(),
+			"port-forward",
+			"service/" + grafana.GetName() + "-service",
+			fmt.Sprintf("%d:%d", 13000, grafana.GetServicePort()),
+			"--address=127.0.0.1",
+		}
+		cmd := exec.CommandContext(ctx, "kubectl", args...)
+		// Put kubectl in its own process group so we can kill the whole thing.
+		if runtime.GOOS != "windows" {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		}
+
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			return err
+		}
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			cancel()
+			return err
+		}
+		// Do not attach stdin.
+		// cmd.Stdin = nil
+
+		if err := cmd.Start(); err != nil {
+			cancel()
+			return err
+		}
+		pf.cmd = cmd
+
+		// Drain function: read lines and keep only a small tail in memory.
+		drain := func(r io.Reader) {
+			defer pf.drainWg.Done()
+			sc := bufio.NewScanner(r)
+			// set a large enough buf to avoid token too long on occasional bursts
+			const max = 256 * 1024
+			buf := make([]byte, 64*1024)
+			sc.Buffer(buf, max)
+			for sc.Scan() {
+				line := sc.Bytes()
+				// keep last ~4KB in buffer for debugging (not printed)
+				if pf.lastLines.Len() > 4096 {
+					pf.lastLines.Reset()
+				}
+				pf.lastLines.Write(line)
+				pf.lastLines.WriteByte('\n')
+			}
+			_ = sc.Err() // ignore; we only drain
+		}
+
+		pf.drainWg.Add(2)
+		go drain(stdout)
+		go drain(stderr)
+
+		// Reap in background so Wait() later returns immediately if already exited.
+		go func() { _ = cmd.Wait() }()
+		return nil
+	}
+
+	stopPF := func() {
+		// Idempotent
+		if pf.cancel != nil {
+			pf.cancel()
+		}
+		// Send kill to process group to ensure tunnels die.
+		if pf.cmd != nil && pf.cmd.Process != nil && runtime.GOOS != "windows" {
+			_ = syscall.Kill(-pf.cmd.Process.Pid, syscall.SIGKILL) // -pid = group
+		} else if pf.cmd != nil && pf.cmd.Process != nil {
+			_ = pf.cmd.Process.Kill()
+		}
+		// Wait for pipes to drain to close.
+		pf.drainWg.Wait()
+		if pf.cmd != nil {
+			_ = pf.cmd.Wait()
+		}
+		pf.cmd = nil
+		pf.cancel = nil
+	}
+
+	// Always tear down, even on failures/timeouts.
+	DeferCleanup(stopPF)
+
+	Expect(startPF()).To(Succeed())
+
+	By("waiting for Grafana /api/health via 127.0.0.1:13000")
 	ctx := context.Background()
 	Eventually(func(g Gomega) {
-		// Poll /api/health until it succeeds; tolerate transient connection errors while PF settles.
 		_, err := api.GetHealth(ctx)
-		if err == nil {
-			pfReady = true
+		// If kubectl died immediately, surface that quickly:
+		if pf.cmd != nil {
+			if errWait := pf.cmd.ProcessState; errWait != nil && errWait.Exited() {
+				g.Expect(fmt.Errorf("kubectl port-forward exited early")).ToNot(HaveOccurred(),
+					"kubectl PF died; last lines:\n%s", pf.lastLines.String())
+			}
 		}
 		g.Expect(err).NotTo(HaveOccurred())
 	}).WithTimeout(90*time.Second).
 		WithPolling(2*time.Second).
-		Should(Succeed(), "Grafana /api/health should become reachable on 127.0.0.1:13000")
+		Should(Succeed(), "Grafana /api/health should be reachable at 127.0.0.1:13000")
 
-	By("applying the Grafana Extension CR (telemetry.tenantoperator.stakater.com/v1alpha1, kind Grafana)")
+	By("applying the Grafana Extension CR")
 	cmd := exec.Command("kubectl", "apply", "-f", grafanaExtManifestPath)
 	_, err = testutils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred(), "kubectl apply failed for %s", grafanaExtManifestPath)
 
 	By("waiting for the Grafana Extension CR to exist")
 	Eventually(func() error {
-		// Use the plural GVR form to avoid Kind registration issues.
 		_, err := testutils.NewK8SCli().
 			Get("grafanas.telemetry.tenantoperator.stakater.com", extName).
 			InNamespace(extNamespace).
@@ -115,14 +188,4 @@ var _ = BeforeSuite(func() {
 	}).WithTimeout(60*time.Second).
 		WithPolling(2*time.Second).
 		Should(Succeed(), "expected Grafana extension CR %s/%s to be created", extNamespace, extName)
-})
-
-var _ = AfterSuite(func() {
-	// No cluster teardown here; handled by Makefile if needed.
-	if portForward != nil && pfReady {
-		By("stopping port-forward for Grafana instance")
-		// Be defensive: avoid panicking if the helper has nil internals.
-		defer func() { _ = recover() }()
-		_ = portForward.Stop()
-	}
 })

@@ -28,6 +28,7 @@ func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconc
 	}
 }
 
+// todo: note no reconciliation of drift beyond create/delete
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 

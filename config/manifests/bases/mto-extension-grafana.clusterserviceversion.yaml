@@ -1,0 +1,281 @@
+apiVersion: operators.coreos.com/v1alpha1
+kind: ClusterServiceVersion
+metadata:
+  annotations:
+    alm-examples: '[]'
+    capabilities: Basic Install
+  name: mto-extension-grafana.v0.0.0
+  namespace: placeholder
+spec:
+  apiservicedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - description: Grafana is the Schema for the Grafana Extensions API.
+      displayName: Grafana Extension
+      kind: Grafana
+      name: grafanas.telemetry.tenantoperator.stakater.com
+      specDescriptors:
+      - displayName: Deletion Policy
+        path: deletionPolicy
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:Delete
+        - urn:alm:descriptor:com.tectonic.ui:select:Orphan
+      - displayName: Scaffolding
+        path: scaffolding
+      - description: Annotations to add help with how resources are provisioned to
+          organisations/tenants.
+        displayName: Namespace Annotations
+        path: scaffolding.annotations
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - displayName: Scaffolding Mode
+        path: scaffolding.mode
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - displayName: Server
+        path: server
+      - displayName: Sso
+        path: sso
+      - description: |-
+          Inline IdP configuration. Present only when mode == 'inline'.
+          NOTE: pointer so it can be truly omitted; avoids empty object {} that triggers CRD "required" validation.
+        displayName: Idp
+        path: sso.idp
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:inline
+      - displayName: Api Url
+        path: sso.idp.apiUrl
+      - description: Name of the key to use for user email lookup within the attributes
+          map of OAuth2 ID token.
+        displayName: Auth Url
+        path: sso.idp.authUrl
+      - description: Client Id for OIDC/OAuth2
+        displayName: Client ID
+        path: sso.idp.clientId
+      - description: Client Secret for OIDC/OAuth2
+        displayName: Client Secret
+        path: sso.idp.clientSecret
+      - description: |-
+          JMESPath expression to use for user email lookup from the user information.
+          By default, searches for email under `email:primary` key.
+        displayName: Email Attribute Name
+        path: sso.idp.emailAttributeName
+      - description: |-
+          JMESPath expression to use for user login lookup from the user ID token.
+          Defaults to `email`, `attributes` (see `EmailAttributeName`) or `upn` field of the OAuth2 ID token.
+        displayName: Email Attribute Path
+        path: sso.idp.emailAttributePath
+      - description: The name of the key used to extract the ID token from the returned
+          OAuth2 token.
+        displayName: Id Token Attribute Name
+        path: sso.idp.idTokenAttributeName
+      - description: URL to OIDC provider
+        displayName: Issuer
+        path: sso.idp.issuer
+      - description: |-
+          JMESPath expression to use for user name lookup from the user ID token.
+          Defaults to `login` or `username` field of the OAuth2 ID token.
+        displayName: Login Attribute Path
+        path: sso.idp.loginAttributePath
+      - description: |-
+          JMESPath expression to use for user full name lookup from the user ID token.
+          Defaults to `name` or `display_name` field of the OAuth2 ID token.
+        displayName: Name Attribute Path
+        path: sso.idp.nameAttributePath
+      - description: |-
+          JMESPath expression to use for user organisation lookup from the user information.
+          Usually either `groups` or `roles` depending on provider.
+        displayName: Org Attribute Name
+        path: sso.idp.orgAttributeName
+      - description: Public acccessible URL to Grafana instance with the appended
+          path `/login/generic_oauth`
+        displayName: Redirect URI
+        path: sso.idp.redirectUri
+      - description: |-
+          JMESPath expression to use for user role lookup from the user information.
+          Usually either `groups` or `roles` depending on provider.
+        displayName: Role Attribute Name
+        path: sso.idp.roleAttributeName
+      - description: List of comma- or space-separated OAuth2 scopes.
+        displayName: Scope
+        path: sso.idp.scope
+      - displayName: Token Url
+        path: sso.idp.tokenUrl
+      - displayName: SSO Mode
+        path: sso.mode
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:secret
+        - urn:alm:descriptor:com.tectonic.ui:select:inline
+        - urn:alm:descriptor:com.tectonic.ui:select:disabled
+      - description: |-
+          Reference to a Kubernetes secret within **the same namespace as the extension**
+          containing the configuration when mode is set to 'secret'.
+        displayName: Secret Ref
+        path: sso.secretRef
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes:Secret
+        - urn:alm:descriptor:com.tectonic.ui:fieldDependency:sso.mode:secret
+      - description: Name of the secret containing Grafana authentication details
+        displayName: Name
+        path: sso.secretRef.name
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes:Secret
+      - displayName: Tenant Role Mapping
+        path: tenantRoleMapping
+      - description: Admin is where you assign which users that shall receive the
+          Grafana 'GrafanaAdmin' role.
+        displayName: Server Admin Role Mapping
+        path: tenantRoleMapping.admin
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - description: The Grafana role to assign to users with this Tenant Operator
+          role.
+        displayName: Grafana Role
+        path: tenantRoleMapping.admin.grafanaRole
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:grafanaadmin
+        - urn:alm:descriptor:com.tectonic.ui:select:admin
+        - urn:alm:descriptor:com.tectonic.ui:select:editor
+        - urn:alm:descriptor:com.tectonic.ui:select:viewer
+        - urn:alm:descriptor:com.tectonic.ui:select:none
+      - description: |-
+          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+          The pattern supports Go templating and the following variables are available:
+          - `{{ .Tenant }}`: The tenant name.
+          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+        displayName: Role Mapping Pattern
+        path: tenantRoleMapping.admin.pattern
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - description: The Grafana role to assign to users with this Tenant Operator
+          role.
+        displayName: Grafana Role
+        path: tenantRoleMapping.editor.grafanaRole
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:grafanaadmin
+        - urn:alm:descriptor:com.tectonic.ui:select:admin
+        - urn:alm:descriptor:com.tectonic.ui:select:editor
+        - urn:alm:descriptor:com.tectonic.ui:select:viewer
+        - urn:alm:descriptor:com.tectonic.ui:select:none
+      - description: |-
+          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+          The pattern supports Go templating and the following variables are available:
+          - `{{ .Tenant }}`: The tenant name.
+          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+        displayName: Role Mapping Pattern
+        path: tenantRoleMapping.editor.pattern
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - displayName: Fallback Strategy
+        path: tenantRoleMapping.fallback
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:deny
+        - urn:alm:descriptor:com.tectonic.ui:select:allow
+        - urn:alm:descriptor:com.tectonic.ui:select:viewer
+        - urn:alm:descriptor:com.tectonic.ui:select:editor
+        - urn:alm:descriptor:com.tectonic.ui:select:admin
+      - description: The Grafana role to assign to users with this Tenant Operator
+          role.
+        displayName: Grafana Role
+        path: tenantRoleMapping.owner.grafanaRole
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:grafanaadmin
+        - urn:alm:descriptor:com.tectonic.ui:select:admin
+        - urn:alm:descriptor:com.tectonic.ui:select:editor
+        - urn:alm:descriptor:com.tectonic.ui:select:viewer
+        - urn:alm:descriptor:com.tectonic.ui:select:none
+      - description: |-
+          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+          The pattern supports Go templating and the following variables are available:
+          - `{{ .Tenant }}`: The tenant name.
+          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+        displayName: Role Mapping Pattern
+        path: tenantRoleMapping.owner.pattern
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - displayName: Tie Break Strategy
+        path: tenantRoleMapping.tieBreakStrategy
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:highest
+        - urn:alm:descriptor:com.tectonic.ui:select:lowest
+        - urn:alm:descriptor:com.tectonic.ui:select:deny
+      - description: The Grafana role to assign to users with this Tenant Operator
+          role.
+        displayName: Grafana Role
+        path: tenantRoleMapping.viewer.grafanaRole
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:grafanaadmin
+        - urn:alm:descriptor:com.tectonic.ui:select:admin
+        - urn:alm:descriptor:com.tectonic.ui:select:editor
+        - urn:alm:descriptor:com.tectonic.ui:select:viewer
+        - urn:alm:descriptor:com.tectonic.ui:select:none
+      - description: |-
+          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+          The pattern supports Go templating and the following variables are available:
+          - `{{ .Tenant }}`: The tenant name.
+          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+        displayName: Role Mapping Pattern
+        path: tenantRoleMapping.viewer.pattern
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      statusDescriptors:
+      - description: Conditions represent the latest available observations of the
+          Grafana Extension's state.
+        displayName: Conditions
+        path: conditions
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes.conditions
+      - description: |-
+          ObservedGeneration is the most recent generation observed for this Grafana Extension.
+          It corresponds to the Grafana Extension's generation, which is updated on mutation by the API Server.
+        displayName: Observed Generation
+        path: observedGeneration
+      - description: Phase represents the current phase of the Grafana Extension.
+        displayName: Phase
+        path: phase
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes.phase
+      - description: TenantStatus provides detailed status information for each tenant
+          managed by the Grafana Extension.
+        displayName: Tenant Status
+        path: tenantStatus
+      version: v1alpha1
+  description: MTO Extension for Grafana
+  displayName: MTO Extension Grafana
+  icon:
+  - base64data: ""
+    mediatype: ""
+  install:
+    spec:
+      deployments: null
+    strategy: ""
+  installModes:
+  - supported: false
+    type: OwnNamespace
+  - supported: false
+    type: SingleNamespace
+  - supported: false
+    type: MultiNamespace
+  - supported: true
+    type: AllNamespaces
+  keywords:
+  - Kubernetes
+  - OpenShift
+  - Grafana
+  - MTO
+  - Tenancy
+  links:
+  - name: Mto Extension Grafana
+    url: https://mto-extension-grafana.domain
+  maintainers:
+  - email: hello@stakater.com
+    name: Stakater
+  maturity: alpha
+  provider:
+    name: Stakater
+    url: https://stakater.com
+  version: 0.0.0

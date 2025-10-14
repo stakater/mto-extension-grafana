@@ -269,13 +269,18 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	$(KUSTOMIZE) build config/default > dist/install.yaml
 
 .PHONY: cluster
-cluster: kind ## Ensure Kind cluster exists.
-	@if ! $(KIND) get clusters | grep -q "^$(TEST_CLUSTER_NAME)"; then \
-		echo "Creating kind cluster '$(TEST_CLUSTER_NAME)'"; \
-		$(KIND) create cluster --name $(TEST_CLUSTER_NAME); \
-	else \
-		echo "Kind cluster '$(TEST_CLUSTER_NAME)' already exists"; \
-	fi
+cluster: ## Setup Kind cluster with specified action (default: cluster). Usage: make cluster ACTION=<action>
+	curl -sSL https://raw.githubusercontent.com/stakater/.github/refs/heads/main/.github/scripts/setup-kind-cluster.sh | \
+	TEST_CLUSTER_NAME=$(TEST_CLUSTER_NAME) \
+	IMG=$(IMG) \
+	CONTAINER_TOOL=$(CONTAINER_TOOL) \
+	KIND_VERSION=$(KIND_VERSION) \
+	LOCALBIN=$(LOCALBIN) \
+	OPERATOR_NAMESPACE=$(OPERATOR_NS) \
+	PULL_SECRET_NAME=saap-dockerconfigjson \
+	GHCR_USERNAME=$(GHCR_USERNAME) \
+	GHCR_TOKEN=$(GHCR_TOKEN) \
+	bash -s $(ACTION)
 
 .PHONY: kind
 kind: $(KIND)

@@ -153,39 +153,44 @@ deploy: manifests kustomize cluster load-image install-dependencies install
 	@bash -ceu '\
 	ns="$(OPERATOR_NS)"; \
 	dep="$(OPERATOR_NAME)-controller-manager"; \
-	echo ">>> Forcing a new ReplicaSet via annotation bump to ensure fresh rollout"; \
+	echo ">>> Ensuring a fresh rollout (annotation bump)"; \
 	$(KUBECTL) -n "$$ns" patch deploy/"$$dep" --type merge \
-	  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"rollout.ts\":\"$$(date +%s)\"}}}}}"; \
+	  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"rollout.ts\":\"$$(date +%s)\"}}}}}" || true; \
 	\
 	echo ">>> Waiting for rollout (90s fast path)…"; \
 	if ! $(KUBECTL) -n "$$ns" rollout status deploy/"$$dep" --timeout=90s; then \
-	  echo ">>> Rollout stalled; checking for terminating pods…"; \
-	  terming=\"$$( $(KUBECTL) -n \"$$ns\" get pod -l control-plane=controller-manager \
-	    -o jsonpath='"'"'{range .items[?(@.metadata.deletionTimestamp)]}{.metadata.name}{"\n"}{end}'"'"' || true )\"; \
-	  if [ -n "$$terming" ]; then \
-	    echo ">>> Forcing deletion of terminating pods:"; \
-	    echo "$$terming" | xargs -r $(KUBECTL) -n "$$ns" delete pod --force --grace-period=0 || true; \
-	  else \
-	    echo ">>> No terminating pods found."; \
-	  fi; \
-	  echo ">>> Retrying rollout (210s timeout)…"; \
+	  echo ">>> Rollout stalled — collecting debug info before restart"; \
+	  echo "---- Deployment describe ----"; \
+	  $(KUBECTL) -n "$$ns" describe deploy/"$$dep" || true; \
+	  echo "---- ReplicaSets ----"; \
+	  $(KUBECTL) -n "$$ns" get rs -l control-plane=controller-manager -o wide || true; \
+	  echo "---- Pods (wide) ----"; \
+	  $(KUBECTL) -n "$$ns" get pods -l control-plane=controller-manager -o wide || true; \
+	  echo "---- Pod events (recent 20) ----"; \
+	  $(KUBECTL) -n "$$ns" get events --sort-by=.lastTimestamp | tail -n 20 || true; \
+	  echo "---- Pod logs (last 50 lines, if any) ----"; \
+	  for p in $$( $(KUBECTL) -n "$$ns" get pods -l control-plane=controller-manager -o name 2>/dev/null ); do \
+	    echo "-- $$p --"; \
+	    $(KUBECTL) -n "$$ns" logs "$$p" --tail=50 2>/dev/null || true; \
+	  done; \
+	  echo ">>> End of debug info"; \
+	  \
+	  echo ">>> Performing clean restart (scale 0 → 1)…"; \
+	  $(KUBECTL) -n "$$ns" scale deploy/"$$dep" --replicas=0; \
+	  echo ">>> Waiting for pods to terminate…"; \
+	  for i in $$(seq 1 24); do \
+	    cnt="$$( $(KUBECTL) -n "$$ns" get pods -l control-plane=controller-manager --no-headers 2>/dev/null | wc -l | tr -d " " )"; \
+	    [ "$$cnt" = "0" ] && break; \
+	    sleep 5; \
+	  done; \
+	  echo ">>> Scaling deployment back up"; \
+	  $(KUBECTL) -n "$$ns" scale deploy/"$$dep" --replicas=1; \
+	  echo ">>> Retrying rollout (210s)…"; \
 	  $(KUBECTL) -n "$$ns" rollout status deploy/"$$dep" --timeout=210s; \
 	fi; \
 	\
 	echo ">>> Waiting for deployment availability…"; \
 	$(KUBECTL) -n "$$ns" wait --for=condition=Available deploy/"$$dep" --timeout=120s; \
-	\
-	# Optional: if you use admission webhooks, ensure the service endpoints are up before e2e starts \
-	webhook_svc="$$( $(KUBECTL) -n "$$ns" get svc -l control-plane=controller-manager -o name 2>/dev/null | head -n1 )"; \
-	if [ -n "$$webhook_svc" ]; then \
-	  echo ">>> Checking webhook service endpoints..."; \
-	  for i in $$(seq 1 12); do \
-	    if $(KUBECTL) -n "$$ns" get endpoints "$${webhook_svc#service/}" -o jsonpath='"'"'{.subsets[*].addresses[*].ip}'"'"' 2>/dev/null | grep -q .; then \
-	      echo ">>> Webhook endpoints ready."; break; \
-	    fi; \
-	    echo "waiting..."; sleep 5; \
-	  done; \
-	fi; \
 	\
 	echo ">>> Deployment $$dep successfully rolled out and ready."; \
 	'

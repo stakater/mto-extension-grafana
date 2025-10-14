@@ -25,6 +25,7 @@ import (
 
 // Cache provides caching functionality to reduce API calls
 type Cache struct {
+	// nolint:unused
 	mu            sync.RWMutex
 	organizations map[string]*CachedOrganizations
 	ttl           time.Duration

@@ -22,6 +22,11 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
+const (
+	datasourceTypeLoki     = "loki"
+	secureJsonHeaderPrefix = "httpHeaderValue"
+)
+
 type DatasourcesReconciler struct {
 	client    client.Client
 	apiClient api.Client
@@ -223,8 +228,8 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 		log.Error(err, "failed to get tenant header from datasource", "resource", source.Name)
 		return err
 	}
-	datasource.SecureJsonData["httpHeaderValue"+strconv.Itoa(headerId)] = org.Name
-	if datasource.Type == "loki" {
+	datasource.SecureJsonData[secureJsonHeaderPrefix+strconv.Itoa(headerId)] = org.Name
+	if datasource.Type == datasourceTypeLoki {
 		url := datasource.URL
 		url = filepath.Dir(filepath.Dir(url)) + "/" + org.Name + "/"
 		datasource.URL = url

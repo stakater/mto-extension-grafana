@@ -33,7 +33,7 @@ BUNDLE_METADATA_OPTS ?= $(BUNDLE_CHANNELS) $(BUNDLE_DEFAULT_CHANNEL)
 # This variable is used to construct full image tags for bundle and catalog images.
 #
 # For example, running 'make bundle-build bundle-push catalog-build catalog-push' will build and push both
-# telemetry.tenantoperator.stakater.com/grafana-tenant-extension-bundle:$VERSION and telemetry.tenantoperator.stakater.com/grafana-tenant-extension-catalog:$VERSION.
+# telemetry.tenantoperator.stakater.com/mto-extension-grafana-bundle:$VERSION and telemetry.tenantoperator.stakater.com/mto-extension-grafana-catalog:$VERSION.
 IMAGE_TAG_BASE ?= $(DOCKER_REPO_BASE)/$(OPERATOR_NAME)
 
 # BUNDLE_IMG defines the image:tag used for the bundle.
@@ -405,13 +405,6 @@ install-gateway:
 .PHONY: uninstall-gateway
 uninstall-gateway:
 	$(call k8s-tool,delete,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
-
-GRAFANA_OPERATOR_NS        ?= grafana-operator
-GRAFANA_OPERATOR_RELEASE   ?= grafana-operator
-GRAFANA_OPERATOR_REPO_NAME ?= grafana
-GRAFANA_OPERATOR_REPO_URL  ?= https://grafana.github.io/helm-charts
-GRAFANA_OPERATOR_CHART     ?= $(GRAFANA_OPERATOR_REPO_NAME)/grafana-operator
-GRAFANA_OPERATOR_VERSION   ?= v5.19.4
 
 # ===== Grafana Operator =====
 GRAFANA_OPERATOR_NS        ?= grafana-operator

@@ -171,30 +171,3 @@ func ValidateBasicAuth(username, password string) error {
 
 	return nil
 }
-
-// SanitizeLogMessage removes or masks sensitive information from log messages
-func SanitizeLogMessage(message string, sensitiveValues []string) string {
-	sanitized := message
-
-	for _, sensitive := range sensitiveValues {
-		if sensitive != "" && len(sensitive) > 0 {
-			// Replace sensitive values with masked version
-			masked := MaskString(sensitive)
-			sanitized = strings.ReplaceAll(sanitized, sensitive, masked)
-		}
-	}
-
-	return sanitized
-}
-
-// SecurityHeaders returns recommended security headers for HTTP responses
-func SecurityHeaders() map[string]string {
-	return map[string]string{
-		"X-Content-Type-Options":    "nosniff",
-		"X-Frame-Options":           "DENY",
-		"X-XSS-Protection":          "1; mode=block",
-		"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-		"Content-Security-Policy":   "default-src 'self'",
-		"Referrer-Policy":           "strict-origin-when-cross-origin",
-	}
-}

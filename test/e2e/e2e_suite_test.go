@@ -44,7 +44,7 @@ const (
 
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
-	_, _ = fmt.Fprintf(GinkgoWriter, "Starting grafana-tenant-extension suite\n")
+	_, _ = fmt.Fprintf(GinkgoWriter, "Starting mto-extension-grafana suite\n")
 	RunSpecs(t, "e2e suite")
 }
 

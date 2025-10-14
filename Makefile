@@ -78,7 +78,7 @@ SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
 TEST_CLUSTER_NAME ?= e2e-test-cluster
-ACTION ?= cluster
+ACTION ?= all
 
 .PHONY: all
 all: build

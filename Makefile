@@ -145,7 +145,7 @@ test-e2e:
 	go test ./test/e2e/ $(TEST_ARGS)
 
 .PHONY: deploy
-deploy: manifests kustomize cluster load-image install-dependencies install
+deploy: manifests kustomize cluster load-image pull-secret install-dependencies install
 	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
 	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
 	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
@@ -269,27 +269,18 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	$(KUSTOMIZE) build config/default > dist/install.yaml
 
 .PHONY: cluster
-cluster: ## Setup Kind cluster with specified action (default: cluster). Usage: make cluster ACTION=<action>
-	curl -sSL https://raw.githubusercontent.com/stakater/.github/refs/heads/main/.github/scripts/setup-kind-cluster.sh | \
-	TEST_CLUSTER_NAME=$(TEST_CLUSTER_NAME) \
-	IMG=$(IMG) \
-	CONTAINER_TOOL=$(CONTAINER_TOOL) \
-	KIND_VERSION=$(KIND_VERSION) \
-	LOCALBIN=$(LOCALBIN) \
-	OPERATOR_NAMESPACE=$(OPERATOR_NS) \
-	PULL_SECRET_NAME=saap-dockerconfigjson \
-	GHCR_USERNAME=$(GHCR_USERNAME) \
-	GHCR_TOKEN=$(GHCR_TOKEN) \
-	bash -s $(ACTION)
+cluster: kind ## Ensure Kind cluster exists.
+	@if ! $(KIND) get clusters | grep -q "^$(TEST_CLUSTER_NAME)"; then \
+		echo "Creating kind cluster '$(TEST_CLUSTER_NAME)'"; \
+		$(KIND) create cluster --name $(TEST_CLUSTER_NAME); \
+	else \
+		echo "Kind cluster '$(TEST_CLUSTER_NAME)' already exists"; \
+	fi
 
 .PHONY: kind
 kind: $(KIND)
 $(KIND): $(LOCALBIN)
 	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
-
-.PHONY: load-image-to-kind
-load-image-to-kind: kind docker-build ## Load the operator image into the kind cluster.
-	$(KIND) load docker-image $(IMG)
 
 .PHONY: load-image
 load-image: kind ## Load local image into Kind (if present).

@@ -146,15 +146,49 @@ test-e2e:
 
 .PHONY: deploy
 deploy: manifests kustomize cluster load-image install-dependencies install
-		cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
-		cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
-		$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
-		# ensure a fresh ReplicaSet even if a previous rollout failed
-		$(KUBECTL) -n $(OPERATOR_NS) rollout restart deployment/$(OPERATOR_NAME)-controller-manager
-		# if stale/crashed pods linger, delete them (idempotent)
-		-$(KUBECTL) -n $(OPERATOR_NS) delete pod -l control-plane=controller-manager --ignore-not-found
-		# wait for readiness with a bit more time
-		$(KUBECTL) -n $(OPERATOR_NS) rollout status deployment/$(OPERATOR_NAME)-controller-manager --timeout=300s
+	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
+	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
+
+	@bash -ceu '\
+	ns="$(OPERATOR_NS)"; \
+	dep="$(OPERATOR_NAME)-controller-manager"; \
+	echo ">>> Forcing a new ReplicaSet via annotation bump to ensure fresh rollout"; \
+	$(KUBECTL) -n "$$ns" patch deploy/"$$dep" --type merge \
+	  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"rollout.ts\":\"$$(date +%s)\"}}}}}"; \
+	\
+	echo ">>> Waiting for rollout (90s fast path)…"; \
+	if ! $(KUBECTL) -n "$$ns" rollout status deploy/"$$dep" --timeout=90s; then \
+	  echo ">>> Rollout stalled; checking for terminating pods…"; \
+	  terming=\"$$( $(KUBECTL) -n \"$$ns\" get pod -l control-plane=controller-manager \
+	    -o jsonpath='"'"'{range .items[?(@.metadata.deletionTimestamp)]}{.metadata.name}{"\n"}{end}'"'"' || true )\"; \
+	  if [ -n "$$terming" ]; then \
+	    echo ">>> Forcing deletion of terminating pods:"; \
+	    echo "$$terming" | xargs -r $(KUBECTL) -n "$$ns" delete pod --force --grace-period=0 || true; \
+	  else \
+	    echo ">>> No terminating pods found."; \
+	  fi; \
+	  echo ">>> Retrying rollout (210s timeout)…"; \
+	  $(KUBECTL) -n "$$ns" rollout status deploy/"$$dep" --timeout=210s; \
+	fi; \
+	\
+	echo ">>> Waiting for deployment availability…"; \
+	$(KUBECTL) -n "$$ns" wait --for=condition=Available deploy/"$$dep" --timeout=120s; \
+	\
+	# Optional: if you use admission webhooks, ensure the service endpoints are up before e2e starts \
+	webhook_svc="$$( $(KUBECTL) -n "$$ns" get svc -l control-plane=controller-manager -o name 2>/dev/null | head -n1 )"; \
+	if [ -n "$$webhook_svc" ]; then \
+	  echo ">>> Checking webhook service endpoints..."; \
+	  for i in $$(seq 1 12); do \
+	    if $(KUBECTL) -n "$$ns" get endpoints "$${webhook_svc#service/}" -o jsonpath='"'"'{.subsets[*].addresses[*].ip}'"'"' 2>/dev/null | grep -q .; then \
+	      echo ">>> Webhook endpoints ready."; break; \
+	    fi; \
+	    echo "waiting..."; sleep 5; \
+	  done; \
+	fi; \
+	\
+	echo ">>> Deployment $$dep successfully rolled out and ready."; \
+	'
 
 .PHONY: install-dependencies
 install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance

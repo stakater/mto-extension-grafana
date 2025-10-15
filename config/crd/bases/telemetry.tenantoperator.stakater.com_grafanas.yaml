@@ -1,0 +1,408 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: grafanas.telemetry.tenantoperator.stakater.com
+spec:
+  group: telemetry.tenantoperator.stakater.com
+  names:
+    kind: Grafana
+    listKind: GrafanaList
+    plural: grafanas
+    singular: grafana
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Grafana is the Schema for the Grafana Extensions API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              deletionPolicy:
+                default: Delete
+                description: DeletionPolicyType defines the policy for handling resource
+                  deletion.
+                enum:
+                - Delete
+                - Orphan
+                type: string
+              scaffolding:
+                description: Additional configuration for scaffolding resources.
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: Annotations to add help with how resources are provisioned
+                      to organisations/tenants.
+                    type: object
+                  mode:
+                    default: OnAnnotation
+                    description: Mode for scaffolding resources.
+                    enum:
+                    - OnAnnotation
+                    - Always
+                    - Never
+                    - OnLabel
+                    type: string
+                type: object
+              server:
+                description: Reference to the Grafana server details
+                properties:
+                  name:
+                    description: Name of the Grafana instance
+                    type: string
+                  namespace:
+                    description: Namespace of the Grafana instance.
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              sso:
+                description: Defines the Single Sign-On configuration for the Grafana
+                  extension.
+                properties:
+                  idp:
+                    description: |-
+                      Inline IdP configuration. Present only when mode == 'inline'.
+                      NOTE: pointer so it can be truly omitted; avoids empty object {} that triggers CRD "required" validation.
+                    properties:
+                      apiUrl:
+                        default: '{{ issuer }}/dex/api'
+                        type: string
+                      authUrl:
+                        default: '{{ issuer }}/dex/auth'
+                        description: Name of the key to use for user email lookup
+                          within the attributes map of OAuth2 ID token.
+                        type: string
+                      clientId:
+                        description: Client Id for OIDC/OAuth2
+                        type: string
+                      clientSecret:
+                        description: Client Secret for OIDC/OAuth2
+                        type: string
+                      emailAttributeName:
+                        default: ""
+                        description: |-
+                          JMESPath expression to use for user email lookup from the user information.
+                          By default, searches for email under `email:primary` key.
+                        type: string
+                      emailAttributePath:
+                        default: ""
+                        description: |-
+                          JMESPath expression to use for user login lookup from the user ID token.
+                          Defaults to `email`, `attributes` (see `EmailAttributeName`) or `upn` field of the OAuth2 ID token.
+                        type: string
+                      idTokenAttributeName:
+                        default: ""
+                        description: The name of the key used to extract the ID token
+                          from the returned OAuth2 token.
+                        type: string
+                      issuer:
+                        description: URL to OIDC provider
+                        type: string
+                      loginAttributePath:
+                        default: preferred_username
+                        description: |-
+                          JMESPath expression to use for user name lookup from the user ID token.
+                          Defaults to `login` or `username` field of the OAuth2 ID token.
+                        type: string
+                      nameAttributePath:
+                        default: ""
+                        description: |-
+                          JMESPath expression to use for user full name lookup from the user ID token.
+                          Defaults to `name` or `display_name` field of the OAuth2 ID token.
+                        type: string
+                      orgAttributeName:
+                        default: groups
+                        description: |-
+                          JMESPath expression to use for user organisation lookup from the user information.
+                          Usually either `groups` or `roles` depending on provider.
+                        type: string
+                      redirectUri:
+                        description: Public acccessible URL to Grafana instance with
+                          the appended path `/login/generic_oauth`
+                        type: string
+                      roleAttributeName:
+                        default: groups
+                        description: |-
+                          JMESPath expression to use for user role lookup from the user information.
+                          Usually either `groups` or `roles` depending on provider.
+                        type: string
+                      scope:
+                        default: openid email profile groups offline_access
+                        description: List of comma- or space-separated OAuth2 scopes.
+                        type: string
+                      tokenUrl:
+                        default: '{{ issuer }}/dex/token'
+                        type: string
+                    required:
+                    - clientId
+                    - clientSecret
+                    - issuer
+                    - redirectUri
+                    type: object
+                  mode:
+                    default: secret
+                    description: SSO modes in which extension will be configured.
+                    enum:
+                    - secret
+                    - inline
+                    - disabled
+                    type: string
+                  secretRef:
+                    description: |-
+                      Reference to a Kubernetes secret within **the same namespace as the extension**
+                      containing the configuration when mode is set to 'secret'.
+                    properties:
+                      name:
+                        description: Name of the secret containing Grafana authentication
+                          details
+                        type: string
+                    type: object
+                type: object
+              tenantRoleMapping:
+                description: Mapping of Tenant roles to Grafana roles.
+                properties:
+                  admin:
+                    default:
+                      grafanaRole: grafanaadmin
+                      pattern: clusteradmin || cluster-admin
+                    description: Admin is where you assign which users that shall
+                      receive the Grafana 'GrafanaAdmin' role.
+                    properties:
+                      grafanaRole:
+                        description: The Grafana role to assign to users with this
+                          Tenant Operator role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .Tenant }}-{{ .Role }}s
+                        description: |-
+                          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+                          The pattern supports Go templating and the following variables are available:
+                          - `{{ .Tenant }}`: The tenant name.
+                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                        type: string
+                    type: object
+                  editor:
+                    description: Editor is is where you assign which users that shall
+                      receive the Grafana 'Editor' role.
+                    properties:
+                      grafanaRole:
+                        description: The Grafana role to assign to users with this
+                          Tenant Operator role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .Tenant }}-{{ .Role }}s
+                        description: |-
+                          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+                          The pattern supports Go templating and the following variables are available:
+                          - `{{ .Tenant }}`: The tenant name.
+                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                        type: string
+                    type: object
+                  fallback:
+                    default: deny
+                    description: Strategy for resolving multiple role matches.
+                    enum:
+                    - deny
+                    - allow
+                    - viewer
+                    - editor
+                    - admin
+                    type: string
+                  owner:
+                    description: Owner is where you assign which users that shall
+                      receive the Grafana 'Admin' role.
+                    properties:
+                      grafanaRole:
+                        description: The Grafana role to assign to users with this
+                          Tenant Operator role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .Tenant }}-{{ .Role }}s
+                        description: |-
+                          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+                          The pattern supports Go templating and the following variables are available:
+                          - `{{ .Tenant }}`: The tenant name.
+                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                        type: string
+                    type: object
+                  tieBreakStrategy:
+                    default: highest
+                    description: Strategy for resolving multiple role matches.
+                    enum:
+                    - highest
+                    - lowest
+                    - deny
+                    type: string
+                  viewer:
+                    description: Viewer is where you assign which users that shall
+                      receive the Grafana 'Viewer' role.
+                    properties:
+                      grafanaRole:
+                        description: The Grafana role to assign to users with this
+                          Tenant Operator role.
+                        enum:
+                        - grafanaadmin
+                        - admin
+                        - editor
+                        - viewer
+                        - none
+                        type: string
+                      pattern:
+                        default: tenant-{{ .Tenant }}-{{ .Role }}s
+                        description: |-
+                          The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
+
+                          The pattern supports Go templating and the following variables are available:
+                          - `{{ .Tenant }}`: The tenant name.
+                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                        type: string
+                    type: object
+                type: object
+            type: object
+          status:
+            description: GrafanaStatus defines the observed state of Grafana Extension.
+            properties:
+              conditions:
+                description: Conditions represent the latest available observations
+                  of the Grafana Extension's state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                description: |-
+                  ObservedGeneration is the most recent generation observed for this Grafana Extension.
+                  It corresponds to the Grafana Extension's generation, which is updated on mutation by the API Server.
+                format: int64
+                type: integer
+              phase:
+                description: Phase represents the current phase of the Grafana Extension.
+                type: string
+              tenantStatus:
+                description: TenantStatus provides detailed status information for
+                  each tenant managed by the Grafana Extension.
+                properties:
+                  details:
+                    items:
+                      properties:
+                        error:
+                          type: string
+                        lastSyncTime:
+                          type: string
+                        namespace:
+                          type: string
+                        tenant:
+                          type: string
+                      type: object
+                    type: array
+                  failed:
+                    format: int64
+                    type: integer
+                  reconciled:
+                    format: int64
+                    type: integer
+                  totalTenants:
+                    format: int64
+                    type: integer
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

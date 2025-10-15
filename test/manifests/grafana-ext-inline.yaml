@@ -1,0 +1,40 @@
+apiVersion: telemetry.tenantoperator.stakater.com/v1beta1
+kind: Grafana
+metadata:
+  name: mto-extension-grafana
+  namespace: mto-extension-grafana-system
+spec:
+  server:
+    name: grafana
+    namespace: telemetry
+
+  sso:
+    mode: inline
+    idp:
+      issuer: https://fake-issuer.com
+      clientID: fake-client
+      clientSecret: fake-secret
+      redirectUri: https://grafana.external.url/login/generic_oauth
+
+  tenantRoleMapping:
+    admin:
+      grafanaRole: grafanaadmin
+      pattern: clusteradmin || cluster-admin
+    owner:
+      grafanaRole: admin
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    editor:
+      grafanaRole: editor
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    viewer:
+      grafanaRole: viewer
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    tieBreakStrategy: highest
+    fallback: deny
+
+  scaffolding:
+    mode: OnAnnotation
+    annotations: {}
+    #  enable: "mto.grafana/disabled"
+    #  tenant: "mto.grafana/tenant"
+  deletionPolicy: Delete

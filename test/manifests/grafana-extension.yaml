@@ -1,0 +1,14 @@
+apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
+kind: Grafana
+metadata:
+  name: grafana-sample
+  namespace: mto-extension-grafana-system
+spec:
+  deletionPolicy: Delete
+  scaffolding:
+    mode: OnAnnotation
+  server:
+    name: grafana
+    namespace: telemetry
+  sso:
+    mode: disabled

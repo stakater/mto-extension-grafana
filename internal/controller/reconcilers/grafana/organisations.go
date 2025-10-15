@@ -1,0 +1,86 @@
+package grafana
+
+import (
+	"context"
+	"fmt"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+type OrganisationsReconciler struct {
+	client    client.Client
+	apiClient api.Client
+}
+
+func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconciler {
+	return &OrganisationsReconciler{
+		client: client,
+	}
+}
+
+// todo: note no reconciliation of drift beyond create/delete
+func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+	log := logf.FromContext(ctx).WithName("Organisations")
+
+	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+		log.Error(err, "failed to get API client")
+		return metav1.ConditionFalse, err
+	}
+	// avoid nil deref if getApiClient returned nil err but didn't set the client
+	if r.apiClient == nil {
+		err := fmt.Errorf("api client is nil after getApiClient; cannot proceed")
+		log.Error(err, "invalid api client")
+		return metav1.ConditionFalse, err
+	}
+
+	mappings, err := getTenantsAndOrgs(ctx, r.client, r.apiClient)
+	if err != nil {
+		log.Error(err, "failed to get tenants and organizations")
+		return metav1.ConditionFalse, err
+	}
+	vars.Organisations = mappings
+
+	// --- Create Organizations in Grafana for each Tenant ---
+	for _, mapping := range mappings {
+		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
+			resp, err := r.apiClient.DeleteOrganization(ctx, mapping.OrgID)
+			if err != nil {
+				log.Error(err, "failed to delete organization", "orgId", mapping.OrgID)
+				return metav1.ConditionFalse, err
+			}
+			if resp.Message != "" {
+				log.V(1).Info("organization deleted", "orgId", mapping.OrgID, "message", resp.Message)
+			}
+			vars.DelOrg(mapping)
+			continue
+		}
+		if mapping.Status == extv1alpha1.TenantOrgStatusActive {
+			continue
+		}
+		orgPayload := map[string]any{"name": mapping.Name}
+		resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
+		if err != nil {
+			return metav1.ConditionFalse, err
+		}
+		orgId, err := resp.OrgId.Int64()
+		if err != nil {
+			log.Error(err, "failed to convert organization ID to int64", "orgId", resp.OrgId)
+			return metav1.ConditionFalse, err
+		}
+		orgIdInt := int(orgId)
+		vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
+		log.V(1).Info("organization created", "orgId", orgIdInt, "name", mapping.Name)
+	}
+
+	return metav1.ConditionTrue, nil
+}

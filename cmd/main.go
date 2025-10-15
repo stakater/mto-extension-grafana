@@ -21,8 +21,8 @@ import (
 	"flag"
 	"os"
 
-	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
-	// to ensure that exec-entrypoint and run can make use of them.
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+	mtov1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -34,6 +34,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
+
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	controller "github.com/stakater-ab/mto-extension-grafana/internal/controller"
+	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -44,7 +48,9 @@ var (
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-
+	utilruntime.Must(extv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(mtov1beta3.AddToScheme(scheme))
+	utilruntime.Must(grafanav1beta1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -140,6 +146,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Initialize observability metrics
+	metrics := utils.NewMetrics()
+	setupLog.Info("Initialized observability metrics")
+
+	// Initialize performance monitoring
+	perfMonitor := utils.NewPerformanceMonitor()
+	setupLog.Info("Initialized performance monitoring")
+
+	if err := (&controller.GrafanaReconciler{
+		Client:      mgr.GetClient(),
+		Scheme:      mgr.GetScheme(),
+		Metrics:     metrics,
+		PerfMonitor: perfMonitor,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Grafana")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

@@ -21,29 +21,128 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	//lint:ignore ST1001 ignore lint error for now
 	. "github.com/onsi/ginkgo/v2" //nolint:golint,revive
+
+	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 )
 
 const (
-	prometheusOperatorVersion = "v0.72.0"
-	prometheusOperatorURL     = "https://github.com/prometheus-operator/prometheus-operator/" +
-		"releases/download/%s/bundle.yaml"
+	grafanaOperatorVersion = "v5.19.4"
+	grafanaOperatorURL     = "https://github.com/grafana/grafana-operator/" +
+		"releases/download/%s/kustomize-cluster_scoped.yaml"
+	//    "releases/latest/download/kustomize-cluster_scoped.yaml"
+	//    "releases/download/%s/kustomize-namespace_scoped.yaml"
 
-	certmanagerVersion = "v1.14.4"
-	certmanagerURLTmpl = "https://github.com/jetstack/cert-manager/releases/download/%s/cert-manager.yaml"
+	strKind = "kind"
 )
+
+// --- KIND related utils ---
+
+// CreateKindClusterWithName creates a kind cluster
+func CreateKindClusterWithName() error {
+	cluster := strKind
+	clusterConfig := "kind-config"
+
+	if v, ok := os.LookupEnv("KIND_CONFIG"); ok {
+		clusterConfig = v
+	} else {
+		f, err := os.CreateTemp("", clusterConfig+".*")
+		if err != nil {
+			return err
+		}
+		clusterConfig = f.Name()
+		configData := "" +
+			"kind: Cluster\n" +
+			"apiVersion: kind.x-k8s.io/v1alpha4\n" +
+			"nodes:\n" +
+			"- role: control-plane\n" +
+			"  extraPortMappings:\n" +
+			"  - containerPort: 30000\n" +
+			"    hostPort: 30000\n" +
+			"  - containerPort: 30001\n" +
+			"    hostPort: 30001\n" +
+			"  - containerPort: 30002\n" +
+			"    hostPort: 30002\n" +
+			"  - containerPort: 30003\n" +
+			"    hostPort: 30003\n" +
+			"  - containerPort: 30004\n" +
+			"    hostPort: 30004\n" +
+			"  - containerPort: 30005\n" +
+			"    hostPort: 30005\n" +
+			"- role: worker\n" +
+			"- role: worker"
+
+		// clean up
+		defer func() {
+			if err := os.Remove(f.Name()); err != nil {
+				warnError(err)
+			}
+		}()
+
+		if _, err := f.Write([]byte(configData)); err != nil {
+			if err2 := f.Close(); err2 != nil {
+				warnError(err2)
+			}
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+
+	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
+		cluster = v
+	}
+
+	kindOptions := []string{"create", "cluster", "--name", cluster, "--config", clusterConfig}
+	cmd := exec.Command(strKind, kindOptions...)
+	_, err := Run(cmd)
+	return err
+}
+
+// DeleteKindClusterWithName deletes a kind cluster with the specified name
+func DeleteKindClusterWithName() error {
+	cluster := "kind"
+	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
+		cluster = v
+	}
+	kindOptions := []string{"delete", "cluster", "--name", cluster}
+	cmd := exec.Command("kind", kindOptions...)
+	_, err := Run(cmd)
+	return err
+}
+
+// LoadImageToKindClusterWithName loads a local docker image to the kind cluster
+func LoadImageToKindClusterWithName(name string) error {
+	cluster := "kind"
+	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
+		cluster = v
+	}
+	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
+	cmd := exec.Command("kind", kindOptions...)
+	_, err := Run(cmd)
+	return err
+}
+
+// --- Other utils ---
+
+// GetProjectDir will return the directory where the project is
+func GetProjectDir() (string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return wd, err
+	}
+	wd = strings.Replace(wd, "/test/e2e", "", -1)
+	return wd, nil
+}
 
 func warnError(err error) {
 	_, _ = fmt.Fprintf(GinkgoWriter, "warning: %v\n", err)
-}
-
-// InstallPrometheusOperator installs the prometheus Operator to be used to export the enabled metrics.
-func InstallPrometheusOperator() error {
-	url := fmt.Sprintf(prometheusOperatorURL, prometheusOperatorVersion)
-	cmd := exec.Command("kubectl", "create", "-f", url)
-	_, err := Run(cmd)
-	return err
 }
 
 // Run executes the provided command within this context
@@ -66,75 +165,149 @@ func Run(cmd *exec.Cmd) ([]byte, error) {
 	return output, nil
 }
 
-// UninstallPrometheusOperator uninstalls the prometheus
-func UninstallPrometheusOperator() {
-	url := fmt.Sprintf(prometheusOperatorURL, prometheusOperatorVersion)
-	cmd := exec.Command("kubectl", "delete", "-f", url)
-	if _, err := Run(cmd); err != nil {
-		warnError(err)
-	}
-}
+// --- Grafana related utils ---
 
-// UninstallCertManager uninstalls the cert manager
-func UninstallCertManager() {
-	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	cmd := exec.Command("kubectl", "delete", "-f", url)
-	if _, err := Run(cmd); err != nil {
-		warnError(err)
-	}
-}
+// CreateGrafanaOperatorNamespace creates the operator namespace if needed.
+func CreateGrafanaOperatorNamespace() error {
+	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
 
-// InstallCertManager installs the cert manager bundle.
-func InstallCertManager() error {
-	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	cmd := exec.Command("kubectl", "apply", "-f", url)
-	if _, err := Run(cmd); err != nil {
+	if !strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
+		return nil
+	}
+	By("creating grafana operator namespace")
+	cli := NewK8SCli().Create("ns", "grafana-operator")
+
+	if _, err := cli.Do(); err != nil {
+		warnError(err)
 		return err
 	}
-	// Wait for cert-manager-webhook to be ready, which can take time if cert-manager
-	// was re-installed after uninstalling on a cluster.
-	cmd = exec.Command("kubectl", "wait", "deployment.apps/cert-manager-webhook",
-		"--for", "condition=Available",
-		"--namespace", "cert-manager",
-		"--timeout", "5m",
-	)
-
-	_, err := Run(cmd)
-	return err
+	return nil
 }
 
-// LoadImageToKindClusterWithName loads a local docker image to the kind cluster
-func LoadImageToKindClusterWithName(name string) error {
-	cluster := "kind"
-	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
-		cluster = v
+// DeleteGrafanaOperatorNamespace deletes the operator namespace if needed.
+func DeleteGrafanaOperatorNamespace() error {
+	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
+
+	if !strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
+		return nil
 	}
-	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
-	cmd := exec.Command("kind", kindOptions...)
-	_, err := Run(cmd)
-	return err
+	By("deleting grafana operator namespace")
+	cli := NewK8SCli().Delete("ns", "grafana-operator")
+
+	if _, err := cli.Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	return nil
 }
 
-// GetNonEmptyLines converts given command output string into individual objects
-// according to line breakers, and ignores the empty elements in it.
-func GetNonEmptyLines(output string) []string {
-	var res []string
-	elements := strings.Split(output, "\n")
-	for _, element := range elements {
-		if element != "" {
-			res = append(res, element)
-		}
+// InstallGrafanaOperator installs the operator bundle.
+func InstallGrafanaOperator() error {
+	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
+	cli := NewK8SCli().Apply(url, "")
+	ns := "grafana-operator"
+
+	if strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
+		cli.InNamespace(ns)
 	}
 
-	return res
+	if _, err := cli.Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	if _, err := NewK8SCli().Wait("deployment.apps", "grafana-operator-controller-manager").
+		For("condition=Available").
+		InNamespace(ns).
+		WithTimeout(5 * time.Minute).
+		Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	return nil
 }
 
-// GetProjectDir will return the directory where the project is
-func GetProjectDir() (string, error) {
-	wd, err := os.Getwd()
+// UninstallGrafanaOperator uninstalls the operator bundle.
+func UninstallGrafanaOperator() {
+	url := fmt.Sprintf(grafanaOperatorURL, grafanaOperatorVersion)
+	cli := NewK8SCli().Delete(url, "")
+	if strings.HasSuffix(url, "kustomize-namespace_scoped.yaml") {
+		cli.InNamespace("grafana-operator")
+	}
+
+	if _, err := cli.Do(); err != nil {
+		warnError(err)
+	}
+}
+
+// InstallGrafana installs the grafana bundle.
+func InstallGrafana() error {
+	g := utils.NewGrafanaInstance()
+	cli := NewK8SCli()
+	if _, err := cli.Create(g.GetFilePath(""), "").InNamespace(g.GetNamespace()).Do(); err != nil {
+		warnError(err)
+		return err
+	}
+
+	if _, err := cli.Wait("deployment.apps", g.GetName()+"-deployment").
+		For("create").
+		InNamespace(g.GetNamespace()).
+		WithTimeout(5 * time.Minute).
+		Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	if _, err := cli.Wait("deployment.apps", g.GetName()+"-deployment").
+		For("condition=Available").
+		InNamespace(g.GetNamespace()).
+		WithTimeout(5 * time.Minute).
+		Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	return nil
+}
+
+// UninstallGrafana uninstalls the grafana bundle.
+func UninstallGrafana() {
+	g := utils.NewGrafanaInstance()
+	if _, err := NewK8SCli().Delete(g.GetFilePath(""), "").InNamespace(g.GetNamespace()).Do(); err != nil {
+		warnError(err)
+	}
+}
+
+// --- Grafana Extension related utils ---
+
+// InstallGrafanaExtension installs the extension bundle.
+func InstallGrafanaExtension(mode string) error {
+	g := utils.NewGrafanaExtensionInstance()
+	cli := NewK8SCli()
+	if _, err := cli.Create(g.GetFilePath(mode), "").InNamespace(g.GetNamespace()).Do(); err != nil {
+		warnError(err)
+		return err
+	}
+	//return cli.WaitForDeployment(g.GetName()+"-deployment", g.GetNamespace(), 5*time.Minute)
+	return nil
+}
+
+// UninstallGrafanaExtension uninstalls the extension bundle.
+func UninstallGrafanaExtension(mode string) {
+	g := utils.NewGrafanaExtensionInstance()
+	if _, err := NewK8SCli().Delete(g.GetFilePath(mode), "").InNamespace(g.GetNamespace()).Do(); err != nil {
+		warnError(err)
+	}
+}
+
+func GetSecret(name, namespace string) (*corev1.Secret, error) {
+	response, err := NewK8SCli().Get("secret", name).InNamespace(namespace).Do()
 	if err != nil {
-		return wd, err
+		warnError(err)
+		return nil, err
 	}
-	wd = strings.Replace(wd, "/test/e2e", "", -1)
-	return wd, nil
+	var secret corev1.Secret
+	err = response.Object(&secret)
+	if err != nil {
+		warnError(err)
+		return nil, err
+	}
+	return &secret, nil
 }

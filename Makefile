@@ -5,8 +5,10 @@
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
 VERSION ?= 0.0.1
 OPERATOR_NAME ?= mto-extension-grafana
+OPERATOR_NS ?= mto-extension-grafana-system
 CATALOG_DIR_PATH ?= catalog
 DOCKER_REPO_BASE ?= ghcr.io/stakater
+PROJECT_NAME ?= telemetry.tenantoperator.stakater.com
 
 # CHANNELS define the bundle channels used in the bundle.
 # Add a new line here if you would like to change its default config. (E.g CHANNELS = "candidate,fast,stable")
@@ -31,7 +33,7 @@ BUNDLE_METADATA_OPTS ?= $(BUNDLE_CHANNELS) $(BUNDLE_DEFAULT_CHANNEL)
 # This variable is used to construct full image tags for bundle and catalog images.
 #
 # For example, running 'make bundle-build bundle-push catalog-build catalog-push' will build and push both
-# stakater.cloud/mto-extension-grafana-bundle:$VERSION and stakater.cloud/mto-extension-grafana-catalog:$VERSION.
+# telemetry.tenantoperator.stakater.com/mto-extension-grafana-bundle:$VERSION and telemetry.tenantoperator.stakater.com/mto-extension-grafana-catalog:$VERSION.
 IMAGE_TAG_BASE ?= $(DOCKER_REPO_BASE)/$(OPERATOR_NAME)
 
 # BUNDLE_IMG defines the image:tag used for the bundle.
@@ -75,6 +77,9 @@ CONTAINER_TOOL ?= docker
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
+TEST_CLUSTER_NAME ?= e2e-test-cluster
+ACTION ?= all
+
 .PHONY: all
 all: build
 
@@ -113,18 +118,94 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+TEST_ARGS = -v -test.v
+ifdef VERBOSE
+	TEST_ARGS += -ginkgo.v
+endif
+
+ifdef VERY_VERBOSE
+	TEST_ARGS += -ginkgo.vv
+endif
+
+ifdef QUIET
+	TEST_ARGS = ""
+endif
+
+ifdef LABEL
+	TEST_ARGS += -ginkgo.label-filter="$(LABEL)"
+endif
+
 .PHONY: test
 test: manifests generate fmt vet envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out $(TEST_ARGS)
 
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
-.PHONY: test-e2e  # Run the e2e tests against a Kind k8s instance that is spun up.
+.PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
 test-e2e:
-	go test ./test/e2e/ -v -ginkgo.v
+	go test ./test/e2e/ $(TEST_ARGS)
+
+.PHONY: deploy
+deploy: manifests kustomize cluster load-image pull-secret install-dependencies install
+	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
+	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
+
+	@bash -ceu '\
+	ns="$(OPERATOR_NS)"; \
+	dep="$(OPERATOR_NAME)-controller-manager"; \
+	echo ">>> Ensuring a fresh rollout (annotation bump)"; \
+	$(KUBECTL) -n "$$ns" patch deploy/"$$dep" --type merge \
+	  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"rollout.ts\":\"$$(date +%s)\"}}}}}" || true; \
+	\
+	echo ">>> Waiting for rollout (90s fast path)…"; \
+	if ! $(KUBECTL) -n "$$ns" rollout status deploy/"$$dep" --timeout=90s; then \
+	  echo ">>> Rollout stalled — collecting debug info before restart"; \
+	  echo "---- Deployment describe ----"; \
+	  $(KUBECTL) -n "$$ns" describe deploy/"$$dep" || true; \
+	  echo "---- ReplicaSets ----"; \
+	  $(KUBECTL) -n "$$ns" get rs -l control-plane=controller-manager -o wide || true; \
+	  echo "---- Pods (wide) ----"; \
+	  $(KUBECTL) -n "$$ns" get pods -l control-plane=controller-manager -o wide || true; \
+	  echo "---- Pod events (recent 20) ----"; \
+	  $(KUBECTL) -n "$$ns" get events --sort-by=.lastTimestamp | tail -n 20 || true; \
+	  echo "---- Pod logs (last 50 lines, if any) ----"; \
+	  for p in $$( $(KUBECTL) -n "$$ns" get pods -l control-plane=controller-manager -o name 2>/dev/null ); do \
+	    echo "-- $$p --"; \
+	    $(KUBECTL) -n "$$ns" logs "$$p" --tail=50 2>/dev/null || true; \
+	  done; \
+	  echo ">>> End of debug info"; \
+	  \
+	  echo ">>> Performing clean restart (scale 0 → 1)…"; \
+	  $(KUBECTL) -n "$$ns" scale deploy/"$$dep" --replicas=0; \
+	  echo ">>> Waiting for pods to terminate…"; \
+	  for i in $$(seq 1 24); do \
+	    cnt="$$( $(KUBECTL) -n "$$ns" get pods -l control-plane=controller-manager --no-headers 2>/dev/null | wc -l | tr -d " " )"; \
+	    [ "$$cnt" = "0" ] && break; \
+	    sleep 5; \
+	  done; \
+	  echo ">>> Scaling deployment back up"; \
+	  $(KUBECTL) -n "$$ns" scale deploy/"$$dep" --replicas=1; \
+	  echo ">>> Retrying rollout (210s)…"; \
+	  $(KUBECTL) -n "$$ns" rollout status deploy/"$$dep" --timeout=210s; \
+	fi; \
+	\
+	echo ">>> Waiting for deployment availability…"; \
+	$(KUBECTL) -n "$$ns" wait --for=condition=Available deploy/"$$dep" --timeout=120s; \
+	\
+	echo ">>> Deployment $$dep successfully rolled out and ready."; \
+	'
+
+.PHONY: install-dependencies
+install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance
+
+.PHONY: post-e2e-test
+#post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
+post-e2e-test: uninstall-certmanager uninstall-prometheus-operator
+	## Make sure to undeploy before uninstalling CRDs
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
-	$(GOLANGCI_LINT) run
+	$(GOLANGCI_LINT) run --timeout=10m
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
@@ -145,7 +226,11 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
+ifndef CI
+	$(CONTAINER_TOOL) build -f local.Dockerfile --ssh default=$${SSH_AUTH_SOCK} -t ${IMG} .
+else
 	$(CONTAINER_TOOL) build --build-arg GIT_USER=${GIT_USER} --build-arg GIT_TOKEN=${GIT_TOKEN} -t ${IMG} .
+endif
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
@@ -160,19 +245,66 @@ docker-push: ## Push docker image with the manager.
 PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name mto-extension-grafana-builder
-	$(CONTAINER_TOOL) buildx use mto-extension-grafana-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm mto-extension-grafana-builder
-	rm Dockerfile.cross
+	@set -euo pipefail; \
+	# make a temp Dockerfile that injects --platform=${BUILDPLATFORM} in the FIRST FROM
+	tmp="$$(mktemp -t Dockerfile.cross.XXXXXX)"; \
+	awk 'BEGIN{done=0} !done && $$1=="FROM"{ sub(/^FROM/,"FROM --platform=\\$${BUILDPLATFORM}"); done=1 } {print}' Dockerfile > "$$tmp"; \
+	# ensure the builder exists (idempotent)
+	if ! $(CONTAINER_TOOL) buildx inspect mto-extension-grafana-builder >/dev/null 2>&1; then \
+	  $(CONTAINER_TOOL) buildx create --name mto-extension-grafana-builder --driver docker-container >/dev/null; \
+	fi; \
+	# build using that builder (don’t mutate global builder state)
+	$(CONTAINER_TOOL) buildx build \
+	  --builder mto-extension-grafana-builder \
+	  --push \
+	  --platform="$(PLATFORMS)" \
+	  --tag "$(IMG)" \
+	  -f "$$tmp" .; \
+	rm -f "$$tmp"
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p dist
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	$(KUSTOMIZE) build config/default > dist/install.yaml
+
+.PHONY: cluster
+cluster: ## Setup Kind cluster with specified action (default: cluster). Usage: make cluster ACTION=<action>
+	curl -sSL https://raw.githubusercontent.com/stakater/.github/refs/heads/main/.github/scripts/setup-kind-cluster.sh | \
+	TEST_CLUSTER_NAME=$(TEST_CLUSTER_NAME) \
+	IMG=$(IMG) \
+	CONTAINER_TOOL=$(CONTAINER_TOOL) \
+	KIND_VERSION=$(KIND_VERSION) \
+	LOCALBIN=$(LOCALBIN) \
+	OPERATOR_NAMESPACE=$(OPERATOR_NS) \
+	PULL_SECRET_NAME=saap-dockerconfigjson \
+	GHCR_USERNAME=$(GHCR_USERNAME) \
+	GHCR_TOKEN=$(GHCR_TOKEN) \
+	bash -s $(ACTION)
+
+.PHONY: kind
+kind: $(KIND)
+$(KIND): $(LOCALBIN)
+	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
+
+.PHONY: load-image
+load-image: kind ## Load local image into Kind (if present).
+	@if $(CONTAINER_TOOL) images --format "table {{.Repository}}:{{.Tag}}" | grep "^$(IMG)"; then \
+		echo "Found local image $(IMG), loading into Kind cluster $(TEST_CLUSTER_NAME)"; \
+		$(KIND) load docker-image $(IMG) --name $(TEST_CLUSTER_NAME); \
+	else \
+		echo "Local image $(IMG) not found, cluster will pull from registry"; \
+	fi
+
+.PHONY: pull-secret
+pull-secret: ## Create GHCR pull secret in operator namespace.
+	echo "Creating pull secret in namespace '$(OPERATOR_NS)'"; \
+	$(KUBECTL) create namespace $(OPERATOR_NS) --dry-run=client -o yaml | $(KUBECTL) apply -f - ;\
+	$(KUBECTL) -n $(OPERATOR_NS) create secret docker-registry saap-dockerconfigjson \
+		--docker-server=ghcr.io \
+		--docker-username=${GHCR_USERNAME} \
+		--docker-password=${GHCR_TOKEN} \
+		--dry-run=client -o yaml | $(KUBECTL) apply -f -
 
 ##@ Deployment
 
@@ -183,15 +315,11 @@ endif
 .PHONY: install
 install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
+	$(KUBECTL) wait --for=condition=Established crd/grafanas.telemetry.tenantoperator.stakater.com --timeout=60s
 
 .PHONY: uninstall
 uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
-
-.PHONY: deploy
-deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
-	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
 
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
@@ -210,12 +338,23 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+HELM ?= $(shell command -v helm || echo $(LOCALBIN)/helm)
+KIND ?= $(LOCALBIN)/kind
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.4.3
-CONTROLLER_TOOLS_VERSION ?= v0.16.1
+#CONTROLLER_TOOLS_VERSION ?= v0.16.1
+CONTROLLER_TOOLS_VERSION ?= v0.19.0
 ENVTEST_VERSION ?= release-0.19
 GOLANGCI_LINT_VERSION ?= v1.64.4
+HELM_VERSION ?= v3.19.0
+KIND_VERSION ?= v0.30.0
+
+PROMETHEUS_OPERATOR_VERSION ?= v0.72.0
+PO_BUNDLE_URL := https://github.com/prometheus-operator/prometheus-operator/releases/download/$(PROMETHEUS_OPERATOR_VERSION)/bundle.yaml
+CERTMANAGER_VERSION ?= v1.14.4
+CM_URL := https://github.com/jetstack/cert-manager/releases/download/$(CERTMANAGER_VERSION)/cert-manager.yaml
+GATEWAY_VERSION ?= v1.3.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -236,6 +375,151 @@ $(ENVTEST): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: helmify
+helmify: $(HELMIFY)
+$(HELMIFY): $(LOCALBIN)
+	$(call go-install-tool,$(HELMIFY),github.com/arttor/helmify/cmd/helmify,${HELMIFY_VERSION})
+
+.PHONY: helm
+helm: $(HELM)
+$(HELM): $(LOCALBIN)
+ifeq ("$(wildcard $(HELM))","$(LOCALBIN)/helm")
+	@echo "Downloading helm $(HELM_VERSION)" ;\
+		curl -sSLO https://get.helm.sh/helm-$(HELM_VERSION)-linux-amd64.tar.gz ;\
+		tar -zxvf helm-$(HELM_VERSION)-linux-amd64.tar.gz ;\
+		mv linux-amd64/helm $(HELM) ;\
+		rm -rf linux-amd64 helm-$(HELM_VERSION)-linux-amd64.tar.gz ;\
+		chmod +x $(HELM) ;
+endif
+
+.PHONY: tenant-crd-install
+tenant-crd-install:
+	@echo "Installing Tenant CRD"
+	$(KUBECTL) apply -f hack/e2e/tenant-crd.yaml
+	$(KUBECTL) wait --for=condition=Established crd/tenants.tenantoperator.stakater.com --timeout=60s
+
+.PHONY: install-prometheus-operator
+install-prometheus-operator:
+	@echo "Installing/ensuring Prometheus Operator (server-side apply)…"
+	$(KUBECTL) apply --server-side --field-manager=po-installer -f $(PO_BUNDLE_URL)
+	# Wait for CRDs to be established so subsequent resources don’t race
+	$(KUBECTL) wait --for=condition=Established --timeout=120s \
+	  crd/alertmanagerconfigs.monitoring.coreos.com \
+	  crd/alertmanagers.monitoring.coreos.com \
+	  crd/podmonitors.monitoring.coreos.com \
+	  crd/probes.monitoring.coreos.com \
+	  crd/prometheusagents.monitoring.coreos.com \
+	  crd/prometheuses.monitoring.coreos.com \
+	  crd/prometheusrules.monitoring.coreos.com \
+	  crd/servicemonitors.monitoring.coreos.com \
+	  crd/thanosrulers.monitoring.coreos.com
+	@echo "Prometheus Operator ensured."
+
+.PHONY: uninstall-prometheus-operator
+uninstall-prometheus-operator:
+	@echo "Uninstalling Prometheus Operator..."
+	-$(call k8s-tool,delete,prometheus-operator/prometheus-operator,$(PROMETHEUS_OPERATOR_VERSION),bundle.yaml)
+	@echo "Prometheus Operator uninstall completed"
+
+.PHONY: install-certmanager
+install-certmanager:
+	@echo "Installing/ensuring cert-manager (server-side apply)…"
+	$(KUBECTL) apply --server-side --force-conflicts --field-manager=cm-installer --validate=false -f $(CM_URL)
+	$(KUBECTL) wait --for=condition=Established --timeout=180s \
+	  crd/certificates.cert-manager.io crd/certificaterequests.cert-manager.io \
+	  crd/issuers.cert-manager.io crd/clusterissuers.cert-manager.io \
+	  crd/challenges.acme.cert-manager.io crd/orders.acme.cert-manager.io
+	$(KUBECTL) -n cert-manager rollout status deploy/cert-manager-webhook --timeout=300s || true
+	@echo "cert-manager ensured."
+
+.PHONY: uninstall-certmanager
+uninstall-certmanager:
+	@echo "Uninstalling Cert Manager..."
+	-$(call k8s-tool,delete,jetstack/cert-manager,$(CERTMANAGER_VERSION),cert-manager.yaml)
+	@echo "Cert Manager uninstall completed"
+
+.PHONY: install-gateway
+install-gateway:
+	$(call k8s-tool,create,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
+
+.PHONY: uninstall-gateway
+uninstall-gateway:
+	$(call k8s-tool,delete,kubernetes-sigs/gateway-api,$(GATEWAY_VERSION),standard-install.yaml)
+
+# ===== Grafana Operator =====
+GRAFANA_OPERATOR_NS        ?= grafana-operator
+GRAFANA_OPERATOR_RELEASE   ?= grafana-operator
+GRAFANA_OPERATOR_REPO_NAME ?= grafana
+GRAFANA_OPERATOR_REPO_URL  ?= https://grafana.github.io/helm-charts
+GRAFANA_OPERATOR_CHART     ?= $(GRAFANA_OPERATOR_REPO_NAME)/grafana-operator
+GRAFANA_OPERATOR_VERSION   ?= v5.19.4
+
+.PHONY: install-grafana-operator
+install-grafana-operator:
+	@echo "Installing Grafana Operator..."
+	@set -e; \
+	$(HELM) repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true; \
+	$(HELM) repo update >/dev/null; \
+	$(KUBECTL) get ns $(GRAFANA_OPERATOR_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_OPERATOR_NS); \
+	CHART_VERSION_FLAG=""; if [ -n "$(GRAFANA_OPERATOR_VERSION)" ]; then CHART_VERSION_FLAG="--version $(GRAFANA_OPERATOR_VERSION)"; fi; \
+	$(HELM) upgrade --install $(GRAFANA_OPERATOR_RELEASE) grafana/grafana-operator \
+	  --namespace $(GRAFANA_OPERATOR_NS) $$CHART_VERSION_FLAG; \
+	echo "Waiting for Grafana Operator CRDs..."; \
+	for base in grafanas grafanadashboards grafanadatasources grafanafolders; do \
+	  CRD_NAME=$$($(KUBECTL) get crd -o name | grep -E "/$$base\.(grafana\.)?integreatly\.org$$" || true); \
+	  if [ -z "$$CRD_NAME" ]; then echo "Expected CRD $$base.(grafana.)?integreatly.org not found"; exit 1; fi; \
+	  $(KUBECTL) wait --for=condition=Established $$CRD_NAME --timeout=180s; \
+	done; \
+	echo "Waiting for operator deployment..."; \
+	DEPLOY_NAME=$$($(KUBECTL) -n $(GRAFANA_OPERATOR_NS) get deploy -l app.kubernetes.io/name=grafana-operator -o jsonpath='{.items[0].metadata.name}'); \
+	if [ -z "$$DEPLOY_NAME" ]; then DEPLOY_NAME="$(GRAFANA_OPERATOR_RELEASE)-controller-manager"; fi; \
+	$(KUBECTL) -n $(GRAFANA_OPERATOR_NS) rollout status deploy/$$DEPLOY_NAME --timeout=300s; \
+	echo "Grafana Operator installed."
+
+# ===== Grafana instance via CR =====
+GRAFANA_NS        ?= telemetry
+GRAFANA_NAME      ?= grafana
+# Path your test helper resolves to (GetManifestsDir()/grafana.yaml). Adjust if needed.
+GRAFANA_CR_FILE   ?= test/manifests/grafana.yaml
+
+.PHONY: install-grafana-instance
+install-grafana-instance:
+	@echo "Applying Grafana CR: $(GRAFANA_CR_FILE)"
+	@set -e; \
+	$(KUBECTL) get ns $(GRAFANA_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_NS); \
+	$(KUBECTL) apply -n $(GRAFANA_NS) -f $(GRAFANA_CR_FILE); \
+	echo "Waiting for deployment $(GRAFANA_NAME)-deployment creation..."; \
+	$(KUBECTL) -n $(GRAFANA_NS) wait --for=create deployment/$(GRAFANA_NAME)-deployment --timeout=300s; \
+	echo "Waiting for deployment $(GRAFANA_NAME)-deployment Available..."; \
+	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$(GRAFANA_NAME)-deployment --timeout=300s; \
+	echo "Grafana is ready."
+
+
+ifndef CI
+KUBECTL_OUTPUT_REDIRECT = > /dev/null
+else
+KUBECTL_OUTPUT_REDIRECT = 
+endif
+
+# k8s-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
+# $1 - action taken (create/apply/replace/delete)
+# $2 - Github org/repo of package which can be installed
+# $3 - specific version of package
+# $4 - file to be applied
+define k8s-tool
+{ \
+set -e; \
+package=https://github.com/$(2)/releases/download/$(3)/$(4) ;\
+if [ "$(1)" = "delete" ]; then \
+	$(info Running: $(KUBECTL) delete --ignore-not-found=true -f $${package}) \
+	$(KUBECTL) delete --ignore-not-found=true -f $${package} $(KUBECTL_OUTPUT_REDIRECT) ;\
+else \
+	$(info Running: $(KUBECTL) $(1) -f $${package}) \
+	$(KUBECTL) $(1) -f $${package} $(KUBECTL_OUTPUT_REDIRECT) ;\
+fi \
+}
+endef
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary

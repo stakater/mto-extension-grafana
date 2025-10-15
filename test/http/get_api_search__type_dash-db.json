@@ -1,0 +1,20 @@
+[
+    {
+        "id": 2,
+        "uid": "simple-dashboard",
+        "orgId": 1,
+        "title": "Simple Dashboard",
+        "uri": "db/simple-dashboard",
+        "url": "/d/simple-dashboard/simple-dashboard",
+        "slug": "",
+        "type": "dash-db",
+        "tags": [],
+        "isStarred": false,
+        "folderId": 1,
+        "folderUid": "eezj9bdl9t91cc",
+        "folderTitle": "telemetry",
+        "folderUrl": "/dashboards/f/eezj9bdl9t91cc/telemetry",
+        "sortMeta": 0,
+        "isDeleted": false
+    }
+]

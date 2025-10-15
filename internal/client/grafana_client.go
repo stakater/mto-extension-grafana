@@ -1,0 +1,376 @@
+package client
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
+)
+
+// httpClient implements the Client interface and embeds httpclient.Client.
+type httpClient struct {
+	httpclient.Client
+}
+
+func NewHTTPClient(baseUrl, username, password string) *httpClient {
+	return &httpClient{
+		Client: httpclient.NewHTTPClient(baseUrl, username, password),
+	}
+}
+
+// ---- Public interface ----
+
+type Client interface {
+	httpclient.Client
+	GetHealth(ctx context.Context) (*GrafanaHealth, error)
+
+	// Organizations
+	DeleteOrganization(ctx context.Context, orgId int) (*GrafanaDefaultResponse, error)
+	CreateOrganization(ctx context.Context, payload any) (*GrafanaOrganizationResponse, error)
+	UpdateOrganization(ctx context.Context, orgId int, payload any) (*GrafanaDefaultResponse, error)
+	GetOrganization(ctx context.Context, orgId int) (*GrafanaOrganization, error)
+	GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganization, error)
+
+	// SSO Settings
+	UpdateSsoSettings(ctx context.Context, provider string, payload any) error
+	GetSsoSettings(ctx context.Context, provider string) (*GrafanaSsoSettings, error)
+	ListSsoSettings(ctx context.Context) ([]*GrafanaSsoSettings, error)
+
+	// Admin
+	GetAdminStats(ctx context.Context) (*GrafanaAdminStats, error)
+
+	// Data sources
+	DeleteDatasource(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
+	CreateDatasource(ctx context.Context, payload any) (*GrafanaDataSourceResponse, error)
+	UpdateDatasource(ctx context.Context, uid string, payload any) (*GrafanaDataSourceResponse, error)
+	GetDatasource(ctx context.Context, uid string) (*GrafanaDataSource, error)
+	GetAllDatasources(ctx context.Context) ([]*GrafanaDataSource, error)
+
+	// Dashboards
+	DeleteDashboard(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
+	CreateUpdateDashboards(ctx context.Context, payload any) (*GrafanaDashboardResponse, error)
+	GetDashboard(ctx context.Context, uid string) (*GrafanaDashboard, error)
+	GetAllDashboards(ctx context.Context, query string) ([]*GrafanaSearchResult, error)
+
+	// Dashboard Permissions
+	GetDashboardPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error)
+	UpdateDashboardPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error)
+
+	// Folders
+	DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
+	CreateFolder(ctx context.Context, payload any) (*GrafanaFolder, error)
+	UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error)
+	GetFolder(ctx context.Context, uid string) (*GrafanaFolder, error)
+	GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error)
+	//GetAllFolders(query string) ([]*GrafanaSearchResult, error)
+
+	// Folder Permissions
+	GetFolderPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error)
+	UpdateFolderPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error)
+
+	// Search
+	Search(ctx context.Context, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error)
+}
+
+// --- Other APIs
+
+func (c *httpClient) GetHealth(ctx context.Context) (*GrafanaHealth, error) {
+	var health GrafanaHealth
+	err := c.Request(ctx, httpclient.GET, "/api/health", nil, &health, true)
+	if err != nil {
+		return nil, err
+	}
+	return &health, nil
+}
+
+// --- Organizations
+
+// DELETE /api/orgs/:orgId
+func (c *httpClient) DeleteOrganization(ctx context.Context, orgId int) (*GrafanaDefaultResponse, error) {
+	var org GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.DELETE, fmt.Sprintf("/api/orgs/%d", orgId), nil, &org, true)
+	if err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
+// POST /api/orgs
+func (c *httpClient) CreateOrganization(ctx context.Context, payload any) (*GrafanaOrganizationResponse, error) {
+	var org GrafanaOrganizationResponse
+	err := c.Request(ctx, httpclient.POST, "/api/orgs", payload, &org, true)
+	if err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
+// PUT /api/orgs/:orgId
+func (c *httpClient) UpdateOrganization(ctx context.Context, orgId int, payload any) (*GrafanaDefaultResponse, error) {
+	var org GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.PUT, fmt.Sprintf("/api/orgs/%d", orgId), payload, &org, true)
+	if err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
+// GET /api/org/:orgId
+func (c *httpClient) GetOrganization(ctx context.Context, orgId int) (*GrafanaOrganization, error) {
+	var org GrafanaOrganization
+	err := c.Request(ctx, httpclient.GET, fmt.Sprintf("/api/orgs/%d", orgId), nil, &org, true)
+	if err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
+// GET /api/orgs?perpage=10&page=1
+func (c *httpClient) GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganization, error) {
+	var orgs []*GrafanaOrganization
+	err := c.Request(ctx, httpclient.GET, "/api/orgs", nil, &orgs, true)
+	if err != nil {
+		return nil, err
+	}
+	return orgs, nil
+}
+
+// --- SSO Settings ---
+
+// PUT /api/v1/sso-settings/:provider
+func (c *httpClient) UpdateSsoSettings(ctx context.Context, provider string, payload any) error {
+	return c.Request(ctx, httpclient.PUT, "/api/v1/sso-settings/"+provider, payload, nil, true)
+}
+
+// GET /api/v1/sso-settings/:provider
+func (c *httpClient) GetSsoSettings(ctx context.Context, provider string) (*GrafanaSsoSettings, error) {
+	var sso GrafanaSsoSettings
+	err := c.Request(ctx, httpclient.GET, "/api/v1/sso-settings/"+provider, nil, &sso, true)
+	if err != nil {
+		return nil, err
+	}
+	return &sso, nil
+}
+
+// GET /api/v1/sso-settings
+func (c *httpClient) ListSsoSettings(ctx context.Context) ([]*GrafanaSsoSettings, error) {
+	var sso []*GrafanaSsoSettings
+	err := c.Request(ctx, httpclient.GET, "/api/v1/sso-settings", nil, &sso, true)
+	if err != nil {
+		return nil, err
+	}
+	return sso, nil
+}
+
+// GET /api/admin/stats
+func (c *httpClient) GetAdminStats(ctx context.Context) (*GrafanaAdminStats, error) {
+	var stats GrafanaAdminStats
+	err := c.Request(ctx, httpclient.GET, "/api/admin/stats", nil, &stats, true)
+	if err != nil {
+		return nil, err
+	}
+	return &stats, nil
+}
+
+// --- Data sources ---
+
+// DELETE /api/datasources/uid/:uid
+func (c *httpClient) DeleteDatasource(ctx context.Context, uid string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.DELETE, "/api/datasources/uid/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// POST /api/datasources
+func (c *httpClient) CreateDatasource(ctx context.Context, payload any) (*GrafanaDataSourceResponse, error) {
+	res := GrafanaDataSourceResponse{}
+	err := c.Request(ctx, httpclient.POST, "/api/datasources", payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PUT /api/datasources/uid/:uid
+func (c *httpClient) UpdateDatasource(ctx context.Context, uid string, payload any) (*GrafanaDataSourceResponse, error) {
+	res := GrafanaDataSourceResponse{}
+	err := c.Request(ctx, httpclient.PUT, "/api/datasources/uid/"+uid, payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GET /api/datasources/uid/:uid
+func (c *httpClient) GetDatasource(ctx context.Context, uid string) (*GrafanaDataSource, error) {
+	var res GrafanaDataSource
+	err := c.Request(ctx, httpclient.GET, "/api/datasources/uid/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GET /api/datasources
+func (c *httpClient) GetAllDatasources(ctx context.Context) ([]*GrafanaDataSource, error) {
+	var res []*GrafanaDataSource
+	err := c.Request(ctx, httpclient.GET, "/api/datasources", nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// --- Dashboards ---
+
+// DELETE /api/dashboards/uid/:uid
+func (c *httpClient) DeleteDashboard(ctx context.Context, uid string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.DELETE, "/api/dashboards/uid/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// POST /api/dashboards/db
+// Creates a new dashboard or updates an existing dashboard.
+func (c *httpClient) CreateUpdateDashboards(ctx context.Context, payload any) (*GrafanaDashboardResponse, error) {
+	var res GrafanaDashboardResponse
+	err := c.Request(ctx, httpclient.POST, "/api/dashboards/db", payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GET /api/dashboards/uid/:uid
+func (c *httpClient) GetDashboard(ctx context.Context, uid string) (*GrafanaDashboard, error) {
+	var res GrafanaDashboard
+	err := c.Request(ctx, httpclient.GET, "/api/dashboards/uid/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GET /api/search/?type=dash-db&query=...
+func (c *httpClient) GetAllDashboards(ctx context.Context, query string) ([]*GrafanaSearchResult, error) {
+	params := NewGrafanaSearchParams().
+		WithType(GrafanaSearchTypeDashboard).
+		WithQuery(query)
+	return c.Search(ctx, params)
+}
+
+// --- Dashboard Permissions ---
+
+// GET /api/dashboards/:uid/permissions
+func (c *httpClient) GetDashboardPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error) {
+	var res GrafanaPermissions
+	err := c.Request(ctx, httpclient.GET, "/api/dashboards/"+uid+"/permissions", nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// POST /api/dashboards/:uid/permissions
+func (c *httpClient) UpdateDashboardPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.POST, "/api/dashboards/"+uid+"/permissions", payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// --- Folders ---
+
+// DELETE /api/folders/:uid
+func (c *httpClient) DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.DELETE, "/api/folders/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// POST /api/folders
+// Creates a new folder.
+func (c *httpClient) CreateFolder(ctx context.Context, payload any) (*GrafanaFolder, error) {
+	var res GrafanaFolder
+	err := c.Request(ctx, httpclient.POST, "/api/folders", payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PUT /api/folders/:uid
+// Updates an existing folder.
+func (c *httpClient) UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error) {
+	var res GrafanaFolder
+	err := c.Request(ctx, httpclient.PUT, "/api/folders/"+uid, payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GET /api/folders/:uid
+func (c *httpClient) GetFolder(ctx context.Context, uid string) (*GrafanaFolder, error) {
+	var res GrafanaFolder
+	err := c.Request(ctx, httpclient.GET, "/api/folders/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GET /api/folders
+func (c *httpClient) GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error) {
+	var res []*GrafanaFolderReference
+	err := c.Request(ctx, httpclient.GET, "/api/folders", nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// --- Folder Permissions ---
+
+// GET /api/folders/:uid/permissions
+func (c *httpClient) GetFolderPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error) {
+	var res GrafanaPermissions
+	err := c.Request(ctx, httpclient.GET, "/api/folders/"+uid+"/permissions", nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// POST /api/folders/:uid/permissions
+func (c *httpClient) UpdateFolderPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.Request(ctx, httpclient.POST, "/api/folders/"+uid+"/permissions", payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// --- Search ---
+
+// GET /api/search/
+func (c *httpClient) Search(ctx context.Context, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error) {
+	var res []*GrafanaSearchResult
+	err := c.Request(ctx, httpclient.GET, "/api/search/?"+params.ToQueryString(), nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}

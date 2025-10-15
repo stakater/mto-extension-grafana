@@ -20,7 +20,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	apiclient "github.com/stakater-ab/mto-extension-grafana/internal/client"
-	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -40,11 +40,6 @@ var (
 )
 
 const (
-	// We’ll resolve this safely at runtime; keep the legacy name as first candidate.
-	extManifestLegacy = "test/manifests/grafana-extension.yaml"
-	extManifestNew    = "test/manifests/mto-extension-grafana.yaml"
-
-	// PF target you actually have in the cluster:
 	grafanaSvcNamespace = "telemetry"
 	grafanaSvcName      = "grafana-service"
 	grafanaSvcPort      = 3000
@@ -77,11 +72,10 @@ func safeRepoRelative(p string) (string, error) {
 	return "", fmt.Errorf("cannot find path: %s (checked %s and %s)", p, p, alt)
 }
 
-// resolveExtManifest tries both legacy and new filenames, safely.
 func resolveExtManifest() (string, error) {
 	paths := []string{
-		"test/manifests/grafana-extension.yaml",     // legacy; you said this exists
-		"test/manifests/mto-extension-grafana.yaml", // new name (fallback)
+		"test/manifests/grafana-extension.yaml",
+		"test/manifests/mto-extension-grafana.yaml",
 	}
 	var lastErr error
 	for _, p := range paths {
@@ -132,7 +126,6 @@ var _ = BeforeSuite(func() {
 			"--address=127.0.0.1",
 		}
 		cmd := exec.CommandContext(ctx, "kubectl", args...)
-		// Put kubectl in its own process group so we can kill the whole thing.
 		if runtime.GOOS != "windows" {
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		}
@@ -177,7 +170,6 @@ var _ = BeforeSuite(func() {
 		go drain(stdout)
 		go drain(stderr)
 
-		// Reap; if it dies, we'll detect below.
 		go func() { _ = cmd.Wait() }()
 		return nil
 	}

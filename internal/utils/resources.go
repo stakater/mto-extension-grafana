@@ -43,8 +43,8 @@ type appInstance struct {
 func NewGrafanaExtensionInstance() *appInstance {
 	return &appInstance{
 		name: types.NamespacedName{
-			Name:      "grafana-extension",
-			Namespace: "grafana-extension-system",
+			Name:      "mto-extension-grafana",
+			Namespace: "mto-extension-grafana-system",
 		},
 		servicePort:    65355,
 		secretName:     "",

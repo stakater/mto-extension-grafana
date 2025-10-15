@@ -11,9 +11,9 @@ Datasources are only synchronized if their GrafanaDatasource resource includes s
 
 To run E2E tests locally, follow these steps.
 
-`make docker-build IMG=ghcr.io/stakater-ab/grafana-extension:dev`
+`make docker-build IMG=ghcr.io/stakater-ab/mto-extension-grafana:dev`
 
-`make deploy IMG="ghcr.io/stakater-ab/grafana-extension:dev" GHCR_USERNAME=erik-lindeborg-stakater GHCR_TOKEN=ghp_xxxxx`
+`make deploy IMG="ghcr.io/stakater-ab/mto-extension-grafana:dev" GHCR_USERNAME=erik-lindeborg-stakater GHCR_TOKEN=ghp_xxxxx`
 
 `make test-e2e`
 

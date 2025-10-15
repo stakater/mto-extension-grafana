@@ -434,13 +434,13 @@ spec:
           - subjectaccessreviews
           verbs:
           - create
-        serviceAccountName: grafana-extension-controller-manager
+        serviceAccountName: mto-extension-grafana-controller-manager
       deployments:
       - label:
           app.kubernetes.io/managed-by: kustomize
-          app.kubernetes.io/name: grafana-extension
+          app.kubernetes.io/name: mto-extension-grafana
           control-plane: controller-manager
-        name: grafana-extension-controller-manager
+        name: mto-extension-grafana-controller-manager
         spec:
           replicas: 1
           selector:
@@ -461,7 +461,7 @@ spec:
                 - --health-probe-bind-address=:8081
                 command:
                 - /manager
-                image: ghcr.io/stakater/grafana-extension:v0.0.1
+                image: ghcr.io/stakater/mto-extension-grafana:v0.0.1
                 livenessProbe:
                   httpGet:
                     path: /healthz
@@ -491,7 +491,7 @@ spec:
               - name: saap-dockerconfigjson
               securityContext:
                 runAsNonRoot: true
-              serviceAccountName: grafana-extension-controller-manager
+              serviceAccountName: mto-extension-grafana-controller-manager
               terminationGracePeriodSeconds: 10
       permissions:
       - rules:
@@ -526,7 +526,7 @@ spec:
           verbs:
           - create
           - patch
-        serviceAccountName: grafana-extension-controller-manager
+        serviceAccountName: mto-extension-grafana-controller-manager
     strategy: deployment
   installModes:
   - supported: false

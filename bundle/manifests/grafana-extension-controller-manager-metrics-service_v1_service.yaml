@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
     app.kubernetes.io/name: mto-extension-grafana
     control-plane: controller-manager
-  name: grafana-extension-controller-manager-metrics-service
+  name: mto-extension-grafana-controller-manager-metrics-service
 spec:
   ports:
   - name: https

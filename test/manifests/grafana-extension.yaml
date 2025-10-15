@@ -2,7 +2,7 @@ apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
 kind: Grafana
 metadata:
   name: grafana-sample
-  namespace: grafana-extension-system
+  namespace: mto-extension-grafana-system
 spec:
   deletionPolicy: Delete
   scaffolding:

@@ -6,7 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"syscall"
@@ -32,20 +35,63 @@ var (
 		cmd       *exec.Cmd
 		cancel    context.CancelFunc
 		drainWg   sync.WaitGroup
-		lastLines bytes.Buffer // ring-ish buffer for last ~few KB of logs (not printed; for local debug)
+		lastLines bytes.Buffer // ring-ish buffer of last few KB of PF logs (kept in memory)
 	}
 )
 
 const (
-	grafanaExtManifestPath = "test/manifests/grafana-extension.yaml"
-	extNamespace           = "grafana-extension-system"
-	extName                = "grafana-sample"
+	// We’ll resolve this safely at runtime; keep the legacy name as first candidate.
+	extManifestLegacy = "test/manifests/grafana-extension.yaml"
+	extManifestNew    = "test/manifests/mto-extension-grafana.yaml"
+
+	// PF target you actually have in the cluster:
+	grafanaSvcNamespace = "telemetry"
+	grafanaSvcName      = "grafana-service"
+	grafanaSvcPort      = 3000
+
+	extNamespace = "mto-extension-grafana-system"
+	extName      = "grafana-sample"
 )
 
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting mto-extension-grafana suite\n")
 	RunSpecs(t, "e2e suite")
+}
+
+// safeRepoRelative replicates repoRelative but returns (path, error) instead of panicking.
+func safeRepoRelative(p string) (string, error) {
+	// 1) Try as given (works if CWD = repo root)
+	if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+		return p, nil
+	}
+
+	// 2) Try from repo root = dirname(this file)/../..
+	_, file, _, _ := runtime.Caller(0)
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	alt := filepath.Join(repoRoot, p)
+	if fi, err := os.Stat(alt); err == nil && !fi.IsDir() {
+		return alt, nil
+	}
+
+	return "", fmt.Errorf("cannot find path: %s (checked %s and %s)", p, p, alt)
+}
+
+// resolveExtManifest tries both legacy and new filenames, safely.
+func resolveExtManifest() (string, error) {
+	paths := []string{
+		"test/manifests/grafana-extension.yaml",     // legacy; you said this exists
+		"test/manifests/mto-extension-grafana.yaml", // new name (fallback)
+	}
+	var lastErr error
+	for _, p := range paths {
+		if abs, err := safeRepoRelative(p); err == nil {
+			return abs, nil
+		} else {
+			lastErr = err
+		}
+	}
+	return "", fmt.Errorf("grafana extension manifest not found; last error: %v", lastErr)
 }
 
 var _ = BeforeSuite(func() {
@@ -68,14 +114,21 @@ var _ = BeforeSuite(func() {
 
 	By("starting kubectl port-forward (draining stdout/stderr to avoid I/O hang)")
 	startPF := func() error {
+		// Fail early if a stale PF left the port bound.
+		ln, e := net.Listen("tcp", "127.0.0.1:13000")
+		if e != nil {
+			return fmt.Errorf("local port 13000 busy: %w", e)
+		}
+		_ = ln.Close()
+
 		ctx, cancel := context.WithCancel(context.Background())
 		pf.cancel = cancel
 
 		args := []string{
-			"-n", grafana.GetNamespace(),
+			"-n", grafanaSvcNamespace,
 			"port-forward",
-			"service/" + grafana.GetName() + "-service",
-			fmt.Sprintf("%d:%d", 13000, grafana.GetServicePort()),
+			"service/" + grafanaSvcName,
+			fmt.Sprintf("%d:%d", 13000, grafanaSvcPort),
 			"--address=127.0.0.1",
 		}
 		cmd := exec.CommandContext(ctx, "kubectl", args...)
@@ -94,8 +147,6 @@ var _ = BeforeSuite(func() {
 			cancel()
 			return err
 		}
-		// Do not attach stdin.
-		// cmd.Stdin = nil
 
 		if err := cmd.Start(); err != nil {
 			cancel()
@@ -107,43 +158,39 @@ var _ = BeforeSuite(func() {
 		drain := func(r io.Reader) {
 			defer pf.drainWg.Done()
 			sc := bufio.NewScanner(r)
-			// set a large enough buf to avoid token too long on occasional bursts
+			// avoid "token too long" on bursts
 			const max = 256 * 1024
 			buf := make([]byte, 64*1024)
 			sc.Buffer(buf, max)
 			for sc.Scan() {
 				line := sc.Bytes()
-				// keep last ~4KB in buffer for debugging (not printed)
 				if pf.lastLines.Len() > 4096 {
 					pf.lastLines.Reset()
 				}
 				pf.lastLines.Write(line)
 				pf.lastLines.WriteByte('\n')
 			}
-			_ = sc.Err() // ignore; we only drain
+			_ = sc.Err()
 		}
 
 		pf.drainWg.Add(2)
 		go drain(stdout)
 		go drain(stderr)
 
-		// Reap in background so Wait() later returns immediately if already exited.
+		// Reap; if it dies, we'll detect below.
 		go func() { _ = cmd.Wait() }()
 		return nil
 	}
 
 	stopPF := func() {
-		// Idempotent
 		if pf.cancel != nil {
 			pf.cancel()
 		}
-		// Send kill to process group to ensure tunnels die.
 		if pf.cmd != nil && pf.cmd.Process != nil && runtime.GOOS != "windows" {
 			_ = syscall.Kill(-pf.cmd.Process.Pid, syscall.SIGKILL) // -pid = group
 		} else if pf.cmd != nil && pf.cmd.Process != nil {
 			_ = pf.cmd.Process.Kill()
 		}
-		// Wait for pipes to drain to close.
 		pf.drainWg.Wait()
 		if pf.cmd != nil {
 			_ = pf.cmd.Wait()
@@ -152,18 +199,16 @@ var _ = BeforeSuite(func() {
 		pf.cancel = nil
 	}
 
-	// Always tear down, even on failures/timeouts.
 	DeferCleanup(stopPF)
-
 	Expect(startPF()).To(Succeed())
 
 	By("waiting for Grafana /api/health via 127.0.0.1:13000")
 	ctx := context.Background()
 	Eventually(func(g Gomega) {
 		_, err := api.GetHealth(ctx)
-		// If kubectl died immediately, surface that quickly:
+		// If PF died immediately, surface logs:
 		if pf.cmd != nil {
-			if errWait := pf.cmd.ProcessState; errWait != nil && errWait.Exited() {
+			if ps := pf.cmd.ProcessState; ps != nil && ps.Exited() {
 				g.Expect(fmt.Errorf("kubectl port-forward exited early")).ToNot(HaveOccurred(),
 					"kubectl PF died; last lines:\n%s", pf.lastLines.String())
 			}
@@ -174,9 +219,11 @@ var _ = BeforeSuite(func() {
 		Should(Succeed(), "Grafana /api/health should be reachable at 127.0.0.1:13000")
 
 	By("applying the Grafana Extension CR")
-	cmd := exec.Command("kubectl", "apply", "-f", grafanaExtManifestPath)
+	extPath, err := resolveExtManifest()
+	Expect(err).NotTo(HaveOccurred(), "cannot resolve grafana extension manifest path")
+	cmd := exec.Command("kubectl", "apply", "-f", extPath)
 	_, err = testutils.Run(cmd)
-	Expect(err).NotTo(HaveOccurred(), "kubectl apply failed for %s", grafanaExtManifestPath)
+	Expect(err).NotTo(HaveOccurred(), "kubectl apply failed for %s", extPath)
 
 	By("waiting for the Grafana Extension CR to exist")
 	Eventually(func() error {

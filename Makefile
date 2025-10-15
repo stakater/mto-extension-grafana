@@ -4,8 +4,8 @@
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
 VERSION ?= 0.0.1
-OPERATOR_NAME ?= grafana-extension
-OPERATOR_NS ?= grafana-extension-system
+OPERATOR_NAME ?= mto-extension-grafana
+OPERATOR_NS ?= mto-extension-grafana-system
 CATALOG_DIR_PATH ?= catalog
 DOCKER_REPO_BASE ?= ghcr.io/stakater
 PROJECT_NAME ?= telemetry.tenantoperator.stakater.com
@@ -250,12 +250,12 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	tmp="$$(mktemp -t Dockerfile.cross.XXXXXX)"; \
 	awk 'BEGIN{done=0} !done && $$1=="FROM"{ sub(/^FROM/,"FROM --platform=\\$${BUILDPLATFORM}"); done=1 } {print}' Dockerfile > "$$tmp"; \
 	# ensure the builder exists (idempotent)
-	if ! $(CONTAINER_TOOL) buildx inspect grafana-extension-builder >/dev/null 2>&1; then \
-	  $(CONTAINER_TOOL) buildx create --name grafana-extension-builder --driver docker-container >/dev/null; \
+	if ! $(CONTAINER_TOOL) buildx inspect mto-extension-grafana-builder >/dev/null 2>&1; then \
+	  $(CONTAINER_TOOL) buildx create --name mto-extension-grafana-builder --driver docker-container >/dev/null; \
 	fi; \
 	# build using that builder (don’t mutate global builder state)
 	$(CONTAINER_TOOL) buildx build \
-	  --builder grafana-extension-builder \
+	  --builder mto-extension-grafana-builder \
 	  --push \
 	  --platform="$(PLATFORMS)" \
 	  --tag "$(IMG)" \

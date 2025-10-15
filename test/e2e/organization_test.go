@@ -82,17 +82,19 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 })
 
 func repoRelative(p string) string {
-	// Try as given (works if CWD=repo root)
-	if _, err := os.Stat(p); err == nil {
+	// Try as given (works if CWD = repo root)
+	if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
 		return p
 	}
 
-	// Try relative to this test file’s dir (works if CWD is anything)
-	_, file, _, _ := runtime.Caller(0)                // this source file
-	alt := filepath.Join(filepath.Dir(file), "..", p) // e2e/.. = repo root
-	if _, err := os.Stat(alt); err == nil {
+	// Compute repo root: this file is test/e2e/..., so go two levels up (../..)
+	_, file, _, _ := runtime.Caller(0)
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	alt := filepath.Join(repoRoot, p)
+
+	if fi, err := os.Stat(alt); err == nil && !fi.IsDir() {
 		return alt
 	}
 
-	panic("cannot find path: " + p)
+	panic("cannot find path: " + p + " (looked in " + p + " and " + alt + ")")
 }

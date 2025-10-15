@@ -2,7 +2,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   creationTimestamp: null
-  name: grafana-extension-metrics-reader
+  name: mto-extension-grafana-metrics-reader
 rules:
 - nonResourceURLs:
   - /metrics

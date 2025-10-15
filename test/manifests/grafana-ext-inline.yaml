@@ -1,8 +1,8 @@
 apiVersion: telemetry.tenantoperator.stakater.com/v1beta1
 kind: Grafana
 metadata:
-  name: grafana-extension
-  namespace: grafana-extension-system
+  name: mto-extension-grafana
+  namespace: mto-extension-grafana-system
 spec:
   server:
     name: grafana

@@ -16,7 +16,7 @@ import (
 
 var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 	const (
-		tenantFile = "test/manifests/tenant-mytenant.yaml"
+		tenantFile = "test/manifests/tenant.yaml"
 		tenantName = "mytenant"
 	)
 

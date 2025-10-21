@@ -1,18 +1,28 @@
 # What is left to do
 
+- [x] End-to-end test [see E2E](#e2e)
+
+
 - [x] Datasources sync to organisations/tenants
 - [x] Dashboard sync to organisations/tenants
 - [ ] Scaffolding according to [docs](https://github.com/stakater/mto-docs/blob/grafana-extension/content/integrations/grafana/readme.md)
-- [ ] End-to-end test [see E2E](#e2e)
 
 
 ## E2E
-- [ ] Should communicate with Grafana (over api)
-- [ ] Should set correct settings (per mode)
+- [x] Should communicate with Grafana (over api)
+- [x] Creates grafana organization per tenant
+- [ ] Organization members
+
+
 - [ ] Should provision expected datasources on all tenants
-- [ ] Should provision expected dashboards on all tenants
 - [ ] Should provision expected datasources on limited tenants
+
+
+- [ ] Should provision expected dashboards on all tenants
 - [ ] Should provision expected dashboards on limited tenants
+
+
+- [ ] Should set correct settings (per mode)
 - [ ] A user **should** be able to login
 - [ ] A user **should** be able to browse around
 - [ ] A user **should** have correct permissions

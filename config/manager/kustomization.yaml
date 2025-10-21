@@ -5,4 +5,4 @@ kind: Kustomization
 images:
 - name: controller
   newName: ghcr.io/stakater/mto-extension-grafana
-  newTag: v0.0.1
+  newTag: dev

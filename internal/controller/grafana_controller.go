@@ -19,6 +19,7 @@ import (
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
@@ -153,11 +154,45 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		},
 	}
 
+	// fetch the extension namespace at runtime
+	grafanaNs := ""
+	{
+		var list extv1alpha1.GrafanaList
+		if err := r.Client.List(context.Background(), &list); err == nil && len(list.Items) > 0 {
+			grafanaNs = list.Items[0].Spec.Server.Namespace
+		}
+	}
+	nsFilter := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return grafanaNs == "" || o.GetNamespace() == grafanaNs
+	})
+
 	// Target GVK for Tenant
 	tenantGVK := schema.GroupVersionKind{
 		Group:   "tenantoperator.stakater.com",
 		Version: "v1beta3",
 		Kind:    "Tenant",
+	}
+
+	mapDsToExt := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+		var list extv1alpha1.GrafanaList
+		if err := r.Client.List(ctx, &list); err != nil {
+			return nil
+		}
+		reqs := make([]ctrl.Request, 0, len(list.Items))
+		for i := range list.Items {
+			reqs = append(reqs, ctrl.Request{NamespacedName: types.NamespacedName{
+				Namespace: list.Items[i].Namespace, Name: list.Items[i].Name,
+			}})
+		}
+		return reqs
+	})
+
+	dsPred := predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+		},
+		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}
 
 	// Build a prototype object for Watches(); prefer typed if already registered.
@@ -180,6 +215,8 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
+		Watches(&grafanav1beta1.GrafanaDatasource{}, mapDsToExt, builder.WithPredicates(dsPred, nsFilter)).
+		Watches(&grafanav1beta1.GrafanaDashboard{}, mapDsToExt, builder.WithPredicates(dsPred, nsFilter)).
 		Named("grafana").
 		Complete(r)
 }

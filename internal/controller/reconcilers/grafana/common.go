@@ -77,8 +77,14 @@ func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *exte
 			log.V(1).Info("Skipping Grafana instance with empty name or namespace", "instance", g)
 			continue
 		}
-		if g.ObjectMeta.Name == ext.Spec.Server.Name && g.ObjectMeta.Namespace == ext.Spec.Server.Namespace {
-			log.Info("Found matching Grafana instance", "instance", g)
+		if g.Name == ext.Spec.Server.Name && g.Namespace == ext.Spec.Server.Namespace {
+			log.Info(
+				"Found matching Grafana instance",
+				"name", g.Name,
+				"namespace", g.Namespace,
+				"version", g.Spec.Version,
+				"stage", g.Status.Stage,
+			)
 			*grafana = g
 			return nil
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 )
@@ -399,26 +400,43 @@ func (c *httpClient) GetAllDatasourcesInOrg(ctx context.Context, orgID int) ([]*
 }
 
 func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int, uid string, payload any) (*GrafanaDataSourceResponse, error) {
-	var res GrafanaDataSourceResponse
 	headers := map[string]string{"X-Grafana-Org-Id": strconv.Itoa(orgID)}
+	pathUID := "/api/datasources/uid/" + url.PathEscape(uid)
 
-	// Try update first (PUT)
-	path := "/api/datasources/uid/" + url.PathEscape(uid)
-	err := c.RequestWithHeaders(ctx, httpclient.PUT, path, payload, &res, true, headers)
-	if err == nil {
-		return &res, nil
-	}
-
-	// If 404 → create instead (POST)
-	var statusErr interface{ StatusCode() int }
-	if errors.As(err, &statusErr) && statusErr.StatusCode() == 404 {
-		res = GrafanaDataSourceResponse{}
-		err = c.RequestWithHeaders(ctx, httpclient.POST, "/api/datasources", payload, &res, true, headers)
-		if err != nil {
-			return nil, err
+	// 1) Probe existence via GET
+	var probe GrafanaDataSource
+	getErr := c.RequestWithHeaders(ctx, httpclient.GET, pathUID, nil, &probe, true, headers)
+	if getErr != nil {
+		if isNotFoundErr(getErr) {
+			var res GrafanaDataSourceResponse
+			if err := c.RequestWithHeaders(ctx, httpclient.POST, "/api/datasources", payload, &res, true, headers); err != nil {
+				return nil, err
+			}
+			return &res, nil
 		}
-		return &res, nil
+		// any other error → fail immediately
+		return nil, getErr
 	}
 
-	return nil, err
+	// 2) Exists → update
+	var res GrafanaDataSourceResponse
+	if err := c.RequestWithHeaders(ctx, httpclient.PUT, pathUID, payload, &res, true, headers); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// isNotFoundErr returns true if err represents HTTP 404.
+// Works with multiple possible error shapes to avoid brittle matching.
+func isNotFoundErr(err error) bool {
+	// a) Typed status interface
+	type statusCoder interface{ StatusCode() int }
+	var sc statusCoder
+	if errors.As(err, &sc) && sc.StatusCode() == 404 {
+		return true
+	}
+	// b) String fallback (as seen in your logs)
+	// e.g. "HttpClient GET /api/...: status 404"
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "status 404") || strings.Contains(msg, " 404")
 }

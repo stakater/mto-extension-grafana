@@ -24,7 +24,9 @@ To run E2E tests locally, follow these steps.
 `make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=erik-lindeborg-stakater GHCR_TOKEN=ghp_xxxxx`
 
 `kubectl apply -f test/manifests/grafana-extension.yaml`
+
 `kubectl apply -f test/manifests/tenant.yaml`
+
 `kubectl apply -f test/manifests/datasource-loki.yaml`
 
 #### Log in to Grafana

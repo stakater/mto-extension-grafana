@@ -33,3 +33,15 @@
 - [ ] A user **should not** edit dashboard
 - [ ] A user **should not** edit datasources
 ...
+
+---
+
+### Minor
+- [ ] Review reconcile.
+- [ ] Log when creating org in grafana.
+
+---
+
+### Datasources
+- [ ] Removing Grafana Datasource CR is not reconciling
+- [ ] Fix invalid Loki Datasource URL in Grafana 

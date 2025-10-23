@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +17,10 @@ import (
 )
 
 type Client interface {
+	// Existing method
 	Request(ctx context.Context, method httpVerb, path string, body any, object any, want2xx bool) error
+	// New: same as Request, but merges extra headers into the request (e.g., X-Grafana-Org-Id)
+	RequestWithHeaders(ctx context.Context, method httpVerb, path string, body any, object any, want2xx bool, headers map[string]string) error
 }
 
 // ---- HTTP verbs ----
@@ -157,30 +161,48 @@ func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
 	return b, nil
 }
 
+// Request keeps existing behavior.
 func (c *httpClient) Request(ctx context.Context, method httpVerb, path string, body any, object any, want2xx bool) error {
-	var (
-		req  *http.Request
-		err  error
-		data []byte
-	)
-	if c.username == "" || c.password == "" {
-		req, err = c.authReq(ctx, string(method), path, body)
-	} else {
-		req, err = c.authReq(ctx, string(method), path, body)
-	}
+	return c.RequestWithHeaders(ctx, method, path, body, object, want2xx, nil)
+}
+
+// RequestWithHeaders performs an HTTP request with additional headers merged into the request.
+// Headers passed here (e.g., "X-Grafana-Org-Id") will override any same-named defaults.
+func (c *httpClient) RequestWithHeaders(
+	ctx context.Context,
+	method httpVerb,
+	path string,
+	body any,
+	object any,
+	want2xx bool,
+	headers map[string]string,
+) error {
+	req, err := c.authReq(ctx, string(method), path, body)
 	if err != nil {
 		return err
 	}
 
-	data, err = c.do(req, want2xx)
+	// Merge extra headers (if any)
+	for k, v := range headers {
+		// normalize common header keys if you like; left as-is to avoid surprises
+		req.Header.Set(k, v)
+	}
+
+	data, err := c.do(req, want2xx)
 	if err != nil {
 		return err
 	}
 	if object != nil {
-		err = json.Unmarshal(data, object)
-		if err != nil {
+		if err := json.Unmarshal(data, object); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ----- convenience helpers (optional) -----
+
+// WithOrgHeader builds a header map for scoping a call to a specific Grafana organization.
+func WithOrgHeader(orgID int) map[string]string {
+	return map[string]string{"X-Grafana-Org-Id": strconv.Itoa(orgID)}
 }

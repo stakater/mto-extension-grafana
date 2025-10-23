@@ -40,107 +40,185 @@ func NewDatasourcesReconciler(client client.Client) reconcilers.OperatorReconcil
 
 func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Datasources")
-	var err error
-	if err = getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
-		return metav1.ConditionFalse, err
-	}
 
-	datasources, err := r.getSynchronizedDatasources(ctx, cr)
-	if err != nil || len(datasources) == 0 {
-		log.V(1).Info("No valid datasources found")
+	log.V(1).Info("starting reconciliation")
+	if cr == nil {
+		log.Info("no Grafana CR provided; skipping")
 		return metav1.ConditionTrue, nil
 	}
+
+	// Acquire/refresh API client
+	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+		log.Error(err, "failed to get Grafana API client")
+		return metav1.ConditionFalse, err
+	}
+	log.V(1).Info("Grafana API client ready")
+
+	// Discover candidate datasources
+	datasources, err := r.getSynchronizedDatasources(ctx, cr)
+	if err != nil {
+		log.Error(err, "failed to list GrafanaDatasource CRs")
+		return metav1.ConditionFalse, err
+	}
+	if len(datasources) == 0 {
+		log.Info("no valid GrafanaDatasource CRs found; nothing to sync")
+		return metav1.ConditionTrue, nil
+	}
+	log.Info("discovered synchronized datasources",
+		"count", len(datasources),
+		"namespace", cr.Spec.Server.Namespace)
+
+	// Expose base UIDs by type into vars.Datasources
 	vars.Datasources = map[string]string{}
 	for _, source := range datasources {
-		vars.Datasources[source.Spec.Datasource.Type] = source.Spec.Datasource.UID
+		baseType := source.Spec.Datasource.Type
+		baseUID := source.Spec.Datasource.UID
+		vars.Datasources[baseType] = baseUID
+		log.V(1).Info("base datasource discovered", "type", baseType, "uid", baseUID, "name", source.Name)
 	}
 
+	// Guard: organizations must be present for per-tenant sync
+	if len(vars.Organisations) == 0 {
+		log.Info("no Organisations provided; skipping datasource sync")
+		return metav1.ConditionTrue, nil
+	}
+	log.Info("synchronizing datasources per organisation", "orgCount", len(vars.Organisations))
+
+	// Per org, per datasource
 	for _, org := range vars.Organisations {
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+		orgLog.Info("begin tenant datasource sync")
+
 		for _, source := range datasources {
+			orgLog.V(1).Info("processing datasource CR", "crName", source.Name, "baseUID", source.Spec.Datasource.UID, "baseType", source.Spec.Datasource.Type)
+
+			// Build model from CR
 			datasource, err := r.buildDatasourceModel(ctx, source)
 			if err != nil {
-				log.Error(err, "failed to build datasource model from GrafanaDatasource resource", "resource", source.Name)
+				orgLog.Error(err, "failed to build datasource model from GrafanaDatasource", "resource", source.Name)
+				return metav1.ConditionFalse, err
+			}
+			orgLog.V(1).Info("built base datasource model",
+				"uid", datasource.UID,
+				"type", datasource.Type,
+				"url", datasource.URL)
+
+			// Apply tenant customizations (uid suffix, header, loki url)
+			if err := r.changeTenant(org, datasource, source); err != nil {
+				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
+				return metav1.ConditionFalse, err
+			}
+			orgLog.Info("tenant-adjusted datasource",
+				"finalUID", datasource.UID,
+				"type", datasource.Type,
+				"url", datasource.URL)
+
+			// Sync to Grafana (Update is used as upsert by our client — if not, this will 404)
+			orgLog.Info("updating datasource in Grafana", "targetUID", datasource.UID)
+			//_, err = r.apiClient.UpdateDatasource(ctx, datasource.UID, datasource)
+			//if err != nil {
+			//	orgLog.Error(err, "failed to update datasource in Grafana", "targetUID", datasource.UID)
+			//	return metav1.ConditionFalse, err
+			//}
+
+			orgID := int(org.OrgID64)
+			_, err = r.apiClient.UpsertDatasourceInOrg(ctx, orgID, datasource.UID, datasource)
+			if err != nil {
+				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", orgID)
 				return metav1.ConditionFalse, err
 			}
 
-			err = r.changeTenant(org, datasource, source)
-			if err != nil {
-				log.Error(err, "failed to update datasource for tenant", "tenant", org.Name, "resource", source.Name)
-				return metav1.ConditionFalse, err
-			}
-
-			_, err = r.apiClient.UpdateDatasource(ctx, datasource.UID, datasource)
-			if err != nil {
-				log.Error(err, "failed to sync datasource in Grafana", "tenant", org.Name)
-				return metav1.ConditionFalse, err
-			}
+			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
 		}
+
+		orgLog.Info("finished tenant datasource sync")
 	}
 
+	log.V(1).Info("reconciliation complete")
 	return metav1.ConditionTrue, nil
 }
 
 func (r *DatasourcesReconciler) getSynchronizedDatasources(ctx context.Context, cr *extv1alpha1.Grafana) ([]*grafanav1beta1.GrafanaDatasource, error) {
 	log := logf.FromContext(ctx).WithName("getSynchronizedDatasources")
-	var err error
 
 	datasourceList := &grafanav1beta1.GrafanaDatasourceList{}
 	opts := []client.ListOption{
 		client.InNamespace(cr.Spec.Server.Namespace),
 	}
-	err = r.client.List(context.TODO(), datasourceList, opts...)
-	if err != nil || len(datasourceList.Items) == 0 {
+	if err := r.client.List(ctx, datasourceList, opts...); err != nil {
+		log.Error(err, "failed listing GrafanaDatasource objects", "namespace", cr.Spec.Server.Namespace)
 		return nil, err
 	}
-
-	datasources := []*grafanav1beta1.GrafanaDatasource{}
-	for _, ds := range datasourceList.Items {
-		if !ds.Spec.AllowCrossNamespaceImport {
-			log.V(1).Info("skipping datasource without AllowCrossNamespaceImport=true", "resource", ds.Name)
-			continue
-		}
-		cond := false
-		for _, condition := range ds.Status.Conditions {
-			if condition.Type != "DatasourceSynchronized" || condition.Status != metav1.ConditionTrue {
-				log.V(1).Info("skipping datasource that is not synchronized", "resource", ds.Name)
-				continue
-			}
-			cond = true
-		}
-		if !cond {
-			log.V(1).Info("skipping datasource without status conditions", "resource", ds.Name)
-			continue
-		}
-		datasources = append(datasources, &ds)
+	if len(datasourceList.Items) == 0 {
+		log.Info("no GrafanaDatasource objects found", "namespace", cr.Spec.Server.Namespace)
+		return nil, nil
 	}
+
+	var datasources []*grafanav1beta1.GrafanaDatasource
+	for i := range datasourceList.Items {
+		ds := &datasourceList.Items[i]
+
+		if !ds.Spec.AllowCrossNamespaceImport {
+			log.V(1).Info("skipping: AllowCrossNamespaceImport=false", "resource", ds.Name)
+			continue
+		}
+
+		// Must have condition DatasourceSynchronized=True
+		hasSyncTrue := false
+		if len(ds.Status.Conditions) == 0 {
+			log.V(1).Info("skipping: no status conditions", "resource", ds.Name)
+			continue
+		}
+		for _, c := range ds.Status.Conditions {
+			log.V(2).Info("datasource condition", "resource", ds.Name, "type", c.Type, "status", c.Status, "reason", c.Reason)
+			if c.Type == "DatasourceSynchronized" && c.Status == metav1.ConditionTrue {
+				hasSyncTrue = true
+			}
+		}
+		if !hasSyncTrue {
+			log.V(1).Info("skipping: not synchronized", "resource", ds.Name)
+			continue
+		}
+
+		log.V(1).Info("eligible datasource",
+			"resource", ds.Name,
+			"type", ds.Spec.Datasource.Type,
+			"uid", ds.Spec.Datasource.UID)
+		datasources = append(datasources, ds)
+	}
+
+	log.Info("eligible synchronized datasources", "count", len(datasources))
 	return datasources, nil
 }
 
 func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *grafanav1beta1.GrafanaDatasource) (*api.GrafanaDataSource, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
-	// Overwrite OrgID to ensure the field is useless
-	//cr.Spec.Datasource.OrgID = nil
 
 	initialBytes, err := json.Marshal(cr.Spec.Datasource)
 	if err != nil {
 		e := fmt.Errorf("encoding existing datasource model as json: %w", err)
-		log.Error(e, "failed to encode existing datasource model as json", "resource", cr.Name)
+		log.Error(e, "failed to encode datasource", "resource", cr.Name)
 		return nil, e
 	}
 
 	jsonRoot, err := ajson.Unmarshal(initialBytes)
 	if err != nil {
 		e := fmt.Errorf("parsing marshaled json as abstract json: %w", err)
-		log.Error(e, "failed to parse marshaled json as abstract json", "resource", cr.Name)
+		log.Error(e, "failed to parse datasource json", "resource", cr.Name)
 		return nil, e
 	}
 
+	// Ensure UID present/overridden from CR (CustomUIDOrUID handles defaulting)
 	if err := jsonRoot.AppendObject("uid", ajson.StringNode("", cr.CustomUIDOrUID())); err != nil {
 		e := fmt.Errorf("overriding uid: %w", err)
-		log.Error(e, "failed to override uid", "resource", cr.Name)
+		log.Error(e, "failed to set uid", "resource", cr.Name)
 		return nil, e
 	}
 
+	// Apply ValuesFrom substitutions
+	if len(cr.Spec.ValuesFrom) > 0 {
+		log.V(1).Info("applying ValuesFrom overrides", "resource", cr.Name, "count", len(cr.Spec.ValuesFrom))
+	}
 	for _, override := range cr.Spec.ValuesFrom {
 		val, key, err := getReferencedValue(ctx, r.client, cr, override.ValueFrom)
 		if err != nil {
@@ -157,10 +235,13 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 			if err != nil {
 				return nil, fmt.Errorf("cannot replace non string field: %w", err)
 			}
-
 			substitution := strings.ReplaceAll(currentValue, fmt.Sprintf("${%v}", key), val)
 			substitution = strings.ReplaceAll(substitution, fmt.Sprintf("$%v", key), val)
-			log.V(1).Info("overriding value", "key", override.TargetPath, "value", val)
+
+			log.V(1).Info("override applied",
+				"targetPath", override.TargetPath,
+				"key", key,
+				"valueLen", len(val))
 
 			if err := n.SetString(substitution); err != nil {
 				return nil, fmt.Errorf("setting new value for field: %w", err)
@@ -168,14 +249,12 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 		}
 	}
 
-	// Remove status field if exists
-	// as it is not part of the models.DataSource
-	// and will cause deserialization to fail
+	// Remove status if present (prevents model decode failures)
 	if jsonRoot.HasKey("status") {
 		status, err := jsonRoot.GetKey("status")
 		if err != nil {
 			e := fmt.Errorf("getting status field: %w", err)
-			log.Error(e, "failed to get status field", "resource", cr.Name)
+			log.Error(e, "failed getting status", "resource", cr.Name)
 			return nil, e
 		}
 		if err = status.Delete(); err != nil {
@@ -186,53 +265,74 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 	newBytes, err := ajson.Marshal(jsonRoot)
 	if err != nil {
 		e := fmt.Errorf("encoding expanded datasource model as json: %w", err)
-		log.Error(e, "failed to encode expanded datasource model as json", "resource", cr.Name)
+		log.Error(e, "failed to encode expanded datasource", "resource", cr.Name)
 		return nil, e
 	}
 
-	// TODO models.DataSource has SecureJsonData field now, verify if below is still true
-	// We use UpdateDataSourceCommand here because models.DataSource lacks the SecureJsonData field
-	//var res models.UpdateDataSourceCommand
-	//var res models.DataSource
 	var res api.GrafanaDataSource
 	if err = json.Unmarshal(newBytes, &res); err != nil {
 		e := fmt.Errorf("deserializing expanded datasource model from json: %w", err)
-		log.Error(e, "failed to deserialize expanded datasource model from json", "resource", cr.Name)
+		log.Error(e, "failed to deserialize datasource", "resource", cr.Name)
 		return nil, e
 	}
 
-	// TODO Remove hashing along with the Status.Hash field
-	//hash := sha256.New()
-	//hash.Write(newBytes)
+	log.V(1).Info("base datasource model ready",
+		"resource", cr.Name,
+		"uid", res.UID,
+		"type", res.Type,
+		"url", res.URL)
 
 	return &res, nil
 }
 
 func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSource) (int, error) {
+	// Expect jsonData to have httpHeaderName<N>: "X-Scope-OrgID"
 	for k, v := range datasource.JsonData.MustMap() {
 		if strings.HasPrefix(k, "httpHeaderName") && v == "X-Scope-OrgID" {
 			headerId := strings.TrimPrefix(k, "httpHeaderName")
 			return strconv.Atoi(headerId)
 		}
 	}
-	return 0, fmt.Errorf("tenant header not found")
+	return 0, fmt.Errorf("tenant header not found in jsonData (expected httpHeaderName<N>=X-Scope-OrgID)")
 }
 
 func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
-	log := logf.FromContext(context.TODO()).WithName("Datasources")
+	log := logf.FromContext(context.TODO()).WithName("Datasources.changeTenant")
 
+	// Set OrgID (for completeness; org scoping is done via request header on the HTTP side)
+	oldUID := datasource.UID
 	datasource.OrgID = org.OrgID64
 	datasource.UID = fmt.Sprintf("%s-%s", source.Spec.Datasource.UID, org.Name)
+
 	headerId, err := r.getTenantHeader(datasource)
 	if err != nil {
-		log.Error(err, "failed to get tenant header from datasource", "resource", source.Name)
+		log.Error(err, "failed to locate X-Scope-OrgID header index",
+			"resource", source.Name,
+			"baseUID", oldUID,
+			"tenant", org.Name)
 		return err
 	}
-	datasource.SecureJsonData[secureJsonHeaderPrefix+strconv.Itoa(headerId)] = org.Name
+
+	if datasource.SecureJsonData == nil {
+		datasource.SecureJsonData = map[string]string{}
+	}
+	headerKey := secureJsonHeaderPrefix + strconv.Itoa(headerId)
+	datasource.SecureJsonData[headerKey] = org.Name
+
+	// Adjust Loki base path to include tenant
 	if datasource.Type == datasourceTypeLoki {
 		url := datasource.URL
-		url = filepath.Dir(filepath.Dir(url)) + "/" + org.Name + "/"
-		datasource.URL = url
+		newURL := filepath.Dir(filepath.Dir(url)) + "/" + org.Name + "/"
+		datasource.URL = newURL
+		log.V(1).Info("loki url adjusted for tenant", "old", url, "new", newURL)
 	}
+
+	log.Info("tenant mutation applied",
+		"tenant", org.Name,
+		"finalUID", datasource.UID,
+		"headerKey", headerKey,
+		"type", datasource.Type,
+		"url", datasource.URL)
+
 	return nil
 }

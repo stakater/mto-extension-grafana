@@ -137,13 +137,12 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 		return fmt.Errorf("missing required Grafana admin credentials (GF_SECURITY_ADMIN_USER/GF_SECURITY_ADMIN_PASSWORD) in %s/%s", secretKey.Namespace, secretKey.Name)
 	}
 
-	// 4) Build client (fail if factory returns nil)
 	cli := api.NewHTTPClient(baseURL, user, pass)
 	if cli == nil {
 		return fmt.Errorf("failed to initialize Grafana API client (baseURL=%q, user set=%t)", baseURL, user != "")
 	}
 
-	// 5) health check to ensure URL/creds work (fail fast)
+	// health check to ensure URL/creds work (fail fast)
 	if _, err := cli.GetHealth(ctx); err != nil {
 		return fmt.Errorf("grafana health check failed for %q: %w", baseURL, err)
 	}

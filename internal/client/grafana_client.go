@@ -2,7 +2,10 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
 
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 )
@@ -45,6 +48,8 @@ type Client interface {
 	UpdateDatasource(ctx context.Context, uid string, payload any) (*GrafanaDataSourceResponse, error)
 	GetDatasource(ctx context.Context, uid string) (*GrafanaDataSource, error)
 	GetAllDatasources(ctx context.Context) ([]*GrafanaDataSource, error)
+	GetAllDatasourcesInOrg(ctx context.Context, orgId int) ([]*GrafanaDataSource, error)
+	UpsertDatasourceInOrg(ctx context.Context, orgID int, uid string, payload any) (*GrafanaDataSourceResponse, error)
 
 	// Dashboards
 	DeleteDashboard(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
@@ -373,4 +378,47 @@ func (c *httpClient) Search(ctx context.Context, params *GrafanaSearchParams) ([
 		return nil, err
 	}
 	return res, nil
+}
+
+// --- Per Org ---
+
+// Retrieves all datasources belonging to a specific Grafana organization.
+// It behaves like GetAllDatasources but adds the X-Grafana-Org-Id header.
+func (c *httpClient) GetAllDatasourcesInOrg(ctx context.Context, orgID int) ([]*GrafanaDataSource, error) {
+	var res []*GrafanaDataSource
+
+	headers := map[string]string{
+		"X-Grafana-Org-Id": strconv.Itoa(orgID),
+	}
+
+	err := c.RequestWithHeaders(ctx, httpclient.GET, "/api/datasources", nil, &res, true, headers)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int, uid string, payload any) (*GrafanaDataSourceResponse, error) {
+	var res GrafanaDataSourceResponse
+	headers := map[string]string{"X-Grafana-Org-Id": strconv.Itoa(orgID)}
+
+	// Try update first (PUT)
+	path := "/api/datasources/uid/" + url.PathEscape(uid)
+	err := c.RequestWithHeaders(ctx, httpclient.PUT, path, payload, &res, true, headers)
+	if err == nil {
+		return &res, nil
+	}
+
+	// If 404 → create instead (POST)
+	var statusErr interface{ StatusCode() int }
+	if errors.As(err, &statusErr) && statusErr.StatusCode() == 404 {
+		res = GrafanaDataSourceResponse{}
+		err = c.RequestWithHeaders(ctx, httpclient.POST, "/api/datasources", payload, &res, true, headers)
+		if err != nil {
+			return nil, err
+		}
+		return &res, nil
+	}
+
+	return nil, err
 }

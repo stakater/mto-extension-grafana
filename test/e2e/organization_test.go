@@ -16,8 +16,10 @@ import (
 
 var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 	const (
-		tenantFile = "test/manifests/tenant.yaml"
-		tenantName = "mytenant"
+		tenantFile      = "test/manifests/tenant.yaml"
+		datasourceFile  = "test/manifests/datasource-loki.yaml"
+		tenantName      = "mytenant"
+		baseDatasourceU = "loki-datasource"
 	)
 
 	var (
@@ -39,13 +41,28 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		return false, 0, nil
 	}
 
+	// helper: list datasources IN A SPECIFIC ORG and check UID
+	// Requires a client method that sets X-Grafana-Org-Id internally.
+	dsByUIDInOrg := func(uid string, orgID int) (exists bool, err error) {
+		datasources, err := api.GetAllDatasourcesInOrg(ctx, orgID)
+		if err != nil {
+			return false, err
+		}
+		for _, ds := range datasources {
+			if ds != nil && ds.UID == uid {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
 	BeforeAll(func() {
 		// Sanity: Grafana must be reachable (port-forward started in BeforeSuite)
 		_, err := api.GetHealth(ctx)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("creates an org when a matching Tenant is created, and deletes it on Tenant removal", func() {
+	It("creates an org for the Tenant, then creates a tenant-scoped datasource from the datasource CR", func() {
 		// Ensure clean start (best-effort delete Tenant & ignore errors)
 		_, _ = k8sCli.Delete("tenant", tenantName).Do()
 		Eventually(func() bool {
@@ -54,11 +71,10 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		}).WithTimeout(30*time.Second).WithPolling(2*time.Second).Should(BeTrue(), "org should not exist before the test")
 
 		By("applying the Tenant manifest")
-		// Using kubectl to apply the YAML so we exercise the CRD as it is.
-		// TODO(you): replace with your testutils helper if you have an ApplyFile wrapper.
-		cmd := exec.Command("kubectl", "apply", "-f", repoRelative(tenantFile))
-		out, err := cmd.CombinedOutput()
+		out, err := exec.Command("kubectl", "apply", "-f", repoRelative(tenantFile)).CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), "kubectl apply failed: %s", string(out))
+
+		var orgID int
 
 		By("eventually seeing the org in Grafana")
 		Eventually(func(g Gomega) {
@@ -66,8 +82,24 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue(), "expected Grafana org %q to be created", tenantName)
 			g.Expect(id).NotTo(Equal(1), "should not be the default 'Main org.' (ID 1)")
+			orgID = id // capture for org-scoped datasource queries
 		}).WithTimeout(90 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 
+		// Apply the datasource CR that your reconciler will read and replicate into Grafana per-tenant
+		By("applying the datasource CR")
+		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(datasourceFile)).CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), "kubectl apply of datasource failed: %s", string(out))
+
+		expectedUID := baseDatasourceU + "-" + tenantName
+
+		By("waiting for the tenant-specific datasource to appear in Grafana (scoped to the tenant org)")
+		Eventually(func(g Gomega) {
+			ok, e := dsByUIDInOrg(expectedUID, orgID)
+			g.Expect(e).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected datasource UID %q to exist in org %d", expectedUID, orgID)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		// Cleanup so repeated runs are safe. We keep the existing org deletion check.
 		By("deleting the Tenant")
 		_, err = k8sCli.Delete("tenant", tenantName).Do()
 		Expect(err).NotTo(HaveOccurred())
@@ -77,7 +109,7 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			ok, _, e := orgByName(tenantName)
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse(), "expected Grafana org %q to be deleted", tenantName)
-		}).WithTimeout(120 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
 	})
 })
 

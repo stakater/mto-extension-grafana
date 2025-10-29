@@ -356,6 +356,8 @@ CERTMANAGER_VERSION ?= v1.14.4
 CM_URL := https://github.com/jetstack/cert-manager/releases/download/$(CERTMANAGER_VERSION)/cert-manager.yaml
 GATEWAY_VERSION ?= v1.3.0
 
+GO_TOOLCHAIN ?= go1.25.0
+
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
@@ -372,9 +374,12 @@ $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
 
 .PHONY: golangci-lint
-golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
-$(GOLANGCI_LINT): $(LOCALBIN)
-	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+golangci-lint: ## Download golangci-lint locally if necessary.
+	@echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) with Go 1.25..."
+	GOTOOLCHAIN=go1.25.0 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	mkdir -p $(LOCALBIN)
+	mv $$(go env GOPATH)/bin/golangci-lint $(LOCALBIN)/golangci-lint
+
 .PHONY: helmify
 
 helmify: $(HELMIFY)

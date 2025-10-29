@@ -39,19 +39,19 @@ linters:
 issues:
   exclude-rules:
     # Allow dot-imports in any *_test.go file
-    - path: _test\.go$
+    - path: ".*_test\\.go$"
       linters:
         - staticcheck
       text: "^ST1001: should not use dot imports"
 
     # Allow dot-imports in internal/utils/utils.go
-    - path: ^internal/utils/utils\.go$
+    - path: "internal/utils/utils\\.go$"
       linters:
         - staticcheck
       text: "^ST1001: should not use dot imports"
 
     # Allow dot-imports in internal/utils/shared.go
-    - path: ^internal/utils/shared\.go$
+    - path: "internal/utils/shared\\.go$"
       linters:
         - staticcheck
       text: "^ST1001: should not use dot imports"

@@ -1,7 +1,9 @@
 version: "2"
+
 run:
   modules-download-mode: readonly
   allow-parallel-runners: true
+
 linters:
   default: none
   enable:
@@ -33,6 +35,21 @@ linters:
       - third_party$
       - builtin$
       - examples$
+
+issues:
+  exclude-rules:
+    # Allow dot-imports in any *_test.go file
+    - path: _test\.go$
+      linters:
+        - staticcheck
+      text: "^ST1001: should not use dot imports"
+
+    # Allow dot-imports in internal/utils/utils.go
+    - path: ^internal/utils/utils\.go$
+      linters:
+        - staticcheck
+      text: "^ST1001: should not use dot imports"
+
 formatters:
   enable:
     - gofmt

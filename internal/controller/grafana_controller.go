@@ -133,7 +133,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		log := logf.FromContext(ctx).WithName("mapTenantToExtGrafana")
 
 		var extList extv1alpha1.GrafanaList
-		if err := r.Client.List(ctx, &extList); err != nil {
+		if err := r.List(ctx, &extList); err != nil {
 			log.Error(err, "failed to list extension Grafana CRs")
 			return nil
 		}
@@ -157,7 +157,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	grafanaNs := ""
 	{
 		var list extv1alpha1.GrafanaList
-		if err := r.Client.List(context.Background(), &list); err == nil && len(list.Items) > 0 {
+		if err := r.List(context.Background(), &list); err == nil && len(list.Items) > 0 {
 			grafanaNs = list.Items[0].Spec.Server.Namespace
 		}
 	}
@@ -207,7 +207,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return nil
 		}
 		var gl extv1alpha1.GrafanaList
-		if err := r.Client.List(ctx, &gl, client.MatchingFields{
+		if err := r.List(ctx, &gl, client.MatchingFields{
 			"spec.serverNamespace": ds.GetNamespace(),
 		}); err != nil {
 			return nil

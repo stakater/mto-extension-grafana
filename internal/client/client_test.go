@@ -34,14 +34,16 @@ var _ = Describe("Grafana Client", func() {
 				})
 
 			case "/api/orgs":
-				if r.Method == "GET" {
+				switch r.Method {
+				case http.MethodGet:
 					orgs := []*GrafanaOrganization{
 						{Id: 1, Name: "Main Org."},
 						{Id: 2, Name: "Test Org"},
 					}
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(orgs)
-				} else if r.Method == "POST" {
+
+				case http.MethodPost:
 					response := GrafanaOrganizationResponse{
 						OrgId:   json.Number("3"),
 						Message: "Organization created",
@@ -49,6 +51,9 @@ var _ = Describe("Grafana Client", func() {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusCreated)
 					_ = json.NewEncoder(w).Encode(response)
+
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
 				}
 
 			default:

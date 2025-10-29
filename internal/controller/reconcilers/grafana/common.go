@@ -73,7 +73,7 @@ func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *exte
 	dbg := fmt.Sprintf("Found %d Grafana instances in namespace %s: %#v\n", len(grafanaList.Items), ext.Spec.Server.Namespace, grafanaList.Items)
 	log.V(1).Info(dbg)
 	for _, g := range grafanaList.Items {
-		if g.ObjectMeta.Name == "" || g.ObjectMeta.Namespace == "" {
+		if g.Name == "" || g.Namespace == "" {
 			log.V(1).Info("Skipping Grafana instance with empty name or namespace", "instance", g)
 			continue
 		}

@@ -154,7 +154,7 @@ func (r *DatasourcesReconciler) getSynchronizedDatasources(ctx context.Context, 
 		return nil, nil
 	}
 
-	var datasources []*grafanav1beta1.GrafanaDatasource
+	var datasources = make([]*grafanav1beta1.GrafanaDatasource, 0, len(datasourceList.Items))
 	for i := range datasourceList.Items {
 		ds := &datasourceList.Items[i]
 

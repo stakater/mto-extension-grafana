@@ -12,11 +12,8 @@ import (
 	"regexp"
 	"strings"
 
-	//lint:ignore ST1001 ignore lint error for now
-
-	. "github.com/onsi/ginkgo/v2"
-	//lint:ignore ST1001 ignore lint error for now
-	. "github.com/onsi/gomega"
+	ginkgo "github.com/onsi/ginkgo/v2"
+	gomega "github.com/onsi/gomega"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"

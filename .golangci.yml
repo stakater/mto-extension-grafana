@@ -50,6 +50,12 @@ issues:
         - staticcheck
       text: "^ST1001: should not use dot imports"
 
+    # Allow dot-imports in internal/utils/shared.go
+    - path: ^internal/utils/shared\.go$
+      linters:
+        - staticcheck
+      text: "^ST1001: should not use dot imports"
+
 formatters:
   enable:
     - gofmt

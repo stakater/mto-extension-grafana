@@ -135,22 +135,19 @@ ifdef LABEL
 	TEST_ARGS += -ginkgo.label-filter="$(LABEL)"
 endif
 
-# Detect new coverage tool
-COVDATA := $(shell go tool -n covdata 2>/dev/null)
-PKGS    := $(shell go list ./... | grep -v /e2e)
-COVERDIR := $(CURDIR)/.cover
+PKGS     := $(shell go list ./... | grep -v /e2e)
+COVDATA  := $(shell go tool -n covdata 2>/dev/null)
 
 .PHONY: test
+test: manifests generate fmt vet envtest
 ifdef COVDATA
-test: manifests generate fmt vet envtest ## Run tests (Go ≥1.21 coverage redesign)
-	rm -rf $(COVERDIR) && mkdir -p $(COVERDIR)
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-	GOCOVERDIR=$(COVERDIR) go test $(PKGS) -cover $(TEST_ARGS)
-	go tool covdata textfmt -i=$(COVERDIR) -o cover.out
-else
-test: manifests generate fmt vet envtest ## Run tests (legacy coverage)
+	# Full coverage path (works when covdata exists)
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 	go test $(PKGS) -coverprofile=cover.out $(TEST_ARGS)
+else
+	# Fallback: run tests without coverage to avoid covdata error
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+	go test $(PKGS) $(TEST_ARGS)
 endif
 
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.

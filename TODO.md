@@ -39,6 +39,9 @@
 ### Minor
 - [ ] Review reconcile.
 - [ ] Log when creating org in grafana.
+- [ ] Build manifest YAML files in test/manifests via kustomize. Follow example from [FinOps Dependencies Manifests](https://github.com/stakater-ab/finops-operator/tree/feat-setup-e2e-test/config/mto-dependencies-operator)
+  * Use `$(KUSTOMIZE) build test/manifests | $(KUBECTL) apply -f -` in makefile
+
 
 ---
 

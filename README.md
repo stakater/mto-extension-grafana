@@ -13,7 +13,8 @@ To run E2E tests locally, follow these steps.
 
 `make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev`
 
-`make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=erik-lindeborg-stakater GHCR_TOKEN=ghp_xxxxx`
+`make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=xxxx GHCR_TOKEN=ghp_xxxxx`
+The token needs valid pull images permission from GHCR for the user.
 
 `make test-e2e`
 

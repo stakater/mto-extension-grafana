@@ -1,3 +1,4 @@
+// nolint:staticcheck
 package utils
 
 import (
@@ -12,10 +13,7 @@ import (
 	"regexp"
 	"strings"
 
-	//lint:ignore ST1001 ignore lint error for now
-
 	. "github.com/onsi/ginkgo/v2"
-	//lint:ignore ST1001 ignore lint error for now
 	. "github.com/onsi/gomega"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
@@ -24,7 +22,6 @@ import (
 	mtocommon "github.com/stakater-ab/tenant-operator/api/common"
 	tenantv1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
 
-	//"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/scheme"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"

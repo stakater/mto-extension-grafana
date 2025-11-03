@@ -127,6 +127,7 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 
 	dashboards := []*grafanav1beta1.GrafanaDashboard{}
 	for _, ds := range dashboardList.Items {
+		//todo (edik): why do we need this check?
 		if !ds.Spec.AllowCrossNamespaceImport {
 			log.V(1).Info("skipping dashboard without AllowCrossNamespaceImport=true", "resource", ds.Name)
 			continue
@@ -140,10 +141,7 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 			cond = true
 		}
 		log.V(1).Info("dashboard cond", "cond", cond, "resource", ds.Name, "status", ds.Status)
-		//if !cond {
-		//	log.V(1).Info("skipping dashboard without status conditions", "resource", ds.Name, "status", ds.Status)
-		//	continue
-		//}
+
 		dashboards = append(dashboards, &ds)
 	}
 	return dashboards, nil
@@ -152,17 +150,6 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, folderUID string, org *extv1alpha1.TenantOrg) (*api.GrafanaDashboardRequest, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
 
-	/*
-		initialBytes, err := json.Marshal(cr.Spec.JSON)
-		if err != nil {
-			e := fmt.Errorf("encoding existing datasource model as json: %w", err)
-			log.Error(e, "failed to encode existing datasource model as json", "resource", cr.Name)
-			return nil, e
-		}
-		log.V(1).Info("json.Marshal", "bytes1", []byte(cr.Spec.JSON), "bytes2", initialBytes)
-	*/
-
-	//jsonRoot, err := ajson.Unmarshal(initialBytes)
 	jsonRoot, err := ajson.Unmarshal([]byte(cr.Spec.JSON))
 	if err != nil {
 		e := fmt.Errorf("parsing marshaled json as abstract json: %w", err)

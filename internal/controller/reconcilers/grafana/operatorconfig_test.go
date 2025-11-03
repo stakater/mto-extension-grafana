@@ -21,7 +21,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	corev1 "k8s.io/api/core/v1"
@@ -48,7 +47,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 				testHelper.ContextBeforeAll()
 				// Add Custom BeforeAll steps here
 				//By("creating the custom resource for the Kind Grafana Extension")
-				//err := utils.InstallGrafanaExtension(globals.GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled))
+				//err := utils.InstallGrafanaExtension(globals.GetK8sWatchClient(), string(extv1alpha1.ClusterModeDisabled))
 				//Expect(err).NotTo(HaveOccurred())
 			}
 		})
@@ -68,8 +67,8 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(r).NotTo(BeNil())
 
 			By("creating the custom resource for the Kind Grafana Extension")
-			ge := &extensionv1alpha1.Grafana{}
-			err = utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
+			ge := &extv1alpha1.Grafana{}
+			err = utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeDisabled), ge)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
@@ -80,7 +79,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Mode should remain disabled
-			Expect(ge.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeDisabled))
+			Expect(ge.Spec.Sso.Mode).To(Equal(extv1alpha1.ClusterModeDisabled))
 
 			// With pointer semantics, idp MUST be nil when not inline
 			Expect(ge.Spec.Sso.Idp).To(BeNil())
@@ -109,8 +108,8 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(r).NotTo(BeNil())
 
 			By("creating the Grafana Extension resource with sso mode = secret")
-			ge := &extensionv1alpha1.Grafana{}
-			err = utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeSecret), ge)
+			ge := &extv1alpha1.Grafana{}
+			err = utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeSecret), ge)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
@@ -122,7 +121,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(testHelper.GetGlobals().GetK8sWatchClient().Get(ctx, ssoSecretName, ssoSecret)).Should(Succeed())
 
 			// Mode and SecretRef should be set
-			Expect(ge.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeSecret))
+			Expect(ge.Spec.Sso.Mode).To(Equal(extv1alpha1.ClusterModeSecret))
 			Expect(ge.Spec.Sso.SecretRef.Name).To(Equal(utils.IdpSecretName))
 
 			// In secret mode, Idp must be absent (nil), not an empty object
@@ -152,16 +151,16 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			log := logf.FromContext(ctx).WithName("reconcileClusterModeSecret")
 			r := &OperatorConfigReconciler{client: testHelper.GetGlobals().GetK8sWatchClient()}
 			Expect(r).NotTo(BeNil())
-			//ge, _ := utils.GetGrafanaExtensionCR(string(extensionv1alpha1.ClusterModeSecret))
-			ge := &extensionv1alpha1.Grafana{}
-			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeInline), ge)
+			//ge, _ := utils.GetGrafanaExtensionCR(string(extv1alpha1.ClusterModeSecret))
+			ge := &extv1alpha1.Grafana{}
+			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeInline), ge)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
 			err = r.reconcileResource(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(ge.Spec.Sso.Mode).To(Equal(extensionv1alpha1.ClusterModeInline))
+			Expect(ge.Spec.Sso.Mode).To(Equal(extv1alpha1.ClusterModeInline))
 			Expect(ge.Spec.Sso.SecretRef.Name).To(Equal(""))
 			Expect(ge.Spec.Sso.Idp.Issuer).To(Equal(utils.IdpURL))
 			Expect(ge.Spec.Sso.Idp.ClientID).To(Equal(utils.ClientId))
@@ -191,8 +190,8 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 
 		It("Should complete with error", func() {
 			r := NewOperatorConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
-			ge := &extensionv1alpha1.Grafana{}
-			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
+			ge := &extv1alpha1.Grafana{}
+			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeDisabled), ge)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
@@ -207,22 +206,22 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 	})
 })
 
-func ExpectDefaultValues(ge *extensionv1alpha1.Grafana) {
+func ExpectDefaultValues(ge *extv1alpha1.Grafana) {
 	grafana := utils.NewGrafanaInstance()
 
 	Expect(ge.Spec.Server.Name).To(Equal(grafana.GetName()))
 	Expect(ge.Spec.Server.Namespace).To(Equal(grafana.GetNamespace()))
 
-	Expect(ge.Spec.TenantRoleMapping.Admin.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaServerAdmin))
+	Expect(ge.Spec.TenantRoleMapping.Admin.GrafanaRole).To(Equal(extv1alpha1.GrafanaServerAdmin))
 	Expect(ge.Spec.TenantRoleMapping.Admin.Pattern).To(Equal("clusteradmin || cluster-admin"))
-	Expect(ge.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaAdmin))
+	Expect(ge.Spec.TenantRoleMapping.Owner.GrafanaRole).To(Equal(extv1alpha1.GrafanaAdmin))
 	Expect(ge.Spec.TenantRoleMapping.Owner.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
-	Expect(ge.Spec.TenantRoleMapping.Editor.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaEditor))
+	Expect(ge.Spec.TenantRoleMapping.Editor.GrafanaRole).To(Equal(extv1alpha1.GrafanaEditor))
 	Expect(ge.Spec.TenantRoleMapping.Editor.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
-	Expect(ge.Spec.TenantRoleMapping.Viewer.GrafanaRole).To(Equal(extensionv1alpha1.GrafanaViewer))
+	Expect(ge.Spec.TenantRoleMapping.Viewer.GrafanaRole).To(Equal(extv1alpha1.GrafanaViewer))
 	Expect(ge.Spec.TenantRoleMapping.Viewer.Pattern).To(Equal("tenant-{{ .Tenant }}-{{ .Role }}s"))
-	Expect(ge.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extensionv1alpha1.TieBreakStrategyHighest))
-	Expect(ge.Spec.TenantRoleMapping.Fallback).To(Equal(extensionv1alpha1.FallbackStrategyDeny))
-	Expect(ge.Spec.Scaffolding.Mode).To(Equal(extensionv1alpha1.ScaffoldingModeOnAnnotation))
+	Expect(ge.Spec.TenantRoleMapping.TieBreakStrategy).To(Equal(extv1alpha1.TieBreakStrategyHighest))
+	Expect(ge.Spec.TenantRoleMapping.Fallback).To(Equal(extv1alpha1.FallbackStrategyDeny))
+	Expect(ge.Spec.Scaffolding.Mode).To(Equal(extv1alpha1.ScaffoldingModeOnAnnotation))
 	Expect(ge.Spec.Scaffolding.Annotations).To(BeEmpty())
 }

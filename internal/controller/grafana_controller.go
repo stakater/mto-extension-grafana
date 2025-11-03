@@ -19,6 +19,7 @@ import (
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
@@ -132,7 +133,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		log := logf.FromContext(ctx).WithName("mapTenantToExtGrafana")
 
 		var extList extv1alpha1.GrafanaList
-		if err := r.Client.List(ctx, &extList); err != nil {
+		if err := r.List(ctx, &extList); err != nil {
 			log.Error(err, "failed to list extension Grafana CRs")
 			return nil
 		}
@@ -146,40 +147,139 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return reqs
 	})
 
+	// Ignore status-only updates on Grafana CR
 	ignoreStatus := predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			// ignore status-only updates
 			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
 		},
 	}
 
-	// Target GVK for Tenant
+	grafanaNs := ""
+	{
+		var list extv1alpha1.GrafanaList
+		if err := r.List(context.Background(), &list); err == nil && len(list.Items) > 0 {
+			grafanaNs = list.Items[0].Spec.Server.Namespace
+		}
+	}
+	nsFilter := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return grafanaNs == "" || o.GetNamespace() == grafanaNs
+	})
+
+	// Target GVK for Tenant (unchanged)
 	tenantGVK := schema.GroupVersionKind{
 		Group:   "tenantoperator.stakater.com",
 		Version: "v1beta3",
 		Kind:    "Tenant",
 	}
 
-	// Build a prototype object for Watches(); prefer typed if already registered.
 	var tenantProto client.Object
 	if r.Scheme != nil {
 		if obj, err := r.Scheme.New(tenantGVK); err == nil {
-			// Typed Tenant is already in the scheme (e.g., via tenant-operator import)
 			if co, ok := obj.(client.Object); ok {
 				tenantProto = co
 			}
 		}
 	}
 	if tenantProto == nil {
-		// Fall back to unstructured without re-registering (avoid double-registration)
 		tu := &krtunstructured.Unstructured{}
 		tu.SetGroupVersionKind(tenantGVK)
 		tenantProto = tu
 	}
 
+	// index Grafana by spec.server.namespace to map DS.namespace -> matching Grafana CR(s)
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
+		&extv1alpha1.Grafana{}, "spec.serverNamespace",
+		func(obj client.Object) []string {
+			g := obj.(*extv1alpha1.Grafana)
+			if g.Spec.Server.Namespace == "" {
+				return nil
+			}
+			return []string{g.Spec.Server.Namespace}
+		},
+	); err != nil {
+		return err
+	}
+
+	// map GrafanaDatasource -> Grafana CR(s) whose spec.server.namespace == DS namespace
+	mapDsToExtByServerNs := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+		ds, ok := obj.(*grafanav1beta1.GrafanaDatasource)
+		if !ok {
+			return nil
+		}
+		var gl extv1alpha1.GrafanaList
+		if err := r.List(ctx, &gl, client.MatchingFields{
+			"spec.serverNamespace": ds.GetNamespace(),
+		}); err != nil {
+			return nil
+		}
+		reqs := make([]ctrl.Request, 0, len(gl.Items))
+		for i := range gl.Items {
+			reqs = append(reqs, ctrl.Request{
+				NamespacedName: types.NamespacedName{
+					Namespace: gl.Items[i].Namespace,
+					Name:      gl.Items[i].Name,
+				},
+			})
+		}
+		return reqs
+	})
+
+	// predicate that fires ONLY when DatasourceSynchronized flips to True
+	hasSyncTrue := func(conds []metav1.Condition) bool {
+		for _, c := range conds {
+			if c.Type == "DatasourceSynchronized" && c.Status == metav1.ConditionTrue {
+				return true
+			}
+		}
+		return false
+	}
+	dsSyncPredicate := predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			ds, ok := e.Object.(*grafanav1beta1.GrafanaDatasource)
+			return ok && hasSyncTrue(ds.Status.Conditions)
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldDS, ok1 := e.ObjectOld.(*grafanav1beta1.GrafanaDatasource)
+			newDS, ok2 := e.ObjectNew.(*grafanav1beta1.GrafanaDatasource)
+			if !ok1 || !ok2 {
+				return false
+			}
+			return !hasSyncTrue(oldDS.Status.Conditions) && hasSyncTrue(newDS.Status.Conditions)
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+
+	dsPred := predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+		},
+		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
+		// fire reconcile when a GrafanaDatasource becomes Synchronized=True in the server namespace of a Grafana CR
+		Watches(&grafanav1beta1.GrafanaDatasource{}, mapDsToExtByServerNs, builder.WithPredicates(dsSyncPredicate)).
+		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+
+			var list extv1alpha1.GrafanaList
+			if err := r.Client.List(ctx, &list); err != nil {
+				return nil
+			}
+			reqs := make([]ctrl.Request, 0, len(list.Items))
+			for i := range list.Items {
+				reqs = append(reqs, ctrl.Request{
+					NamespacedName: types.NamespacedName{
+						Namespace: list.Items[i].Namespace,
+						Name:      list.Items[i].Name,
+					},
+				})
+			}
+			return reqs
+		}), builder.WithPredicates(dsPred, nsFilter)).
 		Named("grafana").
 		Complete(r)
 }

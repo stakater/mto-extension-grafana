@@ -19,7 +19,6 @@ package grafana
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -74,12 +73,18 @@ func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *exte
 	dbg := fmt.Sprintf("Found %d Grafana instances in namespace %s: %#v\n", len(grafanaList.Items), ext.Spec.Server.Namespace, grafanaList.Items)
 	log.V(1).Info(dbg)
 	for _, g := range grafanaList.Items {
-		if g.ObjectMeta.Name == "" || g.ObjectMeta.Namespace == "" {
+		if g.Name == "" || g.Namespace == "" {
 			log.V(1).Info("Skipping Grafana instance with empty name or namespace", "instance", g)
 			continue
 		}
-		if g.ObjectMeta.Name == ext.Spec.Server.Name && g.ObjectMeta.Namespace == ext.Spec.Server.Namespace {
-			log.Info("Found matching Grafana instance", "instance", g)
+		if g.Name == ext.Spec.Server.Name && g.Namespace == ext.Spec.Server.Namespace {
+			log.Info(
+				"Found matching Grafana instance",
+				"name", g.Name,
+				"namespace", g.Namespace,
+				"version", g.Spec.Version,
+				"stage", g.Status.Stage,
+			)
 			*grafana = g
 			return nil
 		}
@@ -138,13 +143,12 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 		return fmt.Errorf("missing required Grafana admin credentials (GF_SECURITY_ADMIN_USER/GF_SECURITY_ADMIN_PASSWORD) in %s/%s", secretKey.Namespace, secretKey.Name)
 	}
 
-	// 4) Build client (fail if factory returns nil)
 	cli := api.NewHTTPClient(baseURL, user, pass)
 	if cli == nil {
 		return fmt.Errorf("failed to initialize Grafana API client (baseURL=%q, user set=%t)", baseURL, user != "")
 	}
 
-	// 5) health check to ensure URL/creds work (fail fast)
+	// health check to ensure URL/creds work (fail fast)
 	if _, err := cli.GetHealth(ctx); err != nil {
 		return fmt.Errorf("grafana health check failed for %q: %w", baseURL, err)
 	}
@@ -229,102 +233,6 @@ func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.F
 	log.Info("going with customUID or UID", "uid", uid, "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
 
 	return uid, nil
-}
-
-// Only matching instances in the scope of the resource are returned
-// Resources with allowCrossNamespaceImport expands the scope to the entire cluster
-// Intended to be used in reconciler functions
-func GetScopedMatchingInstances(ctx context.Context, k8sClient client.Client, cr grafanav1beta1.CommonResource) ([]grafanav1beta1.Grafana, error) {
-	log := logf.FromContext(ctx)
-	instanceSelector := cr.MatchLabels()
-
-	// Should never happen, sanity check
-	if instanceSelector == nil {
-		return []grafanav1beta1.Grafana{}, nil
-	}
-
-	opts := []client.ListOption{
-		// Matches all instances when MatchLabels is undefined
-		client.MatchingLabels(instanceSelector.MatchLabels),
-	}
-
-	if !cr.AllowCrossNamespace() {
-		// Only query resource namespace
-		opts = append(opts, client.InNamespace(cr.MatchNamespace()))
-	}
-
-	var list grafanav1beta1.GrafanaList
-
-	err := k8sClient.List(ctx, &list, opts...)
-	if err != nil {
-		return []grafanav1beta1.Grafana{}, err
-	}
-
-	if len(list.Items) == 0 {
-		return []grafanav1beta1.Grafana{}, nil
-	}
-
-	selectedList := make([]grafanav1beta1.Grafana, 0, len(list.Items))
-
-	var unreadyInstances []string
-
-	for _, instance := range list.Items {
-		// Matches all instances when MatchExpressions is undefined
-		selected := labelsSatisfyMatchExpressions(instance.Labels, instanceSelector.MatchExpressions)
-		if !selected {
-			continue
-		}
-
-		// admin url is required to interact with Grafana
-		// the instance or route might not yet be ready
-		if instance.Status.Stage != grafanav1beta1.OperatorStageComplete || instance.Status.StageStatus != grafanav1beta1.OperatorStageResultSuccess {
-			unreadyInstances = append(unreadyInstances, instance.Name)
-			continue
-		}
-
-		selectedList = append(selectedList, instance)
-	}
-
-	if len(unreadyInstances) > 0 {
-		log.Info("Grafana instances not ready, excluded from matching", "instances", unreadyInstances)
-	}
-
-	if len(selectedList) == 0 {
-		log.Info("None of the available Grafana instances matched the selector, skipping reconciliation", "AllowCrossNamespaceImport", cr.AllowCrossNamespace())
-	}
-
-	return selectedList, nil
-}
-
-func labelsSatisfyMatchExpressions(labels map[string]string, matchExpressions []metav1.LabelSelectorRequirement) bool {
-	// To preserve support for scenario with instanceSelector: {}
-	if len(labels) == 0 {
-		return true
-	}
-
-	for _, matchExpression := range matchExpressions {
-		selected := false
-
-		if label, ok := labels[matchExpression.Key]; ok {
-			switch matchExpression.Operator {
-			case metav1.LabelSelectorOpDoesNotExist:
-				selected = false
-			case metav1.LabelSelectorOpExists:
-				selected = true
-			case metav1.LabelSelectorOpIn:
-				selected = slices.Contains(matchExpression.Values, label)
-			case metav1.LabelSelectorOpNotIn:
-				selected = !slices.Contains(matchExpression.Values, label)
-			}
-		}
-
-		// All matchExpressions must evaluate to true in order to satisfy the conditions
-		if !selected {
-			return false
-		}
-	}
-
-	return true
 }
 
 func getTenantsAndOrgs(ctx context.Context, k8sClient client.Client, apiClient api.Client) ([]*extensionv1alpha1.TenantOrg, error) {

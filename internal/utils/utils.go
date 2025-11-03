@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// nolint:staticcheck
 package utils
 
 import (
@@ -23,16 +24,11 @@ import (
 	"path/filepath"
 	"time"
 
-	//"k8s.io/apimachinery/pkg/runtime"
-	//lint:ignore ST1001 ignore lint error for now
-	//. "github.com/onsi/ginkgo/v2" //nolint:golint,revive
-	//lint:ignore ST1001 ignore lint error for now
-	. "github.com/onsi/gomega" //nolint:golint,revive
+	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	yaml "sigs.k8s.io/yaml"
+	"sigs.k8s.io/yaml"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"

@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// nolint:staticcheck
 package utils
 
 import (
@@ -25,10 +26,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	//lint:ignore ST1001 ignore lint error for now
-	. "github.com/onsi/ginkgo/v2" //nolint:golint,revive
+	. "github.com/onsi/ginkgo/v2" //nolint:revive
 
-	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 )
 
 const (
@@ -137,7 +137,7 @@ func GetProjectDir() (string, error) {
 	if err != nil {
 		return wd, err
 	}
-	wd = strings.Replace(wd, "/test/e2e", "", -1)
+	wd = strings.ReplaceAll(wd, "/test/e2e", "")
 	return wd, nil
 }
 

@@ -135,9 +135,20 @@ ifdef LABEL
 	TEST_ARGS += -ginkgo.label-filter="$(LABEL)"
 endif
 
+PKGS     := $(shell go list ./... | grep -v /e2e)
+COVDATA  := $(shell go tool -n covdata 2>/dev/null)
+
 .PHONY: test
-test: manifests generate fmt vet envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out $(TEST_ARGS)
+test: manifests generate fmt vet envtest
+ifdef COVDATA
+	# Full coverage path (works when covdata exists)
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+	go test $(PKGS) -coverprofile=cover.out $(TEST_ARGS)
+else
+	# Fallback: run tests without coverage to avoid covdata error
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+	go test $(PKGS) $(TEST_ARGS)
+endif
 
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
@@ -346,7 +357,7 @@ KUSTOMIZE_VERSION ?= v5.4.3
 #CONTROLLER_TOOLS_VERSION ?= v0.16.1
 CONTROLLER_TOOLS_VERSION ?= v0.19.0
 ENVTEST_VERSION ?= release-0.19
-GOLANGCI_LINT_VERSION ?= v1.64.4
+GOLANGCI_LINT_VERSION ?= v2.5.0
 HELM_VERSION ?= v3.19.0
 KIND_VERSION ?= v0.30.0
 
@@ -355,6 +366,8 @@ PO_BUNDLE_URL := https://github.com/prometheus-operator/prometheus-operator/rele
 CERTMANAGER_VERSION ?= v1.14.4
 CM_URL := https://github.com/jetstack/cert-manager/releases/download/$(CERTMANAGER_VERSION)/cert-manager.yaml
 GATEWAY_VERSION ?= v1.3.0
+
+GO_TOOLCHAIN ?= go1.25.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -372,11 +385,14 @@ $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
 
 .PHONY: golangci-lint
-golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
-$(GOLANGCI_LINT): $(LOCALBIN)
-	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+golangci-lint: ## Download golangci-lint locally if necessary.
+	@echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) with Go 1.25..."
+	GOTOOLCHAIN=go1.25.0 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	mkdir -p $(LOCALBIN)
+	mv $$(go env GOPATH)/bin/golangci-lint $(LOCALBIN)/golangci-lint
 
 .PHONY: helmify
+
 helmify: $(HELMIFY)
 $(HELMIFY): $(LOCALBIN)
 	$(call go-install-tool,$(HELMIFY),github.com/arttor/helmify/cmd/helmify,${HELMIFY_VERSION})

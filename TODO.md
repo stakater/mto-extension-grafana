@@ -48,3 +48,9 @@
 ### Datasources
 - [ ] Removing Grafana Datasource CR is not reconciling
 - [ ] Fix invalid Loki Datasource URL in Grafana 
+
+---
+
+### Organizations
+
+- [ ] THe operator-created org has no admin user. Creating org in Grafana comes with non-deletable admin user.

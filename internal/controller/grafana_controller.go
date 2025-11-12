@@ -289,8 +289,8 @@ var stageFactories = map[extv1alpha1.OperatorStageName]func(client.Client) recon
 	extv1alpha1.OperatorStageGrafanaConfig:   reconcilers_grafana.NewGrafanaConfigReconciler,
 	extv1alpha1.OperatorStageOrganisations:   reconcilers_grafana.NewOrganisationsReconciler,
 	extv1alpha1.OperatorStageSyncDatasources: reconcilers_grafana.NewDatasourcesReconciler,
-	extv1alpha1.OperatorStageSyncDashboards:  reconcilers_grafana.NewDashboardsReconciler,
-	extv1alpha1.OperatorStageComplete:        reconcilers_grafana.NewCompleteReconciler,
+	//extv1alpha1.OperatorStageSyncDashboards:  reconcilers_grafana.NewDashboardsReconciler,
+	extv1alpha1.OperatorStageComplete: reconcilers_grafana.NewCompleteReconciler,
 }
 
 func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, client client.Client) reconcilers.OperatorReconciler {
@@ -306,7 +306,7 @@ func GetInstallationStages() []extv1alpha1.OperatorStageName {
 		extv1alpha1.OperatorStageGrafanaConfig,
 		extv1alpha1.OperatorStageOrganisations,
 		extv1alpha1.OperatorStageSyncDatasources,
-		extv1alpha1.OperatorStageSyncDashboards,
+		//extv1alpha1.OperatorStageSyncDashboards,
 		extv1alpha1.OperatorStageComplete,
 	}
 }

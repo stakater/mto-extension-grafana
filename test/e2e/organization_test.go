@@ -16,10 +16,12 @@ import (
 
 var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 	const (
-		tenantFile      = "test/manifests/tenant.yaml"
-		datasourceFile  = "test/manifests/datasource-loki.yaml"
-		tenantName      = "mytenant"
-		baseDatasourceU = "loki-datasource"
+		tenantFile       = "test/manifests/tenant.yaml"
+		tenantName       = "mytenant"
+		datasourceFile   = "test/manifests/datasource-loki.yaml"
+		baseDatasourceU  = "loki-datasource"
+		dashboardFile    = "test/manifests/dashboard-loki.yaml"
+		baseDashboardUID = "loki-dashboard"
 	)
 
 	var (
@@ -50,6 +52,25 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		}
 		for _, ds := range datasources {
 			if ds != nil && ds.UID == uid {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
+	// helper: search dashboards IN A SPECIFIC ORG and check UID
+	// Requires the client to scope by org (X-Grafana-Org-Id) based on ctx+orgID.
+	dashboardByUIDInOrg := func(uid string, orgID int) (exists bool, err error) {
+		// Narrow search by UID; Grafana search matches uid/title/slug.
+		results, err := api.GetAllDashboards(ctx, uid)
+		if err != nil {
+			return false, err
+		}
+		for _, r := range results {
+			if r == nil || r.IsDeleted {
+				continue
+			}
+			if r.UID == uid && r.OrgId == orgID {
 				return true, nil
 			}
 		}
@@ -97,6 +118,20 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			ok, e := dsByUIDInOrg(expectedUID, orgID)
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue(), "expected datasource UID %q to exist in org %d", expectedUID, orgID)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		// Apply the dashboard CR that your reconciler will read and replicate into Grafana per-tenant
+		By("applying the dashboard CR")
+		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(dashboardFile)).CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), "kubectl apply of dashboard failed: %s", string(out))
+
+		expectedDashboardUID := baseDashboardUID + "-" + tenantName
+
+		By("waiting for the tenant-specific dashboard to appear in Grafana (scoped to the tenant org)")
+		Eventually(func(g Gomega) {
+			ok, e := dashboardByUIDInOrg(expectedDashboardUID, orgID)
+			g.Expect(e).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected dashboard UID %q to exist in org %d", expectedDashboardUID, orgID)
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		// Cleanup so repeated runs are safe. We keep the existing org deletion check.

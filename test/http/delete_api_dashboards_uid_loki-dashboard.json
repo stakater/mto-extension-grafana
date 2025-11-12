@@ -1,0 +1,7 @@
+{
+  "status": "success",
+  "message": "Dashboard deleted",
+  "id": 1,
+  "uid": "loki-dashboard",
+  "title": "The Dashboard (Loki only)"
+}

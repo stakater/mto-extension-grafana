@@ -115,16 +115,10 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 
 			// Sync to Grafana (Update is used as upsert by our client — if not, this will 404)
 			orgLog.Info("updating datasource in Grafana", "targetUID", datasource.UID)
-			//_, err = r.apiClient.UpdateDatasource(ctx, datasource.UID, datasource)
-			//if err != nil {
-			//	orgLog.Error(err, "failed to update datasource in Grafana", "targetUID", datasource.UID)
-			//	return metav1.ConditionFalse, err
-			//}
 
-			orgID := int(org.OrgID64)
-			_, err = r.apiClient.UpsertDatasourceInOrg(ctx, orgID, datasource.UID, datasource)
+			_, err = r.apiClient.UpsertDatasourceInOrg(ctx, org.OrgID64, datasource.UID, datasource)
 			if err != nil {
-				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", orgID)
+				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", org.OrgID64)
 				return metav1.ConditionFalse, err
 			}
 

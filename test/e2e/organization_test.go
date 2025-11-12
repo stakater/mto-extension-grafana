@@ -45,7 +45,7 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 
 	// helper: list datasources IN A SPECIFIC ORG and check UID
 	// Requires a client method that sets X-Grafana-Org-Id internally.
-	dsByUIDInOrg := func(uid string, orgID int) (exists bool, err error) {
+	dsByUIDInOrg := func(uid string, orgID int64) (exists bool, err error) {
 		datasources, err := api.GetAllDatasourcesInOrg(ctx, orgID)
 		if err != nil {
 			return false, err
@@ -60,9 +60,9 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 
 	// helper: search dashboards IN A SPECIFIC ORG and check UID
 	// Requires the client to scope by org (X-Grafana-Org-Id) based on ctx+orgID.
-	dashboardByUIDInOrg := func(uid string, orgID int) (exists bool, err error) {
+	dashboardByUIDInOrg := func(uid string, orgID int64) (exists bool, err error) {
 		// Narrow search by UID; Grafana search matches uid/title/slug.
-		results, err := api.GetAllDashboards(ctx, uid)
+		results, err := api.GetAllDashboardsInOrg(ctx, orgID, uid)
 		if err != nil {
 			return false, err
 		}
@@ -70,7 +70,7 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			if r == nil || r.IsDeleted {
 				continue
 			}
-			if r.UID == uid && r.OrgId == orgID {
+			if r.UID == uid && int64(r.OrgId) == orgID {
 				return true, nil
 			}
 		}
@@ -95,7 +95,7 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		out, err := exec.Command("kubectl", "apply", "-f", repoRelative(tenantFile)).CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), "kubectl apply failed: %s", string(out))
 
-		var orgID int
+		var orgID int64
 
 		By("eventually seeing the org in Grafana")
 		Eventually(func(g Gomega) {
@@ -103,7 +103,7 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue(), "expected Grafana org %q to be created", tenantName)
 			g.Expect(id).NotTo(Equal(1), "should not be the default 'Main org.' (ID 1)")
-			orgID = id // capture for org-scoped datasource queries
+			orgID = int64(id) // capture for org-scoped datasource queries
 		}).WithTimeout(90 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 
 		// Apply the datasource CR that your reconciler will read and replicate into Grafana per-tenant

@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
-	"github.com/grafana/grafana-openapi-client-go/client/folders"
-	"github.com/grafana/grafana-openapi-client-go/models"
 	"github.com/spyzhov/ajson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -45,7 +42,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 
 	dashboards, err := r.getSynchronizedDashboards(ctx, cr)
 	if err != nil || len(dashboards) == 0 {
-		log.V(1).Info("No valid datasources found")
+		log.V(1).Info("No valid dashboards found")
 		return metav1.ConditionTrue, nil
 	}
 	vars.Dashboards = map[string]string{}
@@ -67,8 +64,18 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	}
 
 	log.Info("vars", "vars", vars)
-	folders := []string{}
+
+	foldersByOrg := make(map[int64]map[string]struct{})
+
 	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			log.Error(nil, "invalid org id; skipping", "tenant", org)
+			continue
+		}
+		if _, ok := foldersByOrg[org.OrgID64]; !ok {
+			foldersByOrg[org.OrgID64] = make(map[string]struct{})
+		}
+
 		for _, source := range dashboards {
 			folderUID, err := getFolderUID(ctx, r.client, source)
 			if err != nil {
@@ -81,32 +88,33 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 				log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
 				return metav1.ConditionFalse, err
 			}
+
 			if req == nil {
 				log.Info("dashboard already exists, skipping", "resource", source.Name, "folderUID", folderUID)
-				continue
-				//return metav1.ConditionFalse, fmt.Errorf("dashboard payload is nil. %+v", req)
+			} else {
+				log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
+				payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
+				if err != nil {
+					log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
+					return metav1.ConditionFalse, err
+				}
+				if payload.Status != "success" {
+					e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
+					log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
+					return metav1.ConditionFalse, e
+				}
 			}
 
-			folders = append(folders, folderUID)
-
-			log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
-			payload, err := r.apiClient.CreateUpdateDashboards(ctx, req)
-			if err != nil {
-				log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
-				return metav1.ConditionFalse, err
-			}
-			if payload.Status != "success" {
-				e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
-				log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
-				return metav1.ConditionFalse, e
-			}
+			foldersByOrg[org.OrgID64][folderUID] = struct{}{}
 		}
 	}
 
-	for _, folderUID := range folders {
-		_, err = r.apiClient.UpdateFolderPermissions(ctx, folderUID, &permissions)
-		if err != nil {
-			log.Error(err, "failed to update folder permissions", "folderUID", folderUID)
+	// later: apply permissions per org, per folder
+	for orgID, set := range foldersByOrg {
+		for folderUID := range set {
+			if _, err := r.apiClient.UpdateFolderPermissionsInOrg(ctx, orgID, folderUID, &permissions); err != nil {
+				log.Error(err, "failed to update folder permissions", "orgID", orgID, "folderUID", folderUID)
+			}
 		}
 	}
 	return metav1.ConditionTrue, nil
@@ -127,7 +135,6 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 
 	dashboards := []*grafanav1beta1.GrafanaDashboard{}
 	for _, ds := range dashboardList.Items {
-		//todo (edik): why do we need this check?
 		if !ds.Spec.AllowCrossNamespaceImport {
 			log.V(1).Info("skipping dashboard without AllowCrossNamespaceImport=true", "resource", ds.Name)
 			continue
@@ -180,13 +187,13 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if cr.Spec.CustomUID == "" {
 		log.V(1).Info(".spec.uid empty, verifying uid has not changed using search")
 
-		remoteUID, err = r.Exists(ctx, uid, title, folderUID)
+		remoteUID, err = r.Exists(ctx, org.OrgID64, uid, title, folderUID)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	dashWithMeta, err := r.apiClient.GetDashboard(ctx, remoteUID)
+	dashWithMeta, err := r.apiClient.GetDashboardInOrg(ctx, org.OrgID64, remoteUID)
 	if err != nil {
 		var notFound *dashboards.GetDashboardByUIDNotFound
 		if !errors.As(err, &notFound) {
@@ -207,7 +214,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			"folderUID", folderUID,
 		)
 
-		_, err := r.apiClient.DeleteDashboard(ctx, uid)
+		_, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, uid)
 		if err != nil {
 			var notFound *dashboards.DeleteDashboardByUIDNotFound
 			if !errors.As(err, &notFound) {
@@ -248,7 +255,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	}
 
 	res := &api.GrafanaDashboardRequest{}
-	if err = json.Unmarshal(newBytes, res.Dashboard); err != nil {
+	if err := json.Unmarshal(newBytes, &res.Dashboard); err != nil {
 		e := fmt.Errorf("deserializing expanded dashboard model from json: %w", err)
 		log.Error(e, "failed to deserialize expanded dashboard model from json", "resource", cr.Name)
 		return nil, e
@@ -313,7 +320,7 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 	return nil
 }
 
-func (r *DashboardsReconciler) Exists(ctx context.Context, uid string, title string, folderUID string) (string, error) {
+func (r *DashboardsReconciler) Exists(ctx context.Context, orgID int64, uid string, title string, folderUID string) (string, error) {
 	page := 1
 	limit := 1000
 	for {
@@ -322,7 +329,7 @@ func (r *DashboardsReconciler) Exists(ctx context.Context, uid string, title str
 			WithLimit(limit).
 			WithPage(page)
 
-		hits, err := r.apiClient.Search(ctx, params)
+		hits, err := r.apiClient.SearchInOrg(ctx, orgID, params)
 		if err != nil {
 			return "", err
 		}
@@ -341,94 +348,4 @@ func (r *DashboardsReconciler) Exists(ctx context.Context, uid string, title str
 	}
 
 	return "", nil
-}
-
-func (r *DashboardsReconciler) GetOrCreateFolder(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard) (string, error) {
-	title := cr.Namespace
-	if cr.Spec.FolderTitle != "" {
-		title = cr.Spec.FolderTitle
-	}
-
-	exists, folderUID, err := r.GetFolderUID(ctx, title)
-	if err != nil {
-		return "", err
-	}
-
-	if exists {
-		return folderUID, nil
-	}
-
-	// Folder wasn't found, let's create it
-	body := &models.CreateFolderCommand{
-		Title: title,
-	}
-
-	resp, err := r.apiClient.CreateFolder(ctx, body)
-	if err != nil {
-		return "", err
-	}
-
-	if resp == nil {
-		return "", fmt.Errorf("invalid payload returned")
-	}
-
-	return resp.UID, nil
-}
-
-func (r *DashboardsReconciler) GetFolderUID(ctx context.Context, title string) (bool, string, error) {
-	// Pre-existing folder that is not returned in Folder API
-	if strings.EqualFold(title, "General") {
-		return true, "", nil
-	}
-
-	page := 1
-
-	limit := 1000
-	for {
-		params := api.NewGrafanaSearchParams().
-			WithType(api.GrafanaSearchTypeFolder).
-			WithLimit(limit).
-			WithPage(page)
-
-		folders, err := r.apiClient.Search(ctx, params)
-		if err != nil {
-			return false, "", err
-		}
-
-		for _, remoteFolder := range folders {
-			if strings.EqualFold(remoteFolder.Title, title) {
-				return true, remoteFolder.UID, nil
-			}
-		}
-
-		if len(folders) < limit {
-			break
-		}
-
-		page++
-	}
-
-	return false, "", nil
-}
-
-func (r *DashboardsReconciler) DeleteFolderIfEmpty(ctx context.Context, folderUID string) error {
-	params := api.NewGrafanaSearchParams().WithFolderUIDs(folderUID)
-
-	results, err := r.apiClient.Search(ctx, params)
-	if err != nil {
-		return err
-	}
-
-	if len(results) > 0 {
-		return fmt.Errorf("resource is still in use")
-	}
-
-	if _, err = r.apiClient.DeleteFolder(ctx, folderUID); err != nil {
-		var notFound *folders.DeleteFolderNotFound
-		if !errors.As(err, &notFound) {
-			return err
-		}
-	}
-
-	return nil
 }

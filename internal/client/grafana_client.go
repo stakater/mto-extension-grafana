@@ -49,33 +49,24 @@ type Client interface {
 	UpdateDatasource(ctx context.Context, uid string, payload any) (*GrafanaDataSourceResponse, error)
 	GetDatasource(ctx context.Context, uid string) (*GrafanaDataSource, error)
 	GetAllDatasources(ctx context.Context) ([]*GrafanaDataSource, error)
-	GetAllDatasourcesInOrg(ctx context.Context, orgId int) ([]*GrafanaDataSource, error)
-	UpsertDatasourceInOrg(ctx context.Context, orgID int, uid string, payload any) (*GrafanaDataSourceResponse, error)
+	GetAllDatasourcesInOrg(ctx context.Context, orgId int64) ([]*GrafanaDataSource, error)
+	UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDataSourceResponse, error)
 
 	// Dashboards
 	DeleteDashboard(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
+	DeleteDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDefaultResponse, error)
 	CreateUpdateDashboards(ctx context.Context, payload any) (*GrafanaDashboardResponse, error)
+	CreateUpdateDashboardInOrg(ctx context.Context, orgID int64, payload *GrafanaDashboardRequest) (*GrafanaDashboardResponse, error)
 	GetDashboard(ctx context.Context, uid string) (*GrafanaDashboard, error)
-	GetAllDashboards(ctx context.Context, query string) ([]*GrafanaSearchResult, error)
-
-	// Dashboard Permissions
-	GetDashboardPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error)
-	UpdateDashboardPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error)
-
-	// Folders
-	DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
-	CreateFolder(ctx context.Context, payload any) (*GrafanaFolder, error)
-	UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error)
-	GetFolder(ctx context.Context, uid string) (*GrafanaFolder, error)
-	GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error)
-	//GetAllFolders(query string) ([]*GrafanaSearchResult, error)
+	GetDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboard, error)
+	GetAllDashboardsInOrg(ctx context.Context, orgID int64, query string) ([]*GrafanaSearchResult, error)
 
 	// Folder Permissions
-	GetFolderPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error)
-	UpdateFolderPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error)
+	UpdateFolderPermissionsInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDefaultResponse, error)
 
 	// Search
 	Search(ctx context.Context, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error)
+	SearchInOrg(ctx context.Context, orgID int64, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error)
 }
 
 // --- Other APIs
@@ -242,11 +233,37 @@ func (c *httpClient) DeleteDashboard(ctx context.Context, uid string) (*GrafanaD
 	return &res, nil
 }
 
+// DELETE /api/dashboards/uid/:uid
+func (c *httpClient) DeleteDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.RequestWithOrgID(ctx, httpclient.DELETE, "/api/dashboards/uid/"+uid, orgID, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // POST /api/dashboards/db
 // Creates a new dashboard or updates an existing dashboard.
 func (c *httpClient) CreateUpdateDashboards(ctx context.Context, payload any) (*GrafanaDashboardResponse, error) {
 	var res GrafanaDashboardResponse
 	err := c.Request(ctx, httpclient.POST, "/api/dashboards/db", payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// POST /api/dashboards/db
+// Creates or updates a dashboard in the specified org.
+func (c *httpClient) CreateUpdateDashboardInOrg(ctx context.Context, orgID int64, payload *GrafanaDashboardRequest) (*GrafanaDashboardResponse, error) {
+	var res GrafanaDashboardResponse
+
+	headers := map[string]string{
+		"X-Grafana-Org-Id": strconv.FormatInt(orgID, 10),
+	}
+
+	err := c.RequestWithHeaders(ctx, httpclient.POST, "/api/dashboards/db", payload, &res, true, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -263,12 +280,22 @@ func (c *httpClient) GetDashboard(ctx context.Context, uid string) (*GrafanaDash
 	return &res, nil
 }
 
+// GET /api/dashboards/uid/:uid
+func (c *httpClient) GetDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboard, error) {
+	var res GrafanaDashboard
+	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/dashboards/uid/"+uid, orgID, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // GET /api/search/?type=dash-db&query=...
-func (c *httpClient) GetAllDashboards(ctx context.Context, query string) ([]*GrafanaSearchResult, error) {
+func (c *httpClient) GetAllDashboardsInOrg(ctx context.Context, orgID int64, query string) ([]*GrafanaSearchResult, error) {
 	params := NewGrafanaSearchParams().
 		WithType(GrafanaSearchTypeDashboard).
 		WithQuery(query)
-	return c.Search(ctx, params)
+	return c.SearchInOrg(ctx, orgID, params)
 }
 
 // --- Dashboard Permissions ---
@@ -369,6 +396,20 @@ func (c *httpClient) UpdateFolderPermissions(ctx context.Context, uid string, pa
 	return &res, nil
 }
 
+// POST /api/folders/:uid/permissions
+// Updates permissions for a folder in a specific org.
+func (c *httpClient) UpdateFolderPermissionsInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+
+	headers := map[string]string{"X-Grafana-Org-Id": strconv.FormatInt(orgID, 10)}
+
+	err := c.RequestWithHeaders(ctx, httpclient.POST, "/api/folders/"+uid+"/permissions", payload, &res, true, headers)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // --- Search ---
 
 // GET /api/search/
@@ -381,35 +422,40 @@ func (c *httpClient) Search(ctx context.Context, params *GrafanaSearchParams) ([
 	return res, nil
 }
 
-// --- Per Org ---
-
-// Retrieves all datasources belonging to a specific Grafana organization.
-// It behaves like GetAllDatasources but adds the X-Grafana-Org-Id header.
-func (c *httpClient) GetAllDatasourcesInOrg(ctx context.Context, orgID int) ([]*GrafanaDataSource, error) {
-	var res []*GrafanaDataSource
-
-	headers := map[string]string{
-		"X-Grafana-Org-Id": strconv.Itoa(orgID),
-	}
-
-	err := c.RequestWithHeaders(ctx, httpclient.GET, "/api/datasources", nil, &res, true, headers)
+// GET /api/search/
+func (c *httpClient) SearchInOrg(ctx context.Context, orgID int64, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error) {
+	var res []*GrafanaSearchResult
+	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/search/?"+params.ToQueryString(), orgID, nil, &res, true)
 	if err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
-func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int, uid string, payload any) (*GrafanaDataSourceResponse, error) {
-	headers := map[string]string{"X-Grafana-Org-Id": strconv.Itoa(orgID)}
+// --- Per Org ---
+
+// Retrieves all datasources belonging to a specific Grafana organization.
+// It behaves like GetAllDatasources but adds the X-Grafana-Org-Id header.
+func (c *httpClient) GetAllDatasourcesInOrg(ctx context.Context, orgID int64) ([]*GrafanaDataSource, error) {
+	var res []*GrafanaDataSource
+
+	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/datasources", orgID, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDataSourceResponse, error) {
 	pathUID := "/api/datasources/uid/" + url.PathEscape(uid)
 
 	// 1) Probe existence via GET
 	var probe GrafanaDataSource
-	getErr := c.RequestWithHeaders(ctx, httpclient.GET, pathUID, nil, &probe, true, headers)
+	getErr := c.RequestWithOrgID(ctx, httpclient.GET, pathUID, orgID, nil, &probe, true)
 	if getErr != nil {
 		if isNotFoundErr(getErr) {
 			var res GrafanaDataSourceResponse
-			if err := c.RequestWithHeaders(ctx, httpclient.POST, "/api/datasources", payload, &res, true, headers); err != nil {
+			if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {
 				return nil, err
 			}
 			return &res, nil
@@ -420,7 +466,7 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int, uid s
 
 	// 2) Exists → update
 	var res GrafanaDataSourceResponse
-	if err := c.RequestWithHeaders(ctx, httpclient.PUT, pathUID, payload, &res, true, headers); err != nil {
+	if err := c.RequestWithOrgID(ctx, httpclient.PUT, pathUID, orgID, payload, &res, true); err != nil {
 		return nil, err
 	}
 	return &res, nil

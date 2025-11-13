@@ -66,22 +66,6 @@ func NewTestHelper() *TestHelper {
 	return helper
 }
 
-func NewTestHelperFromGlobals(globals *GlobalType) *TestHelper {
-	helper := &TestHelper{
-		globals:          globals,
-		currentScheme:    clientgoscheme.Scheme,
-		tenantName:       "mytenant",
-		defaultName:      "default",
-		installGrafana:   true,
-		installExtension: false,
-		registrars:       []ReconcilerRegistrar{},
-		fakeServerState:  make(map[string][]byte),
-	}
-	helper.globals.CreateK8sClient(helper.currentScheme)
-	helper.createMainOrg()
-	return helper
-}
-
 func (t *TestHelper) GetGlobals() *GlobalType {
 	return t.globals
 }

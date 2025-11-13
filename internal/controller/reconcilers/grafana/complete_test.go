@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -39,9 +40,11 @@ var _ = Describe("Grafana Reconciler 'Complete'", Ordered, func() {
 		It("Should complete without error", func() {
 			r := NewCompleteReconciler(utils.Global.GetK8sClient())
 			Expect(r).NotTo(BeNil())
-			//log := logf.FromContext(context.TODO()).WithName("GrafanaReconcilerCompleteTest")
 			req := ctrl.Request{
-				NamespacedName: testHelper.GetExtension().GetNamespacedName(),
+				NamespacedName: types.NamespacedName{
+					Namespace: utils.ExtNamespace,
+					Name:      utils.ExtName,
+				},
 			}
 			status, err := r.Reconcile(context.TODO(), &extensionv1alpha1.Grafana{}, &extensionv1alpha1.OperatorReconcileVars{}, &runtime.Scheme{}, req)
 			Expect(err).NotTo(HaveOccurred())

@@ -41,7 +41,7 @@
 - [ ] Log when creating org in grafana.
 - [ ] Build manifest YAML files in test/manifests via kustomize. Follow example from [FinOps Dependencies Manifests](https://github.com/stakater-ab/finops-operator/tree/feat-setup-e2e-test/config/mto-dependencies-operator)
   * Use `$(KUSTOMIZE) build test/manifests | $(KUBECTL) apply -f -` in makefile
-
+- [ ] Migrate HTTP 404 handling to a typed NotFound error in the API client, and update all callers to rely on structured error matching instead of string inspection.
 
 ---
 

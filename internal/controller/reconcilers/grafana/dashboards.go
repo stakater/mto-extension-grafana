@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spyzhov/ajson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -195,9 +196,15 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 
 	dashWithMeta, err := r.apiClient.GetDashboardInOrg(ctx, org.OrgID64, remoteUID)
 	if err != nil {
-		var notFound *dashboards.GetDashboardByUIDNotFound
-		if !errors.As(err, &notFound) {
-			return nil, err
+		if strings.Contains(err.Error(), "status 404") {
+			log.Info("dashboard not found in org, will create", "orgID", org.OrgID64, "uid", remoteUID)
+			dashWithMeta = nil
+		} else {
+			// fall back to openapi-style error handling
+			var notFound *dashboards.GetDashboardByUIDNotFound
+			if !errors.As(err, &notFound) {
+				return nil, err
+			}
 		}
 	}
 
@@ -216,8 +223,10 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 
 		_, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, uid)
 		if err != nil {
-			var notFound *dashboards.DeleteDashboardByUIDNotFound
-			if !errors.As(err, &notFound) {
+			if strings.Contains(err.Error(), "status 404") {
+				// not found is fine; nothing to delete
+				log.Info("dashboard not found during delete; ignoring", "uid", uid, "orgID", org.OrgID64)
+			} else {
 				return nil, err
 			}
 		}
@@ -244,6 +253,20 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 		}
 		if err = status.Delete(); err != nil {
 			log.Error(err, "failed to delete status field", "resource", cr.Name)
+		}
+	}
+
+	// remove id field so Grafana creates a new dashboard in the tenant org
+	if jsonRoot.HasKey("id") {
+		idNode, err := jsonRoot.GetKey("id")
+		if err != nil {
+			e := fmt.Errorf("getting id field: %w", err)
+			log.Error(e, "failed to get id field", "resource", cr.Name)
+			return nil, e
+		}
+		if err = idNode.Delete(); err != nil {
+			log.Error(err, "failed to delete id field", "resource", cr.Name)
+			return nil, err
 		}
 	}
 

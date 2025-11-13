@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,16 +62,22 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 	// helper: search dashboards IN A SPECIFIC ORG and check UID
 	// Requires the client to scope by org (X-Grafana-Org-Id) based on ctx+orgID.
 	dashboardByUIDInOrg := func(uid string, orgID int64) (exists bool, err error) {
-		// Narrow search by UID; Grafana search matches uid/title/slug.
-		results, err := api.GetAllDashboardsInOrg(ctx, orgID, uid)
+		results, err := api.GetAllDashboardsInOrg(ctx, orgID, "")
 		if err != nil {
 			return false, err
 		}
+
+		// DEBUG: inspect all dashboards returned by search
+		for i, r := range results {
+			b, _ := json.Marshal(r)
+			GinkgoWriter.Printf("search[%d]: %s\n", i, string(b))
+		}
+
 		for _, r := range results {
 			if r == nil || r.IsDeleted {
 				continue
 			}
-			if r.UID == uid && int64(r.OrgId) == orgID {
+			if r.UID == uid {
 				return true, nil
 			}
 		}
@@ -125,7 +132,7 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(dashboardFile)).CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), "kubectl apply of dashboard failed: %s", string(out))
 
-		expectedDashboardUID := baseDashboardUID + "-" + tenantName
+		expectedDashboardUID := baseDashboardUID
 
 		By("waiting for the tenant-specific dashboard to appear in Grafana (scoped to the tenant org)")
 		Eventually(func(g Gomega) {

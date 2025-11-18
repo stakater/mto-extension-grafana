@@ -11,10 +11,20 @@ spec:
   sso:
     mode: inline
     idp:
-      issuer: https://fake-issuer.com
-      clientID: fake-client
-      clientSecret: fake-secret
+      issuer: https://idp.example.com
+      clientID: grafana
+      clientSecret: abc123
       redirectUri: https://grafana.external.url/login/generic_oauth
+      scope: openid email profile groups offline_access
+      idTokenAttributeName: id_token
+      emailAttributePath: email
+      loginAttributePath: preferred_username
+      roleAttributePath: groups
+      nameAttributePath: full_name
+      emailAttributeName: email:primary
+      authUrl: https://idp.example.com/dex/auth
+      tokenUrl: https://idp.example.com/dex/token
+      apiUrl: https://idp.example.com/dex/api
 
   tenantRoleMapping:
     admin:

@@ -207,7 +207,7 @@ deploy: manifests kustomize cluster load-image pull-secret install-dependencies 
 	'
 
 .PHONY: install-dependencies
-install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance
+install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance install-dex install-dco
 
 .PHONY: post-e2e-test
 #post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
@@ -511,6 +511,24 @@ install-grafana-instance:
 	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$(GRAFANA_NAME)-deployment --timeout=300s; \
 	echo "Grafana is ready."
 
+.PHONY: install-dex
+install-dex:
+	helm repo add dex https://charts.dexidp.io
+	helm repo update
+	helm upgrade --install dex dex/dex \
+		--namespace dex \
+		--create-namespace \
+		-f helm/dex/values.yaml
+
+DCO_CHART_VERSION ?= 0.0.2-SNAPSHOT-PR-5-18026f93
+
+.PHONY: install-dco
+install-dco:
+	helm upgrade --install dco oci://ghcr.io/stakater/charts/dex-config-operator \
+		--version $(DCO_CHART_VERSION) \
+		-n multi-tenant-operator \
+		--create-namespace \
+		-f helm/dex-config-operator/values.yaml
 
 ifndef CI
 KUBECTL_OUTPUT_REDIRECT = > /dev/null

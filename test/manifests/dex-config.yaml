@@ -1,0 +1,9 @@
+apiVersion: auth.stakater.com/v1alpha1
+kind: DexConfig
+metadata:
+  name: dex
+  namespace: dex
+spec:
+  issuer: "https://dex.example.com"
+  storage:
+    type: "memory"

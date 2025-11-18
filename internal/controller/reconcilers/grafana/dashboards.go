@@ -83,8 +83,35 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 				return metav1.ConditionFalse, err
 			}
 
+			if folderUID == "" {
+				folderUID = fmt.Sprintf("org-%d-default", org.OrgID64)
+			}
+
+			// Ensure the folder exists in Grafana before we try to save the dashboard into it
+			if _, err := r.apiClient.GetFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
+				if strings.Contains(err.Error(), "status 404") {
+					// Folder does not exist in this org → create it
+					payload := map[string]any{
+						"uid":   folderUID,
+						"title": "Default", // or e.g. fmt.Sprintf("Dashboards (%s)", org.Name)
+					}
+
+					if _, err := r.apiClient.CreateFolderInOrg(ctx, org.OrgID64, payload); err != nil {
+						log.Error(err, "failed to create folder in Grafana",
+							"orgID", org.OrgID64, "folderUID", folderUID)
+						return metav1.ConditionFalse, err
+					}
+				} else {
+					// Some other error talking to Grafana
+					log.Error(err, "failed to get folder in Grafana",
+						"orgID", org.OrgID64, "folderUID", folderUID)
+					return metav1.ConditionFalse, err
+				}
+			}
+
 			log.Info("build model", "resource", source.Name, "folderUID", folderUID)
 			req, err := r.buildDashboardModel(ctx, source, vars, folderUID, org)
+
 			if err != nil {
 				log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
 				return metav1.ConditionFalse, err
@@ -111,6 +138,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	}
 
 	// later: apply permissions per org, per folder
+	//todo (erik): are there ever any folders in the list?
 	for orgID, set := range foldersByOrg {
 		for folderUID := range set {
 			if _, err := r.apiClient.UpdateFolderPermissionsInOrg(ctx, orgID, folderUID, &permissions); err != nil {
@@ -157,6 +185,10 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 
 func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, folderUID string, org *extv1alpha1.TenantOrg) (*api.GrafanaDashboardRequest, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
+
+	if folderUID == "" {
+		return nil, fmt.Errorf("folderUID cannot be empty for dashboard %s", cr.Name)
+	}
 
 	jsonRoot, err := ajson.Unmarshal([]byte(cr.Spec.JSON))
 	if err != nil {

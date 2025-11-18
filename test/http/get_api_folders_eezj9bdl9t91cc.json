@@ -1,0 +1,17 @@
+{
+  "id": 1,
+  "uid": "eezj9bdl9t91cc",
+  "title": "Default Folder",
+  "parentUid": "",
+  "url": "/dashboards/f/eezj9bdl9t91cc/default-folder",
+  "hasAcl": false,
+  "canSave": true,
+  "canEdit": true,
+  "canAdmin": true,
+  "createdBy": "admin",
+  "created": "2025-01-01T00:00:00Z",
+  "updatedBy": "admin",
+  "updated": "2025-01-01T00:00:00Z",
+  "version": 1,
+  "parents": []
+}

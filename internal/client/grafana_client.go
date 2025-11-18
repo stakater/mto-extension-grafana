@@ -67,6 +67,17 @@ type Client interface {
 	// Search
 	Search(ctx context.Context, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error)
 	SearchInOrg(ctx context.Context, orgID int64, params *GrafanaSearchParams) ([]*GrafanaSearchResult, error)
+
+	// Dashboard Permissions
+	GetDashboardPermissionsInOrg(ctx context.Context, orgID int64, uid string) ([]GrafanaPermissions, error)
+	UpdateDashboardPermissionsInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDefaultResponse, error)
+
+	// Folders
+	DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
+	CreateFolderInOrg(ctx context.Context, orgID int64, payload any) (*GrafanaFolder, error)
+	UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error)
+	GetFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaFolder, error)
+	GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error)
 }
 
 // --- Other APIs
@@ -300,20 +311,31 @@ func (c *httpClient) GetAllDashboardsInOrg(ctx context.Context, orgID int64, que
 
 // --- Dashboard Permissions ---
 
-// GET /api/dashboards/:uid/permissions
-func (c *httpClient) GetDashboardPermissions(ctx context.Context, uid string) (*GrafanaPermissions, error) {
-	var res GrafanaPermissions
-	err := c.Request(ctx, httpclient.GET, "/api/dashboards/"+uid+"/permissions", nil, &res, true)
+func (c *httpClient) GetDashboardPermissionsInOrg(
+	ctx context.Context,
+	orgID int64,
+	uid string,
+) ([]GrafanaPermissions, error) {
+	var res []GrafanaPermissions
+
+	path := "/api/dashboards/uid/" + uid + "/permissions"
+	err := c.RequestWithOrgID(ctx, httpclient.GET, path, orgID, nil, &res, true)
 	if err != nil {
 		return nil, err
 	}
-	return &res, nil
+
+	return res, nil
 }
 
-// POST /api/dashboards/:uid/permissions
-func (c *httpClient) UpdateDashboardPermissions(ctx context.Context, uid string, payload any) (*GrafanaDefaultResponse, error) {
+func (c *httpClient) UpdateDashboardPermissionsInOrg(
+	ctx context.Context,
+	orgID int64,
+	uid string,
+	payload any,
+) (*GrafanaDefaultResponse, error) {
 	var res GrafanaDefaultResponse
-	err := c.Request(ctx, httpclient.POST, "/api/dashboards/"+uid+"/permissions", payload, &res, true)
+	path := "/api/dashboards/uid/" + uid + "/permissions"
+	err := c.RequestWithOrgID(ctx, httpclient.POST, path, orgID, payload, &res, true)
 	if err != nil {
 		return nil, err
 	}
@@ -334,9 +356,9 @@ func (c *httpClient) DeleteFolder(ctx context.Context, uid string) (*GrafanaDefa
 
 // POST /api/folders
 // Creates a new folder.
-func (c *httpClient) CreateFolder(ctx context.Context, payload any) (*GrafanaFolder, error) {
+func (c *httpClient) CreateFolderInOrg(ctx context.Context, orgID int64, payload any) (*GrafanaFolder, error) {
 	var res GrafanaFolder
-	err := c.Request(ctx, httpclient.POST, "/api/folders", payload, &res, true)
+	err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/folders", orgID, payload, &res, true)
 	if err != nil {
 		return nil, err
 	}
@@ -355,9 +377,9 @@ func (c *httpClient) UpdateFolder(ctx context.Context, uid string, payload any) 
 }
 
 // GET /api/folders/:uid
-func (c *httpClient) GetFolder(ctx context.Context, uid string) (*GrafanaFolder, error) {
+func (c *httpClient) GetFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaFolder, error) {
 	var res GrafanaFolder
-	err := c.Request(ctx, httpclient.GET, "/api/folders/"+uid, nil, &res, true)
+	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/folders/"+uid, orgID, nil, &res, true)
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,7 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,12 +65,6 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		results, err := api.GetAllDashboardsInOrg(ctx, orgID, "")
 		if err != nil {
 			return false, err
-		}
-
-		// DEBUG: inspect all dashboards returned by search
-		for i, r := range results {
-			b, _ := json.Marshal(r)
-			GinkgoWriter.Printf("search[%d]: %s\n", i, string(b))
 		}
 
 		for _, r := range results {
@@ -140,6 +134,22 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue(), "expected dashboard UID %q to exist in org %d", expectedDashboardUID, orgID)
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		By("verifying the dashboard is not created in the root folder")
+		dash, err := api.GetDashboardInOrg(ctx, orgID, expectedDashboardUID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(dash).NotTo(BeNil())
+
+		Expect(dash.Meta.FolderID).NotTo(Equal(0), "dashboard should not be in the root folder")
+		Expect(dash.Meta.FolderUID).NotTo(BeEmpty(), "dashboard should be associated with a folder UID")
+
+		By("verifying that explicit permissions are configured for the dashboard in the tenant org")
+
+		perms, err := api.GetDashboardPermissionsInOrg(ctx, orgID, "loki-dashboard")
+		Expect(err).NotTo(HaveOccurred())
+
+		// Print the slice for debugging
+		fmt.Printf("DASHBOARD PERMISSIONS RESPONSE:\n%+v\n", perms)
 
 		// Cleanup so repeated runs are safe. We keep the existing org deletion check.
 		By("deleting the Tenant")

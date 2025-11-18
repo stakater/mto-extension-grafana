@@ -44,15 +44,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		BeforeAll(func() {
 			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
-			// Add Custom BeforeAll steps here
-			//By("creating the custom resource for the Kind Grafana Extension")
-			//ge := &extensionv1alpha1.Grafana{}
-			//err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sClient(), string(extensionv1alpha1.ClusterModeDisabled), ge)
-			//Expect(err).NotTo(HaveOccurred())
 		})
 		AfterAll(func() {
-			// Add Custom AfterAll steps here
-			// But keep these last, since they tear down the test environment
 			testHelper.ContextAfterAllHttpTest()
 			testHelper.ContextAfterAll()
 		})

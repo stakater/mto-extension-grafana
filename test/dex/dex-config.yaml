@@ -4,6 +4,8 @@ metadata:
   name: dex
   namespace: dex
 spec:
-  issuer: "https://dex.example.com"
+  issuer: "http://localhost:5556"
   storage:
     type: "memory"
+  web:
+    http: "0.0.0.0:5556"

@@ -1,0 +1,9 @@
+apiVersion: auth.stakater.com/v1alpha1
+kind: LocalUser
+metadata:
+  name: admin
+  namespace: dex
+spec:
+  userID: "1234"
+  credentialSecretRef:
+    name: dex-admin-user

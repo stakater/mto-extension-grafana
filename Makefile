@@ -520,13 +520,13 @@ install-dex:
 		--create-namespace \
 		-f helm/dex/values.yaml
 
-DCO_CHART_VERSION ?= 0.0.2-SNAPSHOT-PR-5-18026f93
+DCO_CHART_VERSION ?= 0.0.2
 
 .PHONY: install-dco
 install-dco:
 	helm upgrade --install dco oci://ghcr.io/stakater/charts/dex-config-operator \
 		--version $(DCO_CHART_VERSION) \
-		-n multi-tenant-operator \
+		-n dex \
 		--create-namespace \
 		-f helm/dex-config-operator/values.yaml
 

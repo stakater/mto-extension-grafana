@@ -151,7 +151,6 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			log := logf.FromContext(ctx).WithName("reconcileClusterModeSecret")
 			r := &OperatorConfigReconciler{client: testHelper.GetGlobals().GetK8sWatchClient()}
 			Expect(r).NotTo(BeNil())
-			//ge, _ := utils.GetGrafanaExtensionCR(string(extv1alpha1.ClusterModeSecret))
 			ge := &extv1alpha1.Grafana{}
 			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeInline), ge)
 			Expect(err).NotTo(HaveOccurred())

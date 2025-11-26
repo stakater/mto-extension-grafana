@@ -13,3 +13,12 @@ spec:
   secretRef:
     name: dex-grafana-client-secret
     key: client-secret
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dex-grafana-client-secret
+  namespace: dex
+type: Opaque
+stringData:
+  client-secret: "grafana-dex-client-secret-1234567890"

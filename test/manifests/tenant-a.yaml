@@ -1,0 +1,15 @@
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata:
+  name: tenant-a
+spec:
+  quota: small
+  accessControl:
+    owners:
+      users:
+        - tenant-a@example.com
+  namespaces:
+    withTenantPrefix:
+      - dev
+    onDeletePurgeNamespaces: true
+  desc: "Demo tenant A"

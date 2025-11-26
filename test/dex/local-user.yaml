@@ -7,3 +7,16 @@ spec:
   userID: "1234"
   credentialSecretRef:
     name: dex-admin-user
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dex-admin-user
+  namespace: dex
+type: Opaque
+stringData:
+  username: "admin"
+  email: "admin@example.com"
+#  admin1234
+  password: "$2y$10$e.NRge0WWQFMPAzi/hjwk.8C72d0pza98Az9VOTHyBQpG6U4aYR4W"
+  groups: ""

@@ -17,13 +17,43 @@ spec:
     analytics:
       check_for_updates: 'False'
       reporting_enabled: 'False'
+    server:
+      # How you reach Grafana from the browser – matches your Dex Client redirectURI
+      root_url: http://localhost:3000
     auth.anonymous:
       enabled: 'False'
     auth.basic:
-      enabled: 'True'
+      enabled: 'True'         # keep for now; you can turn this off once Dex works
     auth:
       disable_login_form: 'False'
       disable_signout_menu: 'False'
+      # oauth_auto_login: 'True'  # optional later if you want auto-redirect to Dex
+    auth.generic_oauth:
+      enabled: 'True'
+      name: Dex
+      allow_sign_up: 'True'
+
+      # Must match your Client CR
+      client_id: grafana
+      client_secret: grafana-dex-client-secret-1234567890
+
+      scopes: openid profile email groups
+
+      # Browser-facing endpoint – must match Dex issuer host/port
+      # You are using issuer: "http://localhost:5556"
+      auth_url: http://localhost:5556/auth
+
+      # Backend endpoints – can safely use in-cluster DNS
+      token_url: http://dex.dex.svc.cluster.local:5556/token
+      api_url: http://dex.dex.svc.cluster.local:5556/userinfo
+
+      # Optional mappings; tune later if needed
+      # login_attribute_path: preferred_username || email
+      # name_attribute_path: name || preferred_username
+      # email_attribute_path: email
+
+      # For self-signed TLS if you later switch Dex to https with a self-signed cert:
+      # tls_skip_verify_insecure: 'True'
     users:
       allow_org_create: 'True'
       auto_assign_org: 'True'

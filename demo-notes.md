@@ -1,10 +1,6 @@
 
 after make deploy
 
-- load image manually
-```
-kind load docker-image ghcr.io/stakater/dex-config-operator:v0.0.2-SNAPSHOT-PR-5-18026f93 --name e2e-test-cluster
-```
 - apply dexconfig
 `
 kubectl apply -f test/dex/dex-config.yaml

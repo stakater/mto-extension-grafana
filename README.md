@@ -24,17 +24,24 @@ The token needs valid pull images permission from GHCR for the user.
 
 `make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx`
 
-`kubectl apply -f test/manifests/grafana-extension.yaml`
+```
+kubectl apply -f test/manifests/grafana-extension.yaml
 
-`kubectl apply -f test/manifests/tenant.yaml`
+kubectl apply -f test/manifests/tenant.yaml
 
-`kubectl apply -f test/manifests/datasource-loki.yaml`
+kubectl apply -f test/manifests/datasource-loki.yaml
+
+kubectl apply -f test/manifests/dashboard-loki.yaml
+
+```
 
 #### Log in to Grafana
 
 `kubectl port-forward svc/grafana-service -n telemetry 3000:3000`
 
-`export GRAFANA_PASSWORD=$(kubectl get secret grafana-admin-credentials -n telemetry -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -D)`
+```
+export GRAFANA_PASSWORD=$(kubectl get secret grafana-admin-credentials -n telemetry -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -D)
+```
 
 http://localhost:3000/login
 

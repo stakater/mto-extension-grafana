@@ -159,7 +159,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		}
 	}
 
-	return r.apiClient.UpdateSsoSettings(ctx, "generic-oauth", ssoSettings)
+	return r.apiClient.UpdateSsoSettings(ctx, "generic_oauth", ssoSettings)
 }
 
 // The resulting JMESPath must return an array/list/slice

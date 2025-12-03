@@ -24,4 +24,4 @@ metadata:
     app.kubernetes.io/name: dex-config-operator
 type: Opaque
 data:
-  config: aXNzdWVyOiBodHRwczovL3RlbmFudC1vcGVyYXRvci1rZXljbG9hay1tdWx0aS10ZW5hbnQtb3BlcmF0b3IuYXBwcy54eTE0NjJtN3Muc3Rha2F0ZXIuY2xvdWQvcmVhbG1zL210bwpjbGllbnRJRDogbXRvLWNvbnNvbGUKcmVkaXJlY3RVUkk6IGh0dHA6Ly8xMjcuMC4wLjE6NTU1Ni9kZXgvY2FsbGJhY2sKc2NvcGVzOgogIC0gb3BlbmlkCiAgLSBwcm9maWxlCiAgLSBlbWFpbA==
+  config: REDACTED

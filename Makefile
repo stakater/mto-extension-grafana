@@ -206,8 +206,32 @@ deploy: manifests kustomize cluster load-image pull-secret install-dependencies 
 	echo ">>> Deployment $$dep successfully rolled out and ready."; \
 	'
 
+.PHONY: demo-deploy
+demo-deploy: deploy dco-pull-secret install-dex install-dco
+	@echo "Demo deployment complete: operator + Dex + DCO."
+	@echo "Applying Dex demo configuration manifests..."
+	$(KUBECTL) apply -f test/dex/dex-keycloak-connector.yaml
+	$(KUBECTL) apply -f test/dex/dex-grafana-client.yaml
+	$(KUBECTL) apply -f test/dex/dex-config.yaml
+	@echo "Creating mto-extension-grafana instance..."
+	$(KUBECTL) apply -f test/manifests/grafana-ext-inline-demo.yaml
+
+	@echo "Waiting for mto-extension-grafana instance to become Ready..."
+	$(KUBECTL) wait \
+		-n mto-extension-grafana-system \
+		--for=condition=Ready \
+		--timeout=120s \
+		grafana.telemetry.tenantoperator.stakater.com/mto-extension-grafana
+	@echo "add tenants:"
+	@echo "$(KUBECTL) apply -f test/manifests/tenant-a.yaml"
+	@echo "$(KUBECTL) apply -f test/manifests/tenant-b.yaml"
+
+	@echo "start port-forwarding:"
+	@echo "$(KUBECTL) -n dex port-forward svc/dex 5556:5556"
+	@echo "$(KUBECTL) -n telemetry port-forward svc/grafana-service 3000:3000"
+
 .PHONY: install-dependencies
-install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance install-dex install-dco
+install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance
 
 .PHONY: post-e2e-test
 #post-e2e-test: uninstall-gateway uninstall-certmanager uninstall-prometheus-operator
@@ -312,6 +336,18 @@ pull-secret: ## Create GHCR pull secret in operator namespace.
 	echo "Creating pull secret in namespace '$(OPERATOR_NS)'"; \
 	$(KUBECTL) create namespace $(OPERATOR_NS) --dry-run=client -o yaml | $(KUBECTL) apply -f - ;\
 	$(KUBECTL) -n $(OPERATOR_NS) create secret docker-registry saap-dockerconfigjson \
+		--docker-server=ghcr.io \
+		--docker-username=${GHCR_USERNAME} \
+		--docker-password=${GHCR_TOKEN} \
+		--dry-run=client -o yaml | $(KUBECTL) apply -f -
+
+DEX_NS ?= dex
+
+.PHONY: dco-pull-secret
+dco-pull-secret: ## Create GHCR pull secret in dco namespace.
+	echo "Creating pull secret in namespace '$(DEX_NS)'"; \
+	$(KUBECTL) create namespace $(DEX_NS) --dry-run=client -o yaml | $(KUBECTL) apply -f - ;\
+	$(KUBECTL) -n $(DEX_NS) create secret docker-registry saap-dockerconfigjson \
 		--docker-server=ghcr.io \
 		--docker-username=${GHCR_USERNAME} \
 		--docker-password=${GHCR_TOKEN} \
@@ -516,7 +552,7 @@ install-dex:
 	helm repo add dex https://charts.dexidp.io
 	helm repo update
 	helm upgrade --install dex dex/dex \
-		--namespace dex \
+		--namespace $(DEX_NS) \
 		--create-namespace \
 		-f helm/dex/values.yaml
 
@@ -526,9 +562,11 @@ DCO_CHART_VERSION ?= 0.0.2
 install-dco:
 	helm upgrade --install dco oci://ghcr.io/stakater/charts/dex-config-operator \
 		--version $(DCO_CHART_VERSION) \
-		-n dex \
+		-n $(DEX_NS) \
 		--create-namespace \
-		-f helm/dex-config-operator/values.yaml
+		--set 'imagePullSecrets[0].name=saap-dockerconfigjson' \
+		--set 'controllerManager.manager.image.tag=v0.0.2-SNAPSHOT-PR-5-18026f93'
+
 
 ifndef CI
 KUBECTL_OUTPUT_REDIRECT = > /dev/null

@@ -32,8 +32,8 @@ spec:
       name: Dex
       allow_sign_up: 'True'
 
-      client_id: grafana
-      client_secret: grafana-dex-client-secret-1234567890
+      client_id: grafana-demo-client
+      client_secret: REDACTED
 
       scopes: openid profile email groups
 

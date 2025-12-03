@@ -24,4 +24,12 @@ kubectl apply -f test/dex/connector.yaml
 kubectl port-forward -n telemetry svc/grafana-service 3000:3000
 kubectl port-forward -n dex svc/dex 5556:5556
 ```
-- 
+
+```
+kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data}' | jq .
+```
+
+```
+kubectl apply -f test/manifests/datasource-loki.yaml
+kubectl apply -f test/manifests/dashboard-loki.yaml
+```

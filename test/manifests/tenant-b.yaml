@@ -7,7 +7,10 @@ spec:
   accessControl:
     owners:
       users:
-        - tenant-b@example.com
+        - tenant-b-owner@example.com
+    viewers:
+      users:
+        - tenant-b-viewer@example.com
   namespaces:
     withTenantPrefix:
       - dev

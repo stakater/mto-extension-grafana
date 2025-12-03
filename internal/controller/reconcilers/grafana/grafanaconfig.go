@@ -100,7 +100,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		log.V(1).Error(nil, "no TenantOrgAttributePath defined, skipping SSO configuration")
 		return nil
 	}
-	roleAttributePath := r.buildRoleAttributePath(cr, vars)
+	roleAttributePath := r.buildRoleAttributePath(ctx, cr, vars)
 	if roleAttributePath == "" {
 		log.V(1).Error(nil, "no TenantRoleAttributePath defined, skipping SSO configuration")
 		return nil
@@ -155,46 +155,87 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 			ssoSettings.Settings[k] = v
 		} else if val != v && !slices.Contains(no_enforce, k) {
 			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
-			ssoSettings.Settings[k] = val
+			ssoSettings.Settings[k] = v
 		}
 	}
 
 	return r.apiClient.UpdateSsoSettings(ctx, "generic_oauth", ssoSettings)
 }
 
-// The resulting JMESPath must return an array/list/slice
-func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) string {
+func (r *GrafanaConfigReconciler) buildOrgAttributePath(
+	ctx context.Context,
+	ext *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+) string {
 	log := logf.FromContext(ctx)
+
+	// Defensive pointer guards
+	if ext == nil {
+		log.Error(nil, "buildOrgAttributePath: ext is nil")
+		return ""
+	}
+	if vars == nil {
+		log.Error(nil, "buildOrgAttributePath: vars is nil", "grafana", ext.Name)
+		return ""
+	}
+
+	// Get Tenants
 	mtoList, err := getTenants(ctx, r.client)
-	if err != nil || len(mtoList.Items) == 0 {
-		log.V(1).Info("failed to get Tenant resources")
+	if err != nil {
+		log.Error(err, "failed to get Tenant resources")
+		return ""
+	}
+	if mtoList == nil || len(mtoList.Items) == 0 {
+		log.V(1).Info("no Tenant resources found")
+		return ""
+	}
+
+	attrName := vars.Idp.OrgAttributeName
+
+	// Empty attribute name → skip
+	if attrName == "" {
+		log.V(1).Info("OrgAttributeName is empty, skipping org attribute path build")
 		return ""
 	}
 
 	// Simple pluralization check
-	if !strings.HasSuffix(strings.ToLower(vars.Idp.OrgAttributeName), "s") {
-		return fmt.Sprintf("[%s]", vars.Idp.OrgAttributeName)
+	if !strings.HasSuffix(strings.ToLower(attrName), "s") {
+		return fmt.Sprintf("[%s]", attrName)
 	}
 
+	// correct handling of SplitSeq (channel-based)
 	looper := func(pattern string) string {
 		var result string
+
 		if strings.Contains(pattern, "||") {
-			for part := range strings.SplitSeq(pattern, "||") {
-				result += fmt.Sprintf("contains(@, '%s') || ", strings.TrimSpace(part))
+			ch := strings.SplitSeq(pattern, "||")
+			for part := range ch {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					continue
+				}
+				result += fmt.Sprintf("contains(@, '%s') || ", p)
 			}
 		} else {
-			result += fmt.Sprintf("contains(@, '%s') || ", pattern)
+			p := strings.TrimSpace(pattern)
+			if p != "" {
+				result += fmt.Sprintf("contains(@, '%s') || ", p)
+			}
 		}
+
 		return strings.TrimSuffix(result, " || ")
 	}
 
-	var result string
-	result = fmt.Sprintf("(%s[?", vars.Idp.OrgAttributeName)
+	// Build final expression
+	result := fmt.Sprintf("(%s[?", attrName)
+
+	trm := ext.Spec.TenantRoleMapping // value struct → cannot be nil
+
 	for _, ten := range mtoList.Items {
-		strAdmin := r.rolePatternTemplate(ten, "admin", ext.Spec.TenantRoleMapping.Admin)
-		strOwner := r.rolePatternTemplate(ten, "owner", ext.Spec.TenantRoleMapping.Owner)
-		strEditor := r.rolePatternTemplate(ten, "editor", ext.Spec.TenantRoleMapping.Editor)
-		strViewer := r.rolePatternTemplate(ten, "viewer", ext.Spec.TenantRoleMapping.Viewer)
+		strAdmin := r.rolePatternTemplate(ten, "admin", trm.Admin)
+		strOwner := r.rolePatternTemplate(ten, "owner", trm.Owner)
+		strEditor := r.rolePatternTemplate(ten, "editor", trm.Editor)
+		strViewer := r.rolePatternTemplate(ten, "viewer", trm.Viewer)
 
 		if strAdmin != "" {
 			result += looper(strAdmin) + " || "
@@ -209,8 +250,10 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(ctx context.Context, ext
 			result += looper(strViewer) + " || "
 		}
 	}
+
 	result = strings.TrimSuffix(result, " || ")
 	result += "])"
+
 	return result
 }
 
@@ -285,59 +328,120 @@ func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, 
 	return result
 }
 
-func (r *GrafanaConfigReconciler) buildRoleAttributePath(ext *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) string {
-	looper := func(entry *extv1alpha1.TenantRoleMappingEntry) string {
-		var result string
-		if strings.HasSuffix(strings.ToLower(vars.Idp.RoleAttributeName), "s") {
-			if strings.Contains(entry.Pattern, "||") {
-				result += "("
-				for part := range strings.SplitSeq(entry.Pattern, "||") {
-					result += fmt.Sprintf(
-						"contains(join(' ', %s), '%s') || ",
-						vars.Idp.RoleAttributeName,
-						strings.TrimSpace(part),
-					)
-				}
-				result += fmt.Sprintf(") && '%s'", string(entry.GrafanaRole))
-			} else {
-				result += fmt.Sprintf(
-					"contains(join(' ', %s), '%s') && '%s'",
-					vars.Idp.RoleAttributeName,
-					strings.TrimSpace(entry.Pattern),
-					string(entry.GrafanaRole),
-				)
-			}
-		} else {
-			if strings.Contains(entry.Pattern, "||") {
-				result += "("
-				for part := range strings.SplitSeq(entry.Pattern, "||") {
-					result += fmt.Sprintf(
-						"contains(%s, '%s') || ",
-						vars.Idp.RoleAttributeName,
-						strings.TrimSpace(part),
-					)
-				}
-				result += fmt.Sprintf(") && '%s'", string(entry.GrafanaRole))
-			} else {
-				result += fmt.Sprintf(
-					"contains(%s, '%s') && '%s'",
-					vars.Idp.RoleAttributeName,
-					strings.TrimSpace(entry.Pattern),
-					string(entry.GrafanaRole),
-				)
-			}
-		}
-		return result + " || "
+func (r *GrafanaConfigReconciler) buildRoleAttributePath(
+	ctx context.Context,
+	ext *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+) string {
+	log := logf.FromContext(ctx)
+
+	attrName := vars.Idp.RoleAttributeName
+	if attrName == "" {
+		log.V(1).Info("RoleAttributeName is empty, skipping roleAttributePath build")
+		return ""
 	}
 
-	var result string
-	result += looper(&ext.Spec.TenantRoleMapping.Admin)
-	result += looper(&ext.Spec.TenantRoleMapping.Owner)
-	result += looper(&ext.Spec.TenantRoleMapping.Editor)
-	result += looper(&ext.Spec.TenantRoleMapping.Viewer)
-	result += fmt.Sprintf("'%s'", r.getFallbackRole(ext))
+	// Get tenants (same pattern as buildOrgAttributePath)
+	mtoList, err := getTenants(ctx, r.client)
+	if err != nil {
+		log.Error(err, "failed to get Tenant resources for roleAttributePath")
+		return ""
+	}
+	// If there are no tenants, we will still allow cluster-wide admin rules below.
 
-	return result
+	// Build a single "contains(...) && 'role'" expression
+	buildExpr := func(pattern string, grafanaRole extv1alpha1.GrafanaRoleType) string {
+		pattern = strings.TrimSpace(pattern)
+		if pattern == "" {
+			return ""
+		}
+
+		// If attribute looks plural (e.g. "groups"), use join()
+		if strings.HasSuffix(strings.ToLower(attrName), "s") {
+			return fmt.Sprintf(
+				"contains(join(' ', %s), '%s') && '%s'",
+				attrName,
+				pattern,
+				string(grafanaRole),
+			)
+		}
+
+		// Otherwise assume a single-valued attribute
+		return fmt.Sprintf(
+			"contains(%s, '%s') && '%s'",
+			attrName,
+			pattern,
+			string(grafanaRole),
+		)
+	}
+
+	// Handle "pattern1 || pattern2" for a single Grafana role
+	looper := func(pattern string, grafanaRole extv1alpha1.GrafanaRoleType) []string {
+		var exprs []string
+		pattern = strings.TrimSpace(pattern)
+		if pattern == "" {
+			return exprs
+		}
+
+		if strings.Contains(pattern, "||") {
+			for part := range strings.SplitSeq(pattern, "||") {
+				e := buildExpr(part, grafanaRole)
+				if e != "" {
+					exprs = append(exprs, e)
+				}
+			}
+		} else {
+			e := buildExpr(pattern, grafanaRole)
+			if e != "" {
+				exprs = append(exprs, e)
+			}
+		}
+		return exprs
+	}
+
+	var exprs []string
+
+	// 1) Cluster-wide admin patterns: use Admin.Pattern as-is (no tenant templating)
+	adminEntry := ext.Spec.TenantRoleMapping.Admin
+	exprs = append(exprs, looper(adminEntry.Pattern, adminEntry.GrafanaRole)...)
+
+	// 2) Tenant-dependent roles: owner/editor/viewer, with template expansion
+	for _, ten := range mtoList.Items {
+		ownerEntry := ext.Spec.TenantRoleMapping.Owner
+		editorEntry := ext.Spec.TenantRoleMapping.Editor
+		viewerEntry := ext.Spec.TenantRoleMapping.Viewer
+
+		if ownerEntry.Pattern != "" {
+			ownerPat := r.rolePatternTemplate(ten, "owner", ownerEntry)
+			if ownerPat != "" {
+				exprs = append(exprs, looper(ownerPat, ownerEntry.GrafanaRole)...)
+			}
+		}
+
+		if editorEntry.Pattern != "" {
+			editorPat := r.rolePatternTemplate(ten, "editor", editorEntry)
+			if editorPat != "" {
+				exprs = append(exprs, looper(editorPat, editorEntry.GrafanaRole)...)
+			}
+		}
+
+		if viewerEntry.Pattern != "" {
+			viewerPat := r.rolePatternTemplate(ten, "viewer", viewerEntry)
+			if viewerPat != "" {
+				exprs = append(exprs, looper(viewerPat, viewerEntry.GrafanaRole)...)
+			}
+		}
+	}
+
+	// 3) Fallback
+	fallback := r.getFallbackRole(ext)
+
+	if len(exprs) == 0 {
+		// no conditions at all, just fallback
+		return fmt.Sprintf("'%s'", fallback)
+	}
+
+	return fmt.Sprintf("%s || '%s'", strings.Join(exprs, " || "), fallback)
 }
 
 func (r *GrafanaConfigReconciler) rolePatternTemplate(tenant v1beta3.Tenant, role string, entry extv1alpha1.TenantRoleMappingEntry) string {

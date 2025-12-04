@@ -27,6 +27,12 @@ import (
 
 const strOrgMappingFormat = "%s:%s:%s,"
 
+// defaults
+const useRefreshToken = "true"
+const autoLogin = "true"
+const allowAssignGrafanaAdmin = "true"
+const roleAttributeStrict = "true"
+
 type GrafanaConfigReconciler struct {
 	client    client.Client
 	apiClient api.Client
@@ -111,23 +117,24 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		return nil
 	}
 
+	// TODO: remove unused mappings from SsoInlineSpec
 	var settings = map[string]string{
 		"enabled":                 "true",
 		"allowSignUp":             "true",
-		"autoLogin":               "true",
+		"autoLogin":               autoLogin,
 		"name":                    "Sign in with OAuth2",
 		"clientId":                vars.Idp.ClientID,
 		"clientSecret":            vars.Idp.ClientSecret,
 		"scopes":                  vars.Idp.Scope,
-		"allowAssignGrafanaAdmin": "true",
-		"useRefreshToken":         "true",
+		"allowAssignGrafanaAdmin": allowAssignGrafanaAdmin,
+		"useRefreshToken":         useRefreshToken,
 		"emailAttributePath":      vars.Idp.EmailAttributePath,
 		"loginAttributePath":      vars.Idp.LoginAttributePath,
 		"nameAttributePath":       vars.Idp.NameAttributePath,
 		"authUrl":                 vars.Idp.AuthUrl,
-		"tokenUrl":                vars.Idp.Issuer,
-		"apiUrl":                  vars.Idp.Issuer,
-		"roleAttributeStrict":     "true",
+		"tokenUrl":                vars.Idp.Issuer + "/token",
+		"apiUrl":                  vars.Idp.Issuer + "/userinfo",
+		"roleAttributeStrict":     roleAttributeStrict,
 		"autoAssignOrg":           "true",
 		"autoAssignOrgRole":       "",
 		"orgAttributePath":        orgAttributePath,

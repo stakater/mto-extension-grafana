@@ -33,3 +33,15 @@ kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data}' 
 kubectl apply -f test/manifests/datasource-loki.yaml
 kubectl apply -f test/manifests/dashboard-loki.yaml
 ```
+
+```
+echo GRAFANA_ADMIN_PASSWORD=$(kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -d)
+```
+
+```
+curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Accept: application/json" http://localhost:3000/api/v1/sso-settings/generic_oauth                              
+```
+
+```
+curl -X PUT -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Content-Type: application/json" --data-binary @sso-settings.json http://localhost:3000/api/v1/sso-settings/generic_oauth
+```

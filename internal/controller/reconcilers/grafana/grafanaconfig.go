@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -111,7 +112,15 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		log.V(1).Error(nil, "no TenantRoleAttributePath defined, skipping SSO configuration")
 		return nil
 	}
-	orgMapping := r.buildOrgMapping(ctx, cr, vars)
+
+	orgIDMap, err := r.buildOrgIDMap(ctx)
+	if err != nil {
+		log.Error(err, "failed to build Grafana org ID map")
+		return err
+	}
+
+	orgMapping := r.buildOrgMapping(ctx, cr, vars, orgIDMap)
+
 	if orgMapping == "" {
 		log.V(1).Error(nil, "no TenantOrgMapping defined, skipping SSO configuration")
 		return nil
@@ -272,22 +281,30 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 // The format is: "<user_group>:<org_name>:<Role>,<user_group>:<org_name>:<Role>,*:<org_name>:<Role>"
 // Example output:
 // org_foo:org_foo:Viewer,org_bar:org_bar:Editor,*:org_baz:Editor
-func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) string {
+func (r *GrafanaConfigReconciler) buildOrgMapping(
+	ctx context.Context,
+	ext *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+	orgIDMap map[string]string,
+) string {
 	log := logf.FromContext(ctx)
 	groupList := userv1.GroupList{}
 	if err := r.client.List(ctx, &groupList); err != nil || len(groupList.Items) == 0 {
 		log.V(1).Info("failed to list OpenShift Group resources")
 	}
 
+	// If we have OpenShift groups, use that path
 	if len(groupList.Items) > 0 {
-		return r.buildOrgMappingOpenShift(ctx, ext, &groupList)
+		return r.buildOrgMappingOpenShift(ctx, ext, vars, &groupList, orgIDMap)
 	}
 
+	// Otherwise fall back to tenant users
 	mtoList, err := getTenants(ctx, r.client)
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
 	}
 	log.V(1).Info("got Tenant resources", "tenants", mtoList.Items)
+
 	var (
 		result    string
 		groupName string
@@ -295,26 +312,54 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 	isPlural := strings.HasSuffix(strings.ToLower(vars.Idp.OrgAttributeName), "s")
 
 	for _, ten := range mtoList.Items {
+		// Resolve org ID for this tenant from vars.Organisations
+		orgID, ok := orgIDMap[ten.Name]
+		if !ok {
+			log.V(1).Info("no Grafana org found for tenant", "tenant", ten.Name)
+			continue
+		}
+
 		if isPlural && groupName != "" {
-			result += r.orgMap(groupName, ten, ext)
+			result += r.orgMap(groupName, orgID, ten, ext)
 			continue
 		}
 
 		for _, user := range ten.Spec.AccessControl.Owners.Users {
-			result += fmt.Sprintf(strOrgMappingFormat, user, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole))
+			result += fmt.Sprintf(
+				strOrgMappingFormat,
+				user,
+				orgID,
+				utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole),
+			)
 		}
 		for _, user := range ten.Spec.AccessControl.Editors.Users {
-			result += fmt.Sprintf(strOrgMappingFormat, user, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+			result += fmt.Sprintf(
+				strOrgMappingFormat,
+				user,
+				orgID,
+				utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole),
+			)
 		}
 		for _, user := range ten.Spec.AccessControl.Viewers.Users {
-			result += fmt.Sprintf(strOrgMappingFormat, user, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+			result += fmt.Sprintf(
+				strOrgMappingFormat,
+				user,
+				orgID,
+				utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole),
+			)
 		}
 	}
 
 	return strings.TrimSuffix(result, ",")
 }
 
-func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, ext *extv1alpha1.Grafana, groupList *userv1.GroupList) string {
+func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(
+	ctx context.Context,
+	ext *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+	groupList *userv1.GroupList,
+	orgIDMap map[string]string,
+) string {
 	log := logf.FromContext(ctx)
 	mtoList, err := getTenants(ctx, r.client)
 	if err != nil || len(mtoList.Items) == 0 {
@@ -323,12 +368,20 @@ func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(ctx context.Context, 
 
 	var result string
 	for _, ten := range mtoList.Items {
-		for _, grp := range groupList.Items {
-			//if !strings.HasPrefix(strings.ToLower(grp.Name), strings.ToLower(ten.Name)) {
-			//	continue
-			//}
+		// Resolve org ID for this tenant from vars.Organisations
+		orgID, ok := orgIDMap[ten.Name]
+		if !ok {
+			log.V(1).Info("no Grafana org found for tenant", "tenant", ten.Name)
+			continue
+		}
 
-			result += r.orgMap(grp.Name, ten, ext)
+		for _, grp := range groupList.Items {
+			// if you re-enable the prefix check, do it here
+			// if !strings.HasPrefix(strings.ToLower(grp.Name), strings.ToLower(ten.Name)) {
+			//     continue
+			// }
+
+			result += r.orgMap(grp.Name, orgID, ten, ext)
 		}
 	}
 	result = strings.TrimSuffix(result, ",")
@@ -469,26 +522,46 @@ func (r *GrafanaConfigReconciler) rolePatternTemplate(tenant v1beta3.Tenant, rol
 	return builder.String()
 }
 
-func (r *GrafanaConfigReconciler) orgMap(groupName string, ten v1beta3.Tenant, ext *extv1alpha1.Grafana) string {
+func (r *GrafanaConfigReconciler) orgMap(
+	groupName string,
+	orgID string,
+	ten v1beta3.Tenant,
+	ext *extv1alpha1.Grafana,
+) string {
 	log := logf.FromContext(context.TODO()).WithName("orgMap")
 
 	strOwner := r.rolePatternTemplate(ten, "owner", ext.Spec.TenantRoleMapping.Owner)
 	if strOwner != "" && strings.Contains(groupName, strOwner) {
-		return fmt.Sprintf(strOrgMappingFormat, groupName, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Owner.GrafanaRole))
+		return fmt.Sprintf(
+			strOrgMappingFormat,
+			groupName,
+			orgID,
+			utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Owner.GrafanaRole),
+		)
 	} else {
 		log.V(1).Info("Skipping group for owner role", "pattern", strOwner, "tenant", ten, "ext", ext.Spec.TenantRoleMapping.Owner)
 	}
 
 	strEditor := r.rolePatternTemplate(ten, "editor", ext.Spec.TenantRoleMapping.Editor)
 	if strEditor != "" && strings.Contains(groupName, strEditor) {
-		return fmt.Sprintf(strOrgMappingFormat, groupName, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole))
+		return fmt.Sprintf(
+			strOrgMappingFormat,
+			groupName,
+			orgID,
+			utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole),
+		)
 	} else {
 		log.V(1).Info("Skipping group for editor role", "pattern", strEditor, "tenant", ten, "ext", ext.Spec.TenantRoleMapping.Editor)
 	}
 
 	strViewer := r.rolePatternTemplate(ten, "viewer", ext.Spec.TenantRoleMapping.Viewer)
 	if strViewer != "" && strings.Contains(groupName, strViewer) {
-		return fmt.Sprintf(strOrgMappingFormat, groupName, ten.Name, utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole))
+		return fmt.Sprintf(
+			strOrgMappingFormat,
+			groupName,
+			orgID,
+			utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole),
+		)
 	} else {
 		log.V(1).Info("Skipping group for viewer role", "pattern", strViewer, "tenant", ten, "ext", ext.Spec.TenantRoleMapping.Viewer)
 	}
@@ -514,4 +587,29 @@ func (r *GrafanaConfigReconciler) getFallbackRole(ext *extv1alpha1.Grafana) stri
 	default:
 		return utils.GrafanaRoleTypeToString(extv1alpha1.GrafanaViewer)
 	}
+}
+
+// buildOrgIDMap fetches all Grafana orgs and returns a map: orgName -> orgID
+func (r *GrafanaConfigReconciler) buildOrgIDMap(ctx context.Context) (map[string]string, error) {
+	log := logf.FromContext(ctx).WithName("buildOrgIDMap")
+
+	orgs, err := r.apiClient.GetAllOrganizations(ctx)
+	if err != nil {
+		log.Error(err, "failed to fetch organizations from Grafana")
+		return nil, err
+	}
+
+	result := make(map[string]string, len(orgs))
+	for _, o := range orgs {
+		if o == nil {
+			continue
+		}
+		result[o.Name] = strconv.Itoa(o.Id)
+
+		log.Info("discovered Grafana org",
+			"orgName", o.Name,
+			"orgID", o.Id)
+	}
+
+	return result, nil
 }

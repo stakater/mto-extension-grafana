@@ -8,11 +8,15 @@ spec:
     owners:
       users:
         - tenant-a-owner@example.com
+    editors:
+      users:
+        - tenant-a-editor@example.com
     viewers:
       users:
         - tenant-a-viewer@example.com
   namespaces:
     withTenantPrefix:
       - dev
+      - bev
     onDeletePurgeNamespaces: true
   desc: "Demo tenant A"

@@ -205,6 +205,7 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 		return ""
 	}
 
+	// TODO: very brittle heuristic!
 	// Simple pluralization check
 	if !strings.HasSuffix(strings.ToLower(attrName), "s") {
 		return fmt.Sprintf("[%s]", attrName)

@@ -12,7 +12,7 @@ spec:
     preferIngress: false
   config:
     log:
-      level: info
+      level: debug
       mode: console
     analytics:
       check_for_updates: 'False'

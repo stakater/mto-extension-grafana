@@ -29,6 +29,21 @@ kubectl port-forward -n dex svc/dex 5556:5556
 kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data}' | jq .
 ```
 
+---
+
+apply tenants a and b:
+
+``` 
+
+kubectl apply -f test/manifests/tenant-a.yaml 
+kubectl apply -f test/manifests/tenant-b.yaml 
+
+```
+
+---
+
+apply datasource and dashboard:
+
 ```
 kubectl apply -f test/manifests/datasource-loki.yaml
 kubectl apply -f test/manifests/dashboard-loki.yaml
@@ -43,5 +58,37 @@ curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Accept: application/json" http://l
 ```
 
 ```
-curl -X PUT -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Content-Type: application/json" --data-binary @sso-settings.json http://localhost:3000/api/v1/sso-settings/generic_oauth
+curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Content-Type: application/json" -X PUT --data-binary "@${SSO_SETTINGS_PATH}" http://localhost:3000/api/v1/sso-settings/generic_oauth
+```
+
+---
+get all users from grafana:
+``` 
+curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H 'Accept: application/json' http://localhost:3000/api/users
+```
+
+get all orgs from grafana:
+
+``` 
+curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Accept: application/json" http://localhost:3000/api/orgs
+```
+
+---
+
+fetch sso settings:
+
+``` 
+
+curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H "Content-Type: application/json" http://localhost:3000/api/v1/sso-settings/generic_oauth | jq '.settings'
+
+```
+
+
+
+update sso settings:
+
+``` 
+
+curl -u "admin:${GRAFANA_ADMIN_PASSWORD}" -H 'Content-Type: application/json' -X PUT -d @~/work/stakater/mto-extension-grafana/settings.json http://localhost:3000/api/v1/sso-settings/generic_oauth
+
 ```

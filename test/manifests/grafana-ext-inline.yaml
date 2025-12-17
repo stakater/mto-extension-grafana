@@ -15,6 +15,16 @@ spec:
       clientID: fake-client
       clientSecret: fake-secret
       redirectUri: https://grafana.external.url/login/generic_oauth
+      scope: openid email profile groups offline_access
+      idTokenAttributeName: id_token
+      emailAttributePath: email
+      loginAttributePath: preferred_username
+      roleAttributePath: groups
+      nameAttributePath: name
+      emailAttributeName: email:primary
+      authUrl: https://fake-issuer.com/dex/auth
+      tokenUrl: https://fake-issuer.com/dex/token
+      apiUrl: https://fake-issuer.com/dex/api
 
   tenantRoleMapping:
     admin:

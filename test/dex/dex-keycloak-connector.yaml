@@ -1,0 +1,27 @@
+apiVersion: auth.stakater.com/v1alpha1
+kind: Connector
+metadata:
+  labels:
+    app.kubernetes.io/name: dex-config-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: keycloak-connector
+  namespace: dex
+spec:
+  type: oidc
+  id: keycloak
+  name: Keycloak
+  configSecretRef:
+    name: keycloak-connector-config
+    namespace: dex
+  enabled: true
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keycloak-connector-config
+  namespace: dex
+  labels:
+    app.kubernetes.io/name: dex-config-operator
+type: Opaque
+data:
+  config: REDACTED

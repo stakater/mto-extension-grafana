@@ -75,7 +75,6 @@ func safeRepoRelative(p string) (string, error) {
 func resolveExtManifest() (string, error) {
 	paths := []string{
 		"test/manifests/grafana-extension.yaml",
-		"test/manifests/mto-extension-grafana.yaml",
 	}
 	var lastErr error
 	for _, p := range paths {

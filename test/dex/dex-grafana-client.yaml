@@ -1,0 +1,25 @@
+apiVersion: auth.stakater.com/v1alpha1
+kind: Client
+metadata:
+  name: grafana
+  namespace: dex
+spec:
+  enabled: true
+  id: grafana-demo-client
+  name: Grafana
+  redirectURIs:
+    - "http://localhost:3000/login/generic_oauth"
+  public: false
+  secretRef:
+    name: dex-grafana-client-secret
+    key: client-secret
+    namespace: dex
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dex-grafana-client-secret
+  namespace: dex
+type: Opaque
+stringData:
+  client-secret: "REDACTED"

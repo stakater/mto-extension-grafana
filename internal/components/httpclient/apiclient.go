@@ -162,18 +162,15 @@ func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
 	return b, nil
 }
 
-// Request keeps existing behavior.
 func (c *httpClient) Request(ctx context.Context, method httpVerb, path string, body any, object any, want2xx bool) error {
 	return c.RequestWithHeaders(ctx, method, path, body, object, want2xx, nil)
 }
 
-// Request keeps existing behavior.
 func (c *httpClient) RequestWithOrgID(ctx context.Context, method httpVerb, path string, orgID int64, body any, object any, want2xx bool) error {
 	headers := map[string]string{"X-Grafana-Org-Id": strconv.FormatInt(orgID, 10)}
 	return c.RequestWithHeaders(ctx, method, path, body, object, want2xx, headers)
 }
 
-// RequestWithHeaders performs an HTTP request with additional headers merged into the request.
 // Headers passed here (e.g., "X-Grafana-Org-Id") will override any same-named defaults.
 func (c *httpClient) RequestWithHeaders(
 	ctx context.Context,

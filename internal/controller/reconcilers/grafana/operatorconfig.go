@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	corev1 "k8s.io/api/core/v1"
@@ -39,6 +40,14 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 
 	err = r.client.Update(ctx, cr)
 	if err != nil {
+		if apierrors.IsConflict(err) {
+			// Someone else updated the CR; log and let the next reconcile handle it
+			log.V(1).Info("conflict updating resource with default values; will retry on next reconcile",
+				"name", cr.Name, "namespace", cr.Namespace)
+			// Do NOT propagate the error, so this stage is not marked as FAIL
+			return metav1.ConditionFalse, nil
+		}
+
 		log.V(1).Error(err, "failed to update resource with default values")
 		return metav1.ConditionFalse, err
 	}
@@ -339,8 +348,8 @@ func (r *OperatorConfigReconciler) verifyScope(vars *extv1alpha1.OperatorReconci
 	}
 
 	// Token response should include a refresh token.
-	if !strings.Contains(vars.Idp.Scope, "offline_access") {
-		return fmt.Errorf("the scope 'offline_access' is required for refresh tokens to work properly with application, please add it to the scope")
-	}
+	//if !strings.Contains(vars.Idp.Scope, "offline_access") {
+	//	return fmt.Errorf("the scope 'offline_access' is required for refresh tokens to work properly with application, please add it to the scope")
+	//}
 	return nil
 }

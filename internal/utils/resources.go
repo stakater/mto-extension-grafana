@@ -53,13 +53,6 @@ func NewGrafanaExtensionInstance() *appInstance {
 	}
 }
 
-/*
-Wait("endpoints", grafana.GetName()+"-service").
-For("jsonpath={.subsets[0].addresses[0].ip}").
-InNamespace(grafana.GetNamespace()).
-WithTimeout(5 * time.Minute).
-Do()
-*/
 func NewGrafanaInstance() *appInstance {
 	return &appInstance{
 		name: types.NamespacedName{

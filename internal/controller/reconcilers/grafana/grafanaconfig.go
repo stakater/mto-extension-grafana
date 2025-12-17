@@ -120,7 +120,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		return err
 	}
 
-	orgMapping := r.buildOrgMapping(ctx, cr, vars, orgIDMap)
+	orgMapping := r.buildOrgMapping(ctx, cr, orgIDMap)
 	if orgMapping == "" {
 		log.V(1).Error(nil, "no TenantOrgMapping defined, skipping SSO configuration")
 		return nil
@@ -227,12 +227,7 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 //	tenant-tenant-a-owners:2:GrafanaAdmin,
 //	tenant-tenant-a-editors:2:Editor,
 //	tenant-tenant-a-viewers:2:Viewer
-func (r *GrafanaConfigReconciler) buildOrgMapping(
-	ctx context.Context,
-	ext *extv1alpha1.Grafana,
-	vars *extv1alpha1.OperatorReconcileVars,
-	orgIDMap map[string]string,
-) string {
+func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana, orgIDMap map[string]string) string {
 	log := logf.FromContext(ctx)
 
 	mtoList, err := getTenants(ctx, r.client)

@@ -8,14 +8,10 @@ import (
 	"strings"
 	"text/template"
 
-	userv1 "github.com/openshift/api/user/v1"
-	//mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	//"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
@@ -88,9 +84,13 @@ func (r *GrafanaConfigReconciler) Reconcile(
 	return metav1.ConditionTrue, nil
 }
 
-func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) error {
-
+func (r *GrafanaConfigReconciler) ssoSettings(
+	ctx context.Context,
+	cr *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+) error {
 	log := logf.FromContext(ctx).WithName("ssoSettings")
+
 	ssoSettings, err := r.apiClient.GetSsoSettings(ctx, "generic_oauth")
 	if err != nil {
 		return err
@@ -107,6 +107,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 		log.V(1).Error(nil, "no TenantOrgAttributePath defined, skipping SSO configuration")
 		return nil
 	}
+
 	roleAttributePath := r.buildRoleAttributePath(ctx, cr, vars)
 	if roleAttributePath == "" {
 		log.V(1).Error(nil, "no TenantRoleAttributePath defined, skipping SSO configuration")
@@ -120,7 +121,6 @@ func (r *GrafanaConfigReconciler) ssoSettings(ctx context.Context, cr *extv1alph
 	}
 
 	orgMapping := r.buildOrgMapping(ctx, cr, vars, orgIDMap)
-
 	if orgMapping == "" {
 		log.V(1).Error(nil, "no TenantOrgMapping defined, skipping SSO configuration")
 		return nil
@@ -185,7 +185,6 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 ) string {
 	log := logf.FromContext(ctx)
 
-	// Defensive pointer guards
 	if ext == nil {
 		log.Error(nil, "buildOrgAttributePath: ext is nil")
 		return ""
@@ -195,92 +194,39 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 		return ""
 	}
 
-	// Get Tenants
-	mtoList, err := getTenants(ctx, r.client)
-	if err != nil {
-		log.Error(err, "failed to get Tenant resources")
-		return ""
-	}
-	if mtoList == nil || len(mtoList.Items) == 0 {
-		log.V(1).Info("no Tenant resources found")
-		return ""
-	}
-
 	attrName := vars.Idp.OrgAttributeName
-
-	// Empty attribute name → skip
 	if attrName == "" {
 		log.V(1).Info("OrgAttributeName is empty, skipping org attribute path build")
 		return ""
 	}
 
-	// TODO: very brittle heuristic!
-	// Simple pluralization check
-	if !strings.HasSuffix(strings.ToLower(attrName), "s") {
-		return fmt.Sprintf("[%s]", attrName)
+	// If the user has provided what already looks like a JMESPath expression,
+	// don't try to be clever; just return it.
+	if strings.ContainsAny(attrName, "[]().") {
+		return attrName
 	}
 
-	// correct handling of SplitSeq (channel-based)
-	looper := func(pattern string) string {
-		var result string
-
-		if strings.Contains(pattern, "||") {
-			ch := strings.SplitSeq(pattern, "||")
-			for part := range ch {
-				p := strings.TrimSpace(part)
-				if p == "" {
-					continue
-				}
-				result += fmt.Sprintf("contains(@, '%s') || ", p)
-			}
-		} else {
-			p := strings.TrimSpace(pattern)
-			if p != "" {
-				result += fmt.Sprintf("contains(@, '%s') || ", p)
-			}
-		}
-
-		return strings.TrimSuffix(result, " || ")
+	// For plural attributes like "groups", assume it's already an array
+	// claim and can be used as-is.
+	if strings.HasSuffix(strings.ToLower(attrName), "s") {
+		return attrName
 	}
 
-	// Build final expression
-	result := fmt.Sprintf("(%s[?", attrName)
-
-	trm := ext.Spec.TenantRoleMapping // value struct → cannot be nil
-
-	for _, ten := range mtoList.Items {
-		strAdmin := r.rolePatternTemplate(ten, "admin", trm.Admin)
-		strOwner := r.rolePatternTemplate(ten, "owner", trm.Owner)
-		strEditor := r.rolePatternTemplate(ten, "editor", trm.Editor)
-		strViewer := r.rolePatternTemplate(ten, "viewer", trm.Viewer)
-
-		if strAdmin != "" {
-			result += looper(strAdmin) + " || "
-		}
-		if strOwner != "" {
-			result += looper(strOwner) + " || "
-		}
-		if strEditor != "" {
-			result += looper(strEditor) + " || "
-		}
-		if strViewer != "" {
-			result += looper(strViewer) + " || "
-		}
-	}
-
-	result = strings.TrimSuffix(result, " || ")
-	result += "])"
-
-	return result
+	// For scalar attributes, wrap in [attr] so that it becomes an array.
+	return fmt.Sprintf("[%s]", attrName)
 }
 
-// buildOrgMapping builds the org_mapping string for Grafana SSO settings based on the TenantRoleMapping in the Grafana spec.
-// It returns a string in the format expected by Grafana, mapping groups to roles.
-// If no TenantRoleMapping is defined, it returns an empty string.
-// Wildcard '*' can be used to assign a role to all users not matched by other mappings.
-// The format is: "<user_group>:<org_name>:<Role>,<user_group>:<org_name>:<Role>,*:<org_name>:<Role>"
-// Example output:
-// org_foo:org_foo:Viewer,org_bar:org_bar:Editor,*:org_baz:Editor
+// buildOrgMapping builds the org_mapping string for Grafana SSO settings.
+//
+// With group-based org mapping, the first field in each entry is the group
+// name from the IdP token (e.g. "tenant-<tenant>-owners"), the second is
+// the numeric Grafana org ID, and the third is the Grafana role.
+//
+// Example (for tenant "tenant-a"):
+//
+//	tenant-tenant-a-owners:2:GrafanaAdmin,
+//	tenant-tenant-a-editors:2:Editor,
+//	tenant-tenant-a-viewers:2:Viewer
 func (r *GrafanaConfigReconciler) buildOrgMapping(
 	ctx context.Context,
 	ext *extv1alpha1.Grafana,
@@ -288,105 +234,60 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(
 	orgIDMap map[string]string,
 ) string {
 	log := logf.FromContext(ctx)
-	groupList := userv1.GroupList{}
-	if err := r.client.List(ctx, &groupList); err != nil || len(groupList.Items) == 0 {
-		log.V(1).Info("failed to list OpenShift Group resources")
-	}
 
-	// If we have OpenShift groups, use that path
-	if len(groupList.Items) > 0 {
-		return r.buildOrgMappingOpenShift(ctx, ext, vars, &groupList, orgIDMap)
-	}
-
-	// Otherwise fall back to tenant users
 	mtoList, err := getTenants(ctx, r.client)
 	if err != nil || len(mtoList.Items) == 0 {
 		log.V(1).Info("failed to get Tenant resources")
+		return ""
 	}
 	log.V(1).Info("got Tenant resources", "tenants", mtoList.Items)
 
-	var (
-		result    string
-		groupName string
-	)
-	isPlural := strings.HasSuffix(strings.ToLower(vars.Idp.OrgAttributeName), "s")
+	var result string
 
 	for _, ten := range mtoList.Items {
-		// Resolve org ID for this tenant from vars.Organisations
 		orgID, ok := orgIDMap[ten.Name]
 		if !ok {
 			log.V(1).Info("no Grafana org found for tenant", "tenant", ten.Name)
 			continue
 		}
 
-		if isPlural && groupName != "" {
-			result += r.orgMap(groupName, orgID, ten, ext)
-			continue
+		trm := ext.Spec.TenantRoleMapping
+
+		// Owner group → orgID → owner role
+		ownerGroup := r.rolePatternTemplate(ten, "owner", trm.Owner)
+		if strings.TrimSpace(ownerGroup) != "" {
+			result += fmt.Sprintf(
+				strOrgMappingFormat,
+				ownerGroup,
+				orgID,
+				utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole),
+			)
 		}
 
-		for _, user := range ten.Spec.AccessControl.Owners.Users {
+		// Editor group → orgID → editor role
+		editorGroup := r.rolePatternTemplate(ten, "editor", trm.Editor)
+		if strings.TrimSpace(editorGroup) != "" {
 			result += fmt.Sprintf(
 				strOrgMappingFormat,
-				user,
+				editorGroup,
 				orgID,
-				utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Admin.GrafanaRole),
+				utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole),
 			)
 		}
-		for _, user := range ten.Spec.AccessControl.Editors.Users {
+
+		// Viewer group → orgID → viewer role
+		viewerGroup := r.rolePatternTemplate(ten, "viewer", trm.Viewer)
+		if strings.TrimSpace(viewerGroup) != "" {
 			result += fmt.Sprintf(
 				strOrgMappingFormat,
-				user,
+				viewerGroup,
 				orgID,
-				utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole),
-			)
-		}
-		for _, user := range ten.Spec.AccessControl.Viewers.Users {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				user,
-				orgID,
-				utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole),
+				utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole),
 			)
 		}
 	}
 
 	return strings.TrimSuffix(result, ",")
-}
-
-func (r *GrafanaConfigReconciler) buildOrgMappingOpenShift(
-	ctx context.Context,
-	ext *extv1alpha1.Grafana,
-	vars *extv1alpha1.OperatorReconcileVars,
-	groupList *userv1.GroupList,
-	orgIDMap map[string]string,
-) string {
-	log := logf.FromContext(ctx)
-	mtoList, err := getTenants(ctx, r.client)
-	if err != nil || len(mtoList.Items) == 0 {
-		log.V(1).Info("failed to get Tenant resources")
-	}
-
-	var result string
-	for _, ten := range mtoList.Items {
-		// Resolve org ID for this tenant from vars.Organisations
-		orgID, ok := orgIDMap[ten.Name]
-		if !ok {
-			log.V(1).Info("no Grafana org found for tenant", "tenant", ten.Name)
-			continue
-		}
-
-		for _, grp := range groupList.Items {
-			// if you re-enable the prefix check, do it here
-			// if !strings.HasPrefix(strings.ToLower(grp.Name), strings.ToLower(ten.Name)) {
-			//     continue
-			// }
-
-			result += r.orgMap(grp.Name, orgID, ten, ext)
-		}
-	}
-	result = strings.TrimSuffix(result, ",")
-
-	return result
 }
 
 func (r *GrafanaConfigReconciler) buildRoleAttributePath(
@@ -505,69 +406,25 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 	return fmt.Sprintf("%s || '%s'", strings.Join(exprs, " || "), fallback)
 }
 
-func (r *GrafanaConfigReconciler) rolePatternTemplate(tenant v1beta3.Tenant, role string, entry extv1alpha1.TenantRoleMappingEntry) string {
+func (r *GrafanaConfigReconciler) rolePatternTemplate(
+	tenant v1beta3.Tenant,
+	role string,
+	entry extv1alpha1.TenantRoleMappingEntry,
+) string {
 	log := logf.FromContext(context.TODO())
 	tmpl := utils.NewRoleMappingTemplate(tenant.Name, role)
 	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
 	if err != nil {
-		log.V(1).Info("failed to parse owner pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		log.V(1).Info("failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
 		return entry.Pattern
 	}
 
 	builder := &strings.Builder{}
 	if err := t.Execute(builder, tmpl); err != nil {
-		log.V(1).Info("failed to parse owner pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		log.V(1).Info("failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
 		return entry.Pattern
 	}
 	return builder.String()
-}
-
-func (r *GrafanaConfigReconciler) orgMap(
-	groupName string,
-	orgID string,
-	ten v1beta3.Tenant,
-	ext *extv1alpha1.Grafana,
-) string {
-	log := logf.FromContext(context.TODO()).WithName("orgMap")
-
-	strOwner := r.rolePatternTemplate(ten, "owner", ext.Spec.TenantRoleMapping.Owner)
-	if strOwner != "" && strings.Contains(groupName, strOwner) {
-		return fmt.Sprintf(
-			strOrgMappingFormat,
-			groupName,
-			orgID,
-			utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Owner.GrafanaRole),
-		)
-	} else {
-		log.V(1).Info("Skipping group for owner role", "pattern", strOwner, "tenant", ten, "ext", ext.Spec.TenantRoleMapping.Owner)
-	}
-
-	strEditor := r.rolePatternTemplate(ten, "editor", ext.Spec.TenantRoleMapping.Editor)
-	if strEditor != "" && strings.Contains(groupName, strEditor) {
-		return fmt.Sprintf(
-			strOrgMappingFormat,
-			groupName,
-			orgID,
-			utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Editor.GrafanaRole),
-		)
-	} else {
-		log.V(1).Info("Skipping group for editor role", "pattern", strEditor, "tenant", ten, "ext", ext.Spec.TenantRoleMapping.Editor)
-	}
-
-	strViewer := r.rolePatternTemplate(ten, "viewer", ext.Spec.TenantRoleMapping.Viewer)
-	if strViewer != "" && strings.Contains(groupName, strViewer) {
-		return fmt.Sprintf(
-			strOrgMappingFormat,
-			groupName,
-			orgID,
-			utils.GrafanaRoleTypeToString(ext.Spec.TenantRoleMapping.Viewer.GrafanaRole),
-		)
-	} else {
-		log.V(1).Info("Skipping group for viewer role", "pattern", strViewer, "tenant", ten, "ext", ext.Spec.TenantRoleMapping.Viewer)
-	}
-
-	log.V(1).Error(nil, "No match found", "tenant", ten)
-	return ""
 }
 
 func (r *GrafanaConfigReconciler) getFallbackRole(ext *extv1alpha1.Grafana) string {

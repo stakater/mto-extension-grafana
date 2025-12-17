@@ -222,13 +222,6 @@ demo-deploy: deploy dco-pull-secret install-dex install-dco
 		--for=condition=Ready \
 		--timeout=120s \
 		grafana.telemetry.tenantoperator.stakater.com/mto-extension-grafana
-	@echo "add tenants:"
-	@echo "$(KUBECTL) apply -f test/manifests/tenant-a.yaml"
-	@echo "$(KUBECTL) apply -f test/manifests/tenant-b.yaml"
-
-	@echo "start port-forwarding:"
-	@echo "$(KUBECTL) -n dex port-forward svc/dex 5556:5556"
-	@echo "$(KUBECTL) -n telemetry port-forward svc/grafana-service 3000:3000"
 
 .PHONY: install-dependencies
 install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance

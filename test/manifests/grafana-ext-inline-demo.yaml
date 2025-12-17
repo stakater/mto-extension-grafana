@@ -19,7 +19,7 @@ spec:
       idTokenAttributeName: id_token
       emailAttributePath: email
       loginAttributePath: preferred_username
-      orgAttributeName: email
+      orgAttributeName: groups
       roleAttributeName: groups
       nameAttributePath: name
       emailAttributeName: email:primary

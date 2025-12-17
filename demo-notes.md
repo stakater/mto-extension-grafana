@@ -31,26 +31,16 @@ kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data}' 
 
 ---
 
-apply tenants a and b:
+apply tenants and grafana resources:
 
 ``` 
-
 kubectl apply -f test/manifests/tenant-a.yaml 
 kubectl apply -f test/manifests/tenant-b.yaml 
-
-```
-
----
-
-apply datasource and dashboard:
-
-```
 kubectl apply -f test/manifests/datasource-loki.yaml
 kubectl apply -f test/manifests/dashboard-loki.yaml
 ```
 
-```
-echo GRAFANA_ADMIN_PASSWORD=$(kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -d)
+GRAFANA_ADMIN_PASSWORD=$(kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -d)
 ```
 
 ```

@@ -45,10 +45,10 @@ import (
 func getTenants(ctx context.Context, k8sClient client.Client) (*mto.TenantList, error) {
 	mtoList := &mto.TenantList{}
 	err := k8sClient.List(ctx, mtoList)
-	if err != nil || len(mtoList.Items) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	return mtoList, err
+	return mtoList, nil
 }
 
 func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, grafana *grafanav1beta1.Grafana) error {

@@ -119,6 +119,16 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonSuccess, fmt.Sprintf("%s: %s", stage, stageStatus))
 	}
 
+	// Compute TenantStatus from reconciled organisations
+	ext.Status.TenantStatus = utils.ComputeTenantStatus(vars.Organisations)
+	ext.Status.ObservedGeneration = ext.GetGeneration()
+
+	// Update status with all stage conditions before computing Ready
+	if err := r.Status().Update(ctx, ext); err != nil {
+		log.Error(err, "failed to update status with stage conditions")
+		return ctrl.Result{}, err
+	}
+
 	if err := utils.RecomputeReadyAndPatch(ctx, r.Client, req.NamespacedName); err != nil {
 		log.Error(err, "failed to recompute ready and patch")
 	}

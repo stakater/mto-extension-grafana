@@ -63,7 +63,7 @@ func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, extv1alpha1
 	if operatorConfig.Status == metav1.ConditionUnknown || grafanaConfig.Status == metav1.ConditionUnknown || orgs.Status == metav1.ConditionUnknown || dash.Status == metav1.ConditionUnknown || data.Status == metav1.ConditionUnknown {
 		return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
 	}
-	if operatorConfig.Status == metav1.ConditionTrue || grafanaConfig.Status == metav1.ConditionTrue || orgs.Status == metav1.ConditionTrue || dash.Status == metav1.ConditionTrue || data.Status == metav1.ConditionTrue {
+	if operatorConfig.Status == metav1.ConditionTrue && grafanaConfig.Status == metav1.ConditionTrue && orgs.Status == metav1.ConditionTrue && dash.Status == metav1.ConditionTrue && data.Status == metav1.ConditionTrue {
 		return metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "All dependencies healthy."
 	}
 	if operatorConfig.Reason == string(extv1alpha1.ReasonError) || grafanaConfig.Reason == string(extv1alpha1.ReasonError) || orgs.Reason == string(extv1alpha1.ReasonError) || dash.Reason == string(extv1alpha1.ReasonError) || data.Reason == string(extv1alpha1.ReasonError) {
@@ -71,4 +71,16 @@ func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, extv1alpha1
 	}
 
 	return metav1.ConditionFalse, extv1alpha1.ReasonWaitingDependencies, "Dependencies not ready."
+}
+
+func ComputeTenantStatus(orgs []*extv1alpha1.TenantOrg) extv1alpha1.TenantStatus {
+	var total int64
+	for _, org := range orgs {
+		if org.Status != extv1alpha1.TenantOrgStatusDelete {
+			total++
+		}
+	}
+	return extv1alpha1.TenantStatus{
+		TotalTenants: total,
+	}
 }

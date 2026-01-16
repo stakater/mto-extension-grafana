@@ -535,7 +535,7 @@ install-grafana-instance:
 	$(KUBECTL) get ns $(GRAFANA_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_NS); \
 	$(KUBECTL) apply -n $(GRAFANA_NS) -f $(GRAFANA_CR_FILE); \
 	echo "Waiting for deployment $(GRAFANA_NAME)-deployment creation..."; \
-	$(KUBECTL) -n $(GRAFANA_NS) wait --for=create deployment/$(GRAFANA_NAME)-deployment --timeout=300s; \
+	$(KUBECTL) -n $(GRAFANA_NS) wait --for=condition=Available=True deployment/$(GRAFANA_NAME)-deployment --timeout=300s; \
 	echo "Waiting for deployment $(GRAFANA_NAME)-deployment Available..."; \
 	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$(GRAFANA_NAME)-deployment --timeout=300s; \
 	echo "Grafana is ready."

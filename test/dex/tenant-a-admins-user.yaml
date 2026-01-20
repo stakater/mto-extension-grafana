@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tenant-a-admins-user
+  namespace: dex
+type: Opaque
+stringData:
+  username: "tenant-a-admins-user"
+  email: "tenant-a-admins@example.com"
+  # admin1234
+  password: "$2y$10$e.NRge0WWQFMPAzi/hjwk.8C72d0pza98Az9VOTHyBQpG6U4aYR4W"
+  groups: "tenant-tenant-a-admins"
+---
+apiVersion: auth.stakater.com/v1alpha1
+kind: LocalUser
+metadata:
+  name: tenant-a-admins
+  namespace: dex
+spec:
+  userID: "9002"
+  credentialSecretRef:
+    name: tenant-a-admins-user

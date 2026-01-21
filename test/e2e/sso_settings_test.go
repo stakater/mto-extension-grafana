@@ -39,6 +39,7 @@ const (
 	userPassword  = "admin1234"
 	adminsUserMan = "test/dex/tenant-a-admins-user.yaml"
 	ownersUserMan = "test/dex/tenant-a-owners-user.yaml"
+	windowsOS     = "windows"
 )
 
 func applyManifest(relPath string) {
@@ -67,7 +68,7 @@ func orgByName(ctx context.Context, name string) (exists bool, id int, err error
 	return false, 0, nil
 }
 
-func setupInlineSsoAndTenant(ctx context.Context, k8sCli testutils.K8SClient) {
+func setupInlineSsoAndTenant(k8sCli testutils.K8SClient) {
 	By("applying inline SSO Grafana Extension")
 	applyManifest(inlineExtFile)
 
@@ -108,7 +109,7 @@ func startPortForward(namespace, resource string, localPort, remotePort int) (*p
 		"--address=127.0.0.1",
 	}
 	cmd := exec.CommandContext(ctx, "kubectl", args...)
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != windowsOS {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
 
@@ -161,7 +162,7 @@ func (p *portForward) stop() {
 	if p.cancel != nil {
 		p.cancel()
 	}
-	if p.cmd != nil && p.cmd.Process != nil && runtime.GOOS != "windows" {
+	if p.cmd != nil && p.cmd.Process != nil && runtime.GOOS != windowsOS {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 	} else if p.cmd != nil && p.cmd.Process != nil {
 		_ = p.cmd.Process.Kill()
@@ -301,7 +302,7 @@ func getGrafanaUser(client *http.Client, baseURL string) (*grafanaUser, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected /api/user status: %d", resp.StatusCode)
 	}
@@ -317,7 +318,7 @@ func getGrafanaOrg(client *http.Client, baseURL string) (*grafanaOrg, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected /api/org status: %d", resp.StatusCode)
 	}
@@ -360,7 +361,7 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 	)
 
 	BeforeAll(func() {
-		setupInlineSsoAndTenant(ctx, k8sCli)
+		setupInlineSsoAndTenant(k8sCli)
 	})
 
 	It("configures orgMapping and roleAttributePath based on tenants", func() {

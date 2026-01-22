@@ -252,7 +252,7 @@ HELM_CHART_NAME ?= mto-dependencies-operator
 HELM_REGISTRY ?= ghcr.io/stakater/charts
 
 .PHONY: helm-release
-helm-release: manifests kustomize helmify yq download-helm-mk ## Download remote helm.mk and run its helm-package target
+helm-release: manifests kustomize helmify-bin yq download-helm-mk ## Download remote helm.mk and run its helm-package target
 	@echo "Invoking downloaded helm makefile: $(HELM_MK)"
 	PATH="$(LOCALBIN):$$PATH" $(MAKE) -f $(HELM_MK) helm-package \
 		VERSION=$(VERSION) \
@@ -261,6 +261,8 @@ helm-release: manifests kustomize helmify yq download-helm-mk ## Download remote
 		GIT_USER=$(GHCR_USERNAME) \
 		KUSTOMIZE=$(KUSTOMIZE) \
 		HELM_CHART_NAME=$(HELM_CHART_NAME) \
+		HELMIFY_ARGS="-original-name" \
+		HELMIFY_POSTPROCESS=./hack/helm-overrides/apply.sh \
 		HELM_REGISTRY=$(HELM_REGISTRY) \
 		IMG=$(IMG)
 
@@ -465,12 +467,19 @@ golangci-lint: ## Download golangci-lint locally if necessary.
 	mkdir -p $(LOCALBIN)
 	mv $$(go env GOPATH)/bin/golangci-lint $(LOCALBIN)/golangci-lint
 
-.PHONY: helmify
+.PHONY: helmify helmify-bin
+helmify: manifests kustomize download-helm-mk helmify-bin ## Generate Helm chart from Kustomize manifests
+	@echo "Generating Helm chart..."
+	PATH="$(LOCALBIN):$$PATH" $(MAKE) -f $(HELM_MK) helmify \
+		KUSTOMIZE=$(KUSTOMIZE) \
+		HELM_CHART_NAME=$(HELM_CHART_NAME) \
+		HELMIFY_ARGS="-original-name" \
+		HELMIFY_POSTPROCESS=./hack/helm-overrides/apply.sh \
+		IMG=$(IMG)
 
-
-helmify: $(HELMIFY)
+helmify-bin: $(HELMIFY)
 $(HELMIFY): $(LOCALBIN)
-	$(call go-install-tool,$(HELMIFY),github.com/arttor/helmify/cmd/helmify,${HELMIFY_VERSION})
+	$(call go-install-tool,$(HELMIFY),github.com/arttor/helmify/cmd/helmify,$(HELMIFY_VERSION))
 
 .PHONY: helm
 helm: $(HELM)

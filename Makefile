@@ -223,6 +223,48 @@ demo-deploy: deploy dco-pull-secret install-dex install-dco
 		--timeout=120s \
 		grafana.telemetry.tenantoperator.stakater.com/mto-extension-grafana
 
+##@ Helm
+
+HELM_CHART_DIR ?= charts/mto-extension-grafana
+HELM_VERSION ?= $(VERSION)$(GIT_TAG)
+HELM_REGISTRY ?= ghcr.io/stakater/charts
+HELM_CHART_NAME ?= mto-extension-grafana
+HELM_MK_URL ?= https://raw.githubusercontent.com/stakater/.github/refs/heads/main/.github/makefiles/helm.mk
+HELM_MK := makefiles/helm.mk
+
+define download-file
+	@if [ -f "$(2)" ]; then \
+		echo "$(2) already exists; skipping download"; \
+	else \
+		echo "Downloading $(1) -> $(2)"; \
+		mkdir -p $(dir $(2)); \
+		curl -H 'Cache-Control: no-cache' -fsSL $(CURL_OPTS) "$(1)" -o "$(2)" || { echo "Failed to download $(1)"; exit 1; }; \
+	fi
+endef
+	   
+.PHONY: download-helm-mk
+download-helm-mk: ## Download remote makefile into makefiles/helm.mk (only if missing)
+	$(call download-file,$(HELM_MK_URL),$(HELM_MK))
+
+HELM_CHART_NAME ?= mto-dependencies-operator
+
+#Pipeline will override this variable accordingly
+HELM_REGISTRY ?= ghcr.io/stakater/charts
+
+.PHONY: helm-release
+helm-release: manifests kustomize helmify yq download-helm-mk ## Download remote helm.mk and run its helm-package target
+	@echo "Invoking downloaded helm makefile: $(HELM_MK)"
+	PATH="$(LOCALBIN):$$PATH" $(MAKE) -f $(HELM_MK) helm-package \
+		VERSION=$(VERSION) \
+		GIT_TAG=$(GIT_TAG) \
+		GIT_TOKEN=$(GHCR_TOKEN) \
+		GIT_USER=$(GHCR_USERNAME) \
+		KUSTOMIZE=$(KUSTOMIZE) \
+		HELM_CHART_NAME=$(HELM_CHART_NAME) \
+		HELM_REGISTRY=$(HELM_REGISTRY) \
+		IMG=$(IMG)
+
+
 .PHONY: install-dependencies
 install-dependencies: tenant-crd-install install-prometheus-operator install-certmanager install-grafana-operator install-grafana-instance
 
@@ -238,6 +280,7 @@ lint: golangci-lint ## Run golangci-lint linter
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 	$(GOLANGCI_LINT) run --fix
+
 
 ##@ Build
 
@@ -379,6 +422,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 HELM ?= $(shell command -v helm || echo $(LOCALBIN)/helm)
+HELMIFY ?= $(LOCALBIN)/helmify
 KIND ?= $(LOCALBIN)/kind
 
 ## Tool Versions
@@ -388,6 +432,7 @@ CONTROLLER_TOOLS_VERSION ?= v0.19.0
 ENVTEST_VERSION ?= release-0.19
 GOLANGCI_LINT_VERSION ?= v2.5.0
 HELM_VERSION ?= v3.19.0
+HELMIFY_VERSION ?= latest
 KIND_VERSION ?= v0.30.0
 
 PROMETHEUS_OPERATOR_VERSION ?= v0.72.0
@@ -421,6 +466,7 @@ golangci-lint: ## Download golangci-lint locally if necessary.
 	mv $$(go env GOPATH)/bin/golangci-lint $(LOCALBIN)/golangci-lint
 
 .PHONY: helmify
+
 
 helmify: $(HELMIFY)
 $(HELMIFY): $(LOCALBIN)

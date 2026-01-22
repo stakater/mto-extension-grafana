@@ -246,10 +246,6 @@ endef
 download-helm-mk: ## Download remote makefile into makefiles/helm.mk (only if missing)
 	$(call download-file,$(HELM_MK_URL),$(HELM_MK))
 
-HELM_CHART_NAME ?= mto-dependencies-operator
-
-#Pipeline will override this variable accordingly
-HELM_REGISTRY ?= ghcr.io/stakater/charts
 
 .PHONY: helm-release
 helm-release: manifests kustomize helmify-bin yq download-helm-mk ## Download remote helm.mk and run its helm-package target
@@ -262,7 +258,6 @@ helm-release: manifests kustomize helmify-bin yq download-helm-mk ## Download re
 		KUSTOMIZE=$(KUSTOMIZE) \
 		HELM_CHART_NAME=$(HELM_CHART_NAME) \
 		HELMIFY_ARGS="-original-name" \
-		HELMIFY_POSTPROCESS=./hack/helm-overrides/apply.sh \
 		HELM_REGISTRY=$(HELM_REGISTRY) \
 		IMG=$(IMG)
 

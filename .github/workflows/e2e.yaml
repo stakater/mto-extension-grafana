@@ -3,7 +3,7 @@ name: "Kubernetes E2E Tests"
 on:
   pull_request_review:
     types:
-      - [submitted]
+      - [ submitted ]
 
   pull_request:
     types:

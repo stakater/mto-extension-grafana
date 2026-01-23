@@ -151,8 +151,14 @@ else
 endif
 
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
+.PHONY: e2e-setup
+e2e-setup: demo-deploy
+	@echo "Applying tenants..."
+	$(KUBECTL) apply -f test/manifests/tenant-a.yaml
+	$(KUBECTL) apply -f test/manifests/tenant-b.yaml
+
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
-test-e2e:
+test-e2e: e2e-setup
 	go test ./test/e2e/ $(TEST_ARGS)
 
 .PHONY: deploy

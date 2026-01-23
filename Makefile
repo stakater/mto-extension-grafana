@@ -150,15 +150,8 @@ else
 	go test $(PKGS) $(TEST_ARGS)
 endif
 
-# Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
-.PHONY: e2e-setup
-e2e-setup: demo-deploy
-	@echo "Applying tenants..."
-	$(KUBECTL) apply -f test/manifests/tenant-a.yaml
-	$(KUBECTL) apply -f test/manifests/tenant-b.yaml
-
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
-test-e2e: e2e-setup
+test-e2e: 
 	go test ./test/e2e/ $(TEST_ARGS)
 
 .PHONY: deploy
@@ -211,9 +204,12 @@ deploy: manifests kustomize cluster load-image pull-secret install-dependencies 
 	\
 	echo ">>> Deployment $$dep successfully rolled out and ready."; \
 	'
+	@$(MAKE) demo-deploy
+
+
 
 .PHONY: demo-deploy
-demo-deploy: deploy dco-pull-secret install-dex install-dco
+demo-deploy: dco-pull-secret install-dex install-dco
 	@echo "Demo deployment complete: operator + Dex + DCO."
 	@echo "Applying Dex demo configuration manifests..."
 	$(KUBECTL) apply -f test/dex/dex-keycloak-connector.yaml

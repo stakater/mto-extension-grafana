@@ -2,27 +2,22 @@
 
 Tenant Operator Grafana Extension
 
-## E2E tests
-
+## E2E tests with Dex and DCO and upstream Keycloak
 To run E2E tests locally, follow these steps.
 
 ```sh
 make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
 ```
 
-If you need Dex/Keycloak for login-based tests, use the demo deploy:
-
-```sh
-make demo-deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
-  GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
-```
-
-Otherwise, the standard deploy is sufficient:
-
 ```sh
 make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
   GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
 ```
+
+`deploy` installs CRDs, creates the GHCR pull secret, loads the image into Kind,
+installs the Tenant CRD, Prometheus Operator, cert-manager, Grafana Operator,
+and a Grafana instance, deploys the controller (with rollout diagnostics), and
+then runs the demo deploy (Dex + DCO + demo manifests):
 
 The token needs valid pull images permission from GHCR for the user.
 
@@ -32,7 +27,7 @@ The token needs valid pull images permission from GHCR for the user.
 
 `make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev`
 
-`make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
+`make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
 GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx`
 
 ```sh
@@ -65,13 +60,9 @@ make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
 ```
 
 ```sh
-make demo-deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
+make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
   GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
 ```
-
-Note: the deployment of the mto-extension instance times out, never
-reaching a ready state. Confirm with `kubectl get pods -A` that everything
-is up and running.
 
 Port-forward Grafana and Dex:
 

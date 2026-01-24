@@ -154,13 +154,8 @@ endif
 test-e2e: 
 	go test ./test/e2e/ $(TEST_ARGS)
 
-.PHONY: deploy
-deploy: manifests kustomize cluster load-image pull-secret install-dependencies install
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
-	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
-	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
-
-	@bash -ceu '\
+define rollout-controller-with-retry
+@bash -ceu '\
 	ns="$(OPERATOR_NS)"; \
 	dep="$(OPERATOR_NAME)-controller-manager"; \
 	echo ">>> Ensuring a fresh rollout (annotation bump)"; \
@@ -204,12 +199,22 @@ deploy: manifests kustomize cluster load-image pull-secret install-dependencies 
 	\
 	echo ">>> Deployment $$dep successfully rolled out and ready."; \
 	'
-	@$(MAKE) demo-deploy
+endef
+
+.PHONY: deploy
+deploy: deploy-core deploy-demo
+
+.PHONY: deploy-core
+deploy-core: manifests kustomize cluster load-image pull-secret install-dependencies install
+	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
+	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
+	$(call rollout-controller-with-retry)
 
 
 
-.PHONY: demo-deploy
-demo-deploy: dco-pull-secret install-dex install-dco
+.PHONY: deploy-demo
+deploy-demo: dco-pull-secret install-dex install-dco
 	@echo "Demo deployment complete: operator + Dex + DCO."
 	@echo "Applying Dex demo configuration manifests..."
 	$(KUBECTL) apply -f test/dex/dex-keycloak-connector.yaml

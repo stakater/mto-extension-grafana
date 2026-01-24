@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spyzhov/ajson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,6 +97,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			datasource, err := r.buildDatasourceModel(ctx, source)
 			if err != nil {
 				orgLog.Error(err, "failed to build datasource model from GrafanaDatasource", "resource", source.Name)
+				vars.RecordTenantError(org.Name, err)
 				return metav1.ConditionFalse, err
 			}
 			orgLog.V(1).Info("built base datasource model",
@@ -106,6 +108,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			// Apply tenant customizations (uid suffix, header, loki url)
 			if err := r.changeTenant(org, datasource, source); err != nil {
 				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
+				vars.RecordTenantError(org.Name, err)
 				return metav1.ConditionFalse, err
 			}
 			orgLog.Info("tenant-adjusted datasource",
@@ -119,12 +122,14 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			_, err = r.apiClient.UpsertDatasourceInOrg(ctx, org.OrgID64, datasource.UID, datasource)
 			if err != nil {
 				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", org.OrgID64)
+				vars.RecordTenantError(org.Name, err)
 				return metav1.ConditionFalse, err
 			}
 
 			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
 		}
 
+		vars.MarkTenantSynced(org.Name, time.Now())
 		orgLog.Info("finished tenant datasource sync")
 	}
 

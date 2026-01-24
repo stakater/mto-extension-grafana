@@ -110,6 +110,9 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
 			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
+			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
+			ext.Status.ObservedGeneration = ext.GetGeneration()
+			utils.RecomputeReadyInPlace(ext)
 			if err2 := r.Status().Update(ctx, ext); err2 != nil {
 				log.Error(err2, "failed to update status")
 			}
@@ -119,8 +122,8 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonSuccess, fmt.Sprintf("%s: %s", stage, stageStatus))
 	}
 
-	// Compute TenantStatus from reconciled organisations
-	ext.Status.TenantStatus = utils.ComputeTenantStatus(vars.Organisations)
+	// Compute TenantStatus from reconcile vars
+	ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 	ext.Status.ObservedGeneration = ext.GetGeneration()
 
 	// Compute Ready in-place before the single status update

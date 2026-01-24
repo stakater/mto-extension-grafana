@@ -22,8 +22,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	common "github.com/stakater-ab/tenant-operator/api/common"
+	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 
 	//logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -142,6 +146,59 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			for input, expected := range testStrings {
 				Expect(trimStr(input)).Should(Equal(expected))
 				Expect(trimBytes([]byte(input))).Should(Equal(expected))
+			}
+		})
+
+		It("should resolve tenant namespaces", func() {
+			cases := []struct {
+				name     string
+				tenant   mto.Tenant
+				expected string
+			}{
+				{
+					name: "uses deployed namespaces",
+					tenant: mto.Tenant{
+						ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"},
+						Status: mto.TenantStatus{
+							DeployedNamespaces: []string{"tenant-a-ns"},
+						},
+					},
+					expected: "tenant-a-ns",
+				},
+				{
+					name: "uses without tenant prefix",
+					tenant: mto.Tenant{
+						ObjectMeta: metav1.ObjectMeta{Name: "tenant-b"},
+						Spec: mto.TenantSpec{
+							Namespaces: &mto.Namespaces{
+								WithoutTenantPrefix: []common.Namespace{"ns-b"},
+							},
+						},
+					},
+					expected: "ns-b",
+				},
+				{
+					name: "uses with tenant prefix",
+					tenant: mto.Tenant{
+						ObjectMeta: metav1.ObjectMeta{Name: "tenant-c"},
+						Spec: mto.TenantSpec{
+							Namespaces: &mto.Namespaces{
+								WithTenantPrefix: []common.Namespace{"ns-c"},
+							},
+						},
+					},
+					expected: "tenant-c-ns-c",
+				},
+				{
+					name:     "no namespaces",
+					tenant:   mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "tenant-d"}},
+					expected: "",
+				},
+			}
+
+			for _, tc := range cases {
+				By(tc.name)
+				Expect(getPrimaryTenantNamespace(tc.tenant)).To(Equal(tc.expected))
 			}
 		})
 	})

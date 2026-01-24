@@ -51,6 +51,22 @@ func getTenants(ctx context.Context, k8sClient client.Client) (*mto.TenantList, 
 	return mtoList, nil
 }
 
+func getPrimaryTenantNamespace(tenant mto.Tenant) string {
+	if len(tenant.Status.DeployedNamespaces) > 0 {
+		return tenant.Status.DeployedNamespaces[0]
+	}
+	if tenant.Spec.Namespaces == nil {
+		return ""
+	}
+	if len(tenant.Spec.Namespaces.WithoutTenantPrefix) > 0 {
+		return string(tenant.Spec.Namespaces.WithoutTenantPrefix[0])
+	}
+	if len(tenant.Spec.Namespaces.WithTenantPrefix) > 0 {
+		return fmt.Sprintf("%s-%s", tenant.Name, tenant.Spec.Namespaces.WithTenantPrefix[0])
+	}
+	return ""
+}
+
 func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, grafana *grafanav1beta1.Grafana) error {
 	log := logf.FromContext(ctx).WithName("findGrafanaInstance")
 	grafanaList := &grafanav1beta1.GrafanaList{}

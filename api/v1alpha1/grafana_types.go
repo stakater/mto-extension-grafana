@@ -38,10 +38,13 @@ type TenantOrg struct {
 }
 
 type OperatorReconcileVars struct {
-	Idp           SsoInlineSpec     `json:"idp,omitempty"`
-	Organisations []*TenantOrg      `json:"organisations,omitempty"`
-	Datasources   map[string]string `json:"datasources,omitempty"`
-	Dashboards    map[string]string `json:"dashboards,omitempty"`
+	Idp              SsoInlineSpec     `json:"idp,omitempty"`
+	Organisations    []*TenantOrg      `json:"organisations,omitempty"`
+	Datasources      map[string]string `json:"datasources,omitempty"`
+	Dashboards       map[string]string `json:"dashboards,omitempty"`
+	TenantNamespaces map[string]string `json:"tenantNamespaces,omitempty"`
+	TenantErrors     map[string]string `json:"tenantErrors,omitempty"`
+	TenantLastSync   map[string]string `json:"tenantLastSync,omitempty"`
 }
 
 // --- Operator Spec Types ---

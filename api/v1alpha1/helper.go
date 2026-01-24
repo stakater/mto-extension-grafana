@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"time"
+
 	"slices"
 )
 
@@ -49,4 +51,34 @@ func (o *OperatorReconcileVars) findOrg(org *TenantOrg) int {
 		}
 		return false
 	})
+}
+
+func (o *OperatorReconcileVars) SetTenantNamespace(tenantName, namespace string) {
+	if tenantName == "" || namespace == "" {
+		return
+	}
+	if o.TenantNamespaces == nil {
+		o.TenantNamespaces = map[string]string{}
+	}
+	o.TenantNamespaces[tenantName] = namespace
+}
+
+func (o *OperatorReconcileVars) RecordTenantError(tenantName string, err error) {
+	if tenantName == "" || err == nil {
+		return
+	}
+	if o.TenantErrors == nil {
+		o.TenantErrors = map[string]string{}
+	}
+	o.TenantErrors[tenantName] = err.Error()
+}
+
+func (o *OperatorReconcileVars) MarkTenantSynced(tenantName string, at time.Time) {
+	if tenantName == "" {
+		return
+	}
+	if o.TenantLastSync == nil {
+		o.TenantLastSync = map[string]string{}
+	}
+	o.TenantLastSync[tenantName] = at.UTC().Format(time.RFC3339)
 }

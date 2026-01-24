@@ -2,6 +2,8 @@ package utils
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,14 +75,48 @@ func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, extv1alpha1
 	return metav1.ConditionFalse, extv1alpha1.ReasonWaitingDependencies, "Dependencies not ready."
 }
 
-func ComputeTenantStatus(orgs []*extv1alpha1.TenantOrg) extv1alpha1.TenantStatus {
-	var total int64
-	for _, org := range orgs {
-		if org.Status != extv1alpha1.TenantOrgStatusDelete {
-			total++
-		}
+func ComputeTenantStatus(vars *extv1alpha1.OperatorReconcileVars) extv1alpha1.TenantStatus {
+	if vars == nil {
+		return extv1alpha1.TenantStatus{}
 	}
+	orgs := vars.Organisations
+	var total int64
+	var reconciled int64
+	var failed int64
+	details := make([]extv1alpha1.StatusDetails, 0, len(orgs))
+
+	for _, org := range orgs {
+		if org == nil || org.Status == extv1alpha1.TenantOrgStatusDelete {
+			continue
+		}
+		total++
+
+		detail := extv1alpha1.StatusDetails{
+			Tenant:       org.Name,
+			Namespace:    vars.TenantNamespaces[org.Name],
+			LastSyncTime: vars.TenantLastSync[org.Name],
+		}
+
+		errMsg := ""
+		if vars.TenantErrors != nil {
+			errMsg = strings.TrimSpace(vars.TenantErrors[org.Name])
+		}
+		if errMsg != "" {
+			detail.Error = errMsg
+			failed++
+		} else if org.Status != extv1alpha1.TenantOrgStatusActive {
+			detail.Error = fmt.Sprintf("organization status: %s", org.Status)
+			failed++
+		} else {
+			reconciled++
+		}
+		details = append(details, detail)
+	}
+
 	return extv1alpha1.TenantStatus{
 		TotalTenants: total,
+		Reconciled:   reconciled,
+		Failed:       failed,
+		Details:      details,
 	}
 }

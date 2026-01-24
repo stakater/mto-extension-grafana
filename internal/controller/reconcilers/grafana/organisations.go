@@ -3,6 +3,7 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,6 +33,14 @@ func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconc
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 
+	if mtoList, err := getTenants(ctx, r.client); err == nil && mtoList != nil {
+		for _, tenant := range mtoList.Items {
+			if ns := getPrimaryTenantNamespace(tenant); ns != "" {
+				vars.SetTenantNamespace(tenant.Name, ns)
+			}
+		}
+	}
+
 	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err
@@ -56,6 +65,7 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 			resp, err := r.apiClient.DeleteOrganization(ctx, mapping.OrgID)
 			if err != nil {
 				log.Error(err, "failed to delete organization", "orgId", mapping.OrgID)
+				vars.RecordTenantError(mapping.Name, err)
 				return metav1.ConditionFalse, err
 			}
 			if resp.Message != "" {
@@ -65,20 +75,24 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 			continue
 		}
 		if mapping.Status == extv1alpha1.TenantOrgStatusActive {
+			vars.MarkTenantSynced(mapping.Name, time.Now())
 			continue
 		}
 		orgPayload := map[string]any{"name": mapping.Name}
 		resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
 		if err != nil {
+			vars.RecordTenantError(mapping.Name, err)
 			return metav1.ConditionFalse, err
 		}
 		orgId, err := resp.OrgId.Int64()
 		if err != nil {
 			log.Error(err, "failed to convert organization ID to int64", "orgId", resp.OrgId)
+			vars.RecordTenantError(mapping.Name, err)
 			return metav1.ConditionFalse, err
 		}
 		orgIdInt := int(orgId)
 		vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
+		vars.MarkTenantSynced(mapping.Name, time.Now())
 		log.V(1).Info("organization created", "orgId", orgIdInt, "name", mapping.Name)
 	}
 

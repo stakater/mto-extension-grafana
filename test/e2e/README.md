@@ -1,13 +1,13 @@
 # E2E Tests
 
-This suite validates the Grafana extension operator’s end-to-end
-behavior against a running Grafana instance.
+This suite validates the `Grafana` extension operator’s end-to-end
+behavior against a running `Grafana` instance.
 
 ## Covered Tests
 
-- **Tenant → Grafana org lifecycle**
-  - Creates a Tenant CR and verifies the corresponding Grafana organization is created.
-  - Deletes the Tenant CR and verifies the Grafana organization is removed.
+- **Tenant → `Grafana` org lifecycle**
+  - Creates a Tenant CR and verifies the corresponding `Grafana` organization is created.
+  - Deletes the Tenant CR and verifies the `Grafana` organization is removed.
 
 - **Data source reconciliation**
   - Applies a `GrafanaDatasource` CR and verifies an org-scoped data source
@@ -25,11 +25,11 @@ behavior against a running Grafana instance.
   - Ensures `mto.grafana/tenant` allow lists provisioning to specific tenants.
 
 - **Org role mapping + `Dex` SSO settings**
-  - Applies an inline SSO Grafana Extension manifest and a Tenant.
+  - Applies an inline SSO `Grafana` Extension manifest and a Tenant.
   - Verifies `orgMapping` and `roleAttributePath` are generated based on
     tenant roles.
   - Validates `Dex` SSO endpoints (`authUrl`, `tokenUrl`, `apiUrl`) in
-    Grafana SSO settings.
+    `Grafana` SSO settings.
   - Runs a login flow against `Dex` local users to verify org assignment
     behavior for matching and non-matching group names.
 

@@ -1,9 +1,12 @@
+<!-- vale off -->
 # Tenant Operator Grafana Extension
+<!-- vale on -->
 
-This repository provides the Grafana extension for the Tenant Operator, plus
+This repository provides the `Grafana` extension for the Tenant Operator, plus
 local tooling and test manifests for running the controller and validating
 multi-tenant behavior.
 
+<!-- vale off -->
 ## Table of contents
 
 - [Prerequisites](#prerequisites)
@@ -17,8 +20,9 @@ multi-tenant behavior.
   - [External Keycloak console](#external-keycloak-console)
   - [Keycloak requirements](#keycloak-requirements)
   - [Group name mapping](#group-name-mapping)
-- [Useful repo locations](#useful-repo-locations)
+- [Useful repository locations](#useful-repository-locations)
 - [Common make targets](#common-make-targets)
+<!-- vale on -->
 
 
 ## Prerequisites
@@ -28,9 +32,9 @@ multi-tenant behavior.
 - `go` (used to bootstrap tools into `./bin`)
 - `docker` (builds images and runs Kind)
 - `kubectl` (applies manifests and inspects the cluster)
-- `make` (runs the repo automation targets)
+- `make` (runs the repository automation targets)
 
-These are bootstrapped into `./bin` by the Makefile when needed:
+These are bootstrapped into `./bin` by the `Makefile` when needed:
 
 - `kind` (downloaded via Go and used for the local cluster)
 - `kustomize` (downloaded via Go for manifest generation)
@@ -64,10 +68,10 @@ Optional but helpful:
    make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev"
    ```
    What it does:
-   - Installs CRDs and core dependencies.
+  - Installs custom resource definitions and core dependencies.
    - Creates the GHCR pull secret in the cluster.
    - Loads the local image into Kind.
-   - Deploys the controller and a Grafana instance.
+  - Deploys the controller and a `Grafana` instance.
 3. Apply sample manifests:
    ```sh
    kubectl apply -f test/manifests/grafana-extension.yaml
@@ -76,7 +80,9 @@ Optional but helpful:
    kubectl apply -f test/manifests/dashboard-loki.yaml
    ```
 
+<!-- vale off -->
 ## Log in to Grafana
+<!-- vale on -->
 
 ```sh
 kubectl port-forward svc/grafana-service -n telemetry 3000:3000
@@ -93,18 +99,20 @@ Login URL: `http://localhost:3000/login`
 Username: `admin`  
 Password: `$GRAFANA_PASSWORD`
 
+<!-- vale off -->
 ## Local testing with Dex, DCO, and upstream Keycloak
+<!-- vale on -->
 
 Use this section to validate SSO and tenant mapping locally.
 
-1. Deploy the demo stack (installs Dex, DCO, and Grafana). See
+1. Deploy the demo stack (installs `Dex`, DCO, and `Grafana`). See
    [Make deploy details](#make-deploy-details).
    ```sh
    make deploy
    ```
-2. Ensure Keycloak is reachable and configured with the required OIDC client
-   and group mappings (see [Keycloak setup](#keycloak-setup)).
-3. Port-forward Grafana and Dex:
+2. Ensure `Keycloak` is reachable and configured with the required OIDC client
+   and group mappings (see [the setup section](#keycloak-setup)).
+3. Port-forward `Grafana` and `Dex`:
    ```sh
    kubectl port-forward -n telemetry svc/grafana-service 3000:3000
    kubectl port-forward -n dex svc/dex 5556:5556
@@ -119,11 +127,13 @@ Use this section to validate SSO and tenant mapping locally.
 
 Expected results:
 
-- You can log in to Grafana via Dex (auth backed by Keycloak).
-- Grafana orgs are auto-created per tenant.
-- The sample dashboards and datasources are visible in the correct orgs.
+- You can log in to `Grafana` via `Dex` (auth backed by `Keycloak`).
+- `Grafana` organizations are auto-created per tenant.
+- The sample dashboards and data sources are visible in the correct organizations.
 
+<!-- vale off -->
 ## E2E tests with Dex, DCO, and upstream Keycloak
+<!-- vale on -->
 
 Run the full demo stack plus tests:
 
@@ -145,58 +155,64 @@ See [E2E suite coverage](test/e2e/README.md) for what the E2E suite covers and i
 
 Notes:
 - The GHCR token must have permission to pull images.
-- Keycloak requirements: see [Keycloak setup](#keycloak-setup).
+- `Keycloak` requirements: see [the setup section](#keycloak-setup).
 
 ## Make deploy details
 
 `make deploy` installs:
 
-- Grafana Extension CRDs and controller.
-- The Tenant CRD, Prometheus Operator, cert-manager, Grafana Operator, and a
-  Grafana instance.
+- `Grafana` Extension custom resource definitions and controller.
+- The Tenant custom resource definition, Prometheus Operator, cert-manager, `Grafana` Operator, and a
+  `Grafana` instance.
 - A GHCR pull secret and the controller image (loaded into Kind).
-- Dex + DCO and demo manifests used by the tests.
+- `Dex` + DCO and demo manifests used by the tests.
 
+<!-- vale off -->
 ## Keycloak setup
+<!-- vale on -->
 
 ### Expectations and customization
 
-Dex uses Keycloak as the upstream OIDC provider. Grafana talks to Dex, and Dex
-talks to Keycloak. Keycloak is expected to provide:
+`Dex` uses `Keycloak` as the upstream OIDC provider. `Grafana` talks to `Dex`, and `Dex`
+talks to `Keycloak`. `Keycloak` is expected to provide:
 
-- A realm with an OIDC confidential client for Dex.
-- Valid redirect URIs (for local port-forward, this includes
+- A realm with an OIDC confidential client for `Dex`.
+- Valid redirect URLs (for local port-forward, this includes
   `http://localhost:5556/callback`).
-- Users with email + group membership so Grafana org mapping can work.
+- Users with email + group membership so `Grafana` organization mapping can work.
 
-If you use a different Keycloak instance or realm, update:
+If you use a different `Keycloak` instance or realm, update:
 
 - The connector secret in `test/dex/dex-keycloak-connector.yaml` (base64
   `config` contains `issuer`, `clientID`, `clientSecret`, `redirectURIs`,
   `logoutURL`, and `scopes`).
-- Any references to the external Keycloak console URL below.
-- Group/role mapping in Keycloak to ensure the `groups` claim is present in the
+- Any references to the external `Keycloak` console URL below.
+- Group/role mapping in `Keycloak` to ensure the `groups` claim is present in the
   ID token (see requirements below).
 
+<!-- vale off -->
 ### External Keycloak console
+<!-- vale on -->
 
 `https://mto-demo-keycloak.apps.xy1462m7s.stakater.cloud/admin/master/console/#/mto/users`
 
 Ask for credentials.
 
+<!-- vale off -->
 ### Keycloak requirements
+<!-- vale on -->
 
 Besides the basic OIDC confidential client setup (client ID, secret, redirect
-URIs, and standard scopes like roles/groups/profile/email), the critical
+URLs, and standard scopes like roles/groups/profile/email), the critical
 requirement is adding a Group Membership protocol mapper named "Group" that
 maps user groups to the "groups" claim in JWT tokens (with full path disabled
-and multivalued enabled). This enables tenant-based organization mapping in
-Grafana. Optionally add an email mapper for user info, and session-based mappers
+and multi-valued enabled). This enables tenant-based organization mapping in
+`Grafana`. Optionally add an email mapper for user info, and session-based mappers
 (Client IP/ID/Host) for logging.
 
 ### Group name mapping
 
-Grafana org mapping depends on group names matching `tenantRoleMapping`
+`Grafana` organization mapping depends on group names matching `tenantRoleMapping`
 patterns. The default patterns are:
 
 - `tenant-{{ .Tenant }}-owners`
@@ -206,18 +222,18 @@ patterns. The default patterns are:
 For example, tenant `tenant-a` expects groups like `tenant-tenant-a-owners`,
 `tenant-tenant-a-editors`, and `tenant-tenant-a-viewers`.
 
-## Useful repo locations
+## Useful repository locations
 
 - `cmd/`: controller entrypoint
 - `internal/controller/`: reconciliation logic
-- `internal/client/`: Grafana API client
-- `config/`: CRDs, RBAC, and kustomize setup
+- `internal/client/`: `Grafana` API client
+- `config/`: custom resource definitions, RBAC, and `Kustomize` setup
 - `test/`: E2E scaffolding, manifests, and fixtures
 
 ## Common make targets
 
 - `make docker-build`: builds the controller image locally
-- `make deploy-core`: deploys minimal stack to Kind (core deps + controller)
+- `make deploy-core`: deploys minimal stack to Kind (core dependencies + controller)
 - `make deploy`: deploys full demo stack (see
   [Make deploy details](#make-deploy-details))
 - `make test-e2e`: runs the end-to-end tests

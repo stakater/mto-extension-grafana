@@ -1,16 +1,16 @@
 
 after make deploy
 
-- apply dexconfig
+- apply `Dex` configuration
 `
 kubectl apply -f test/dex/dex-config.yaml
 `
-- apply DCO Grafana Client
+- apply DCO `Grafana` client
 `
 kubectl apply -f test/dex/dex-grafana-client.yaml
 `
 - apply local user
-  - to create bcrypt hash for the user secret:
+  - to create a `bcrypt` hash for the user secret:
     `htpasswd -bnBC 10 "" "<password>" | tr -d ':\n'`
 `
 kubectl apply -f test/dex/local-user.yaml
@@ -35,7 +35,7 @@ kubectl -n telemetry get secret grafana-admin-credentials -o jsonpath='{.data}' 
 
 ---
 
-apply tenants and Grafana resources:
+apply tenants and `Grafana` resources:
 
 <!-- vale off -->
 ``` 

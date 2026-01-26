@@ -102,13 +102,13 @@ var _ = Describe("Scaffolding annotation filtering", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
 			orgAID = int64(id)
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 		Eventually(func(g Gomega) {
 			ok, id, err := orgByName(tenantBName)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
 			orgBID = int64(id)
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("applying base datasource and dashboard")
 		applyManifest(datasourceBaseFile)
@@ -122,24 +122,24 @@ var _ = Describe("Scaffolding annotation filtering", Ordered, func() {
 			ok, err := dsByUIDInOrg(expectedUIDA, orgAID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 		Eventually(func(g Gomega) {
 			ok, err := dsByUIDInOrg(expectedUIDB, orgBID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("waiting for dashboard to appear in both orgs")
 		Eventually(func(g Gomega) {
 			ok, err := dashboardByUIDInOrg(baseDashboardUID, orgAID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 		Eventually(func(g Gomega) {
 			ok, err := dashboardByUIDInOrg(baseDashboardUID, orgBID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 
 	It("skips dashboards and datasources when disabled annotation is set", func() {
@@ -159,24 +159,24 @@ var _ = Describe("Scaffolding annotation filtering", Ordered, func() {
 			ok, err := dsByUIDInOrg(disabledDatasourceUID+"-"+tenantAName, int64(orgAID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
-		}).WithTimeout(45*time.Second).WithPolling(5*time.Second).Should(Succeed())
+		}).WithTimeout(45 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 		Consistently(func(g Gomega) {
 			ok, err := dsByUIDInOrg(disabledDatasourceUID+"-"+tenantBName, int64(orgBID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
-		}).WithTimeout(45*time.Second).WithPolling(5*time.Second).Should(Succeed())
+		}).WithTimeout(45 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 
 		By("ensuring disabled dashboard is not created in any org")
 		Consistently(func(g Gomega) {
 			ok, err := dashboardByUIDInOrg(disabledDashboardUID, int64(orgAID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
-		}).WithTimeout(45*time.Second).WithPolling(5*time.Second).Should(Succeed())
+		}).WithTimeout(45 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 		Consistently(func(g Gomega) {
 			ok, err := dashboardByUIDInOrg(disabledDashboardUID, int64(orgBID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
-		}).WithTimeout(45*time.Second).WithPolling(5*time.Second).Should(Succeed())
+		}).WithTimeout(45 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
 	It("provisions dashboards and datasources only to allowed tenants", func() {
@@ -198,28 +198,28 @@ var _ = Describe("Scaffolding annotation filtering", Ordered, func() {
 			ok, err := dsByUIDInOrg(expectedUIDA, int64(orgAID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("ensuring datasource is not created in disallowed org")
 		Consistently(func(g Gomega) {
 			ok, err := dsByUIDInOrg(tenantDatasourceUID+"-"+tenantBName, int64(orgBID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
-		}).WithTimeout(45*time.Second).WithPolling(5*time.Second).Should(Succeed())
+		}).WithTimeout(45 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 
 		By("waiting for dashboard in allowed org")
 		Eventually(func(g Gomega) {
 			ok, err := dashboardByUIDInOrg(tenantDashboardUID, int64(orgAID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue())
-		}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("ensuring dashboard is not created in disallowed org")
 		Consistently(func(g Gomega) {
 			ok, err := dashboardByUIDInOrg(tenantDashboardUID, int64(orgBID))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
-		}).WithTimeout(45*time.Second).WithPolling(5*time.Second).Should(Succeed())
+		}).WithTimeout(45 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
 	AfterAll(func() {

@@ -9,8 +9,8 @@ behavior against a running Grafana instance.
   - Creates a Tenant CR and verifies the corresponding Grafana organization is created.
   - Deletes the Tenant CR and verifies the Grafana organization is removed.
 
-- **Datasource reconciliation**
-  - Applies a `GrafanaDatasource` CR and verifies an org-scoped datasource
+- **Data source reconciliation**
+  - Applies a `GrafanaDatasource` CR and verifies an org-scoped data source
     is created in the tenant org.
 
 - **Dashboard reconciliation**
@@ -22,15 +22,15 @@ behavior against a running Grafana instance.
 - **Scaffolding annotation filtering**
   - Verifies default provisioning to all tenants.
   - Ensures `mto.grafana/disabled` prevents provisioning to any tenant.
-  - Ensures `mto.grafana/tenant` allowlists provisioning to specific tenants.
+  - Ensures `mto.grafana/tenant` allow lists provisioning to specific tenants.
 
-- **Org role mapping + Dex SSO settings**
+- **Org role mapping + `Dex` SSO settings**
   - Applies an inline SSO Grafana Extension manifest and a Tenant.
   - Verifies `orgMapping` and `roleAttributePath` are generated based on
     tenant roles.
-  - Validates Dex SSO endpoints (`authUrl`, `tokenUrl`, `apiUrl`) in
+  - Validates `Dex` SSO endpoints (`authUrl`, `tokenUrl`, `apiUrl`) in
     Grafana SSO settings.
-  - Runs a login flow against Dex local users to verify org assignment
+  - Runs a login flow against `Dex` local users to verify org assignment
     behavior for matching and non-matching group names.
 
 ## Notes
@@ -41,5 +41,5 @@ behavior against a running Grafana instance.
   `test/manifests/grafana-extension-inline-e2e.yaml`.
 - Scaffolding fixtures are in `test/manifests/` with `*-disabled.yaml` and
   `*-tenant-a.yaml` suffixes.
-- Login-based checks create temporary Dex `LocalUser` resources from
+- Login-based checks create temporary `Dex` `LocalUser` resources from
   `test/dex/tenant-a-owners-user.yaml` and `test/dex/tenant-a-admins-user.yaml`.

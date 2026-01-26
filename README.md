@@ -2,7 +2,7 @@
 
 Tenant Operator Grafana Extension
 
-## E2E tests with Dex and DCO and upstream Keycloak
+## E2E tests with `Dex` and DCO and upstream Keycloak
 To run E2E tests locally, follow these steps.
 
 ```sh
@@ -16,8 +16,8 @@ make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
 
 `deploy` installs CRDs, creates the GHCR pull secret, loads the image into Kind,
 installs the Tenant CRD, Prometheus Operator, cert-manager, Grafana Operator,
-and a Grafana instance, deploys the controller (with rollout diagnostics), and
-then runs the demo deploy (Dex + DCO + demo manifests):
+and a Grafana instance, deploys the controller (with roll out diagnostics), and
+then runs the demo deploy (`Dex` + DCO + demo manifests):
 
 The token needs valid pull images permission from GHCR for the user.
 
@@ -53,7 +53,7 @@ Login URL: `http://localhost:3000/login`
 Username: `admin`
 Password: `$GRAFANA_PASSWORD`
 
-## Local testing with Dex and DCO and upstream Keycloak
+## Local testing with `Dex` and DCO and upstream Keycloak
 
 ```sh
 make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
@@ -64,14 +64,14 @@ make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
   GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
 ```
 
-Port-forward Grafana and Dex:
+Port-forward Grafana and `Dex`:
 
 ```sh
 kubectl port-forward -n telemetry svc/grafana-service 3000:3000
 kubectl port-forward -n dex svc/dex 5556:5556
 ```
 
-Add dashboard and datasource:
+Add dashboards and data sources:
 
 ```sh
 kubectl apply -f test/manifests/datasource-loki.yaml
@@ -96,7 +96,7 @@ Besides the basic OIDC confidential client setup (client ID, secret,
 redirect URIs, and standard scopes like roles/groups/profile/email), the
 critical requirement is adding a Group Membership protocol mapper named
 "Group" that maps user groups to the "groups" claim in JWT tokens (with
-full path disabled and multivalued enabled). This enables tenant-based
+full path disabled and multi-valued enabled). This enables tenant-based
 organization mapping in Grafana. Optionally add an email mapper for user
 info, and session-based mappers (Client IP/ID/Host) for logging.
 
@@ -115,11 +115,11 @@ For example, tenant `tenant-a` expects groups like
 
 ## TODO
 
-- [ ] Build manifest YAML files in `test/manifests` via kustomize. Follow
+- [ ] Build manifest YAML files in `test/manifests` via Kustomize. Follow
   example from
   <https://github.com/stakater-ab/finops-operator/tree/feat-setup-e2e-test/config/mto-dependencies-operator>.
 - [ ] Use `$(KUSTOMIZE) build test/manifests | $(KUBECTL) apply -f -` in
-  makefile.
+  Makefile.
 - [ ] Migrate HTTP 404 handling to a typed NotFound error in the API
   client, and update all callers to rely on structured error matching
   instead of string inspection.

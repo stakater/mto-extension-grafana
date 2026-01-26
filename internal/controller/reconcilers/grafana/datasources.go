@@ -91,6 +91,10 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		orgLog.Info("begin tenant datasource sync")
 
 		for _, source := range datasources {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				orgLog.V(1).Info("skipping datasource due to scaffolding annotations", "resource", source.Name)
+				continue
+			}
 			orgLog.V(1).Info("processing datasource CR", "crName", source.Name, "baseUID", source.Spec.Datasource.UID, "baseType", source.Spec.Datasource.Type)
 
 			// Build model from CR

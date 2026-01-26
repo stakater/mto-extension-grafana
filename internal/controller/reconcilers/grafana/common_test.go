@@ -201,5 +201,65 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 				Expect(getPrimaryTenantNamespace(tc.tenant)).To(Equal(tc.expected))
 			}
 		})
+
+		It("should apply scaffolding annotation filters", func() {
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Scaffolding: extensionv1alpha1.ScaffoldingSpec{
+						Mode: extensionv1alpha1.ScaffoldingModeOnAnnotation,
+						Annotations: map[string]string{
+							"enable": defaultDisabledAnnotationKey,
+							"tenant": defaultTenantAnnotationKey,
+						},
+					},
+				},
+			}
+
+			By("allowing when no annotations set")
+			Expect(shouldSyncForTenant(ext, map[string]string{}, "tenant-a")).To(BeTrue())
+
+			By("blocking when disabled annotation is true")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultDisabledAnnotationKey: "true"}, "tenant-a")).To(BeFalse())
+
+			By("allowing when tenant allowlist includes tenant")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultTenantAnnotationKey: "tenant-a,tenant-b"}, "tenant-a")).To(BeTrue())
+
+			By("blocking when tenant allowlist excludes tenant")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultTenantAnnotationKey: "tenant-b"}, "tenant-a")).To(BeFalse())
+
+			By("blocking when tenant allowlist is present but empty")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultTenantAnnotationKey: "   "}, "tenant-a")).To(BeFalse())
+
+			By("disabled annotation takes precedence over tenant allowlist")
+			Expect(shouldSyncForTenant(
+				ext,
+				map[string]string{
+					defaultDisabledAnnotationKey: "true",
+					defaultTenantAnnotationKey:   "tenant-a,tenant-b",
+				},
+				"tenant-a",
+			)).To(BeFalse())
+		})
+
+		It("should respect custom scaffolding keys", func() {
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Scaffolding: extensionv1alpha1.ScaffoldingSpec{
+						Mode: extensionv1alpha1.ScaffoldingModeOnAnnotation,
+						Annotations: map[string]string{
+							"enable": "custom/disabled",
+							"tenant": "custom/tenant",
+						},
+					},
+				},
+			}
+
+			By("ignoring default keys when custom keys are set")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultDisabledAnnotationKey: "true"}, "tenant-a")).To(BeTrue())
+
+			By("using custom keys for deny/allow")
+			Expect(shouldSyncForTenant(ext, map[string]string{"custom/disabled": "true"}, "tenant-a")).To(BeFalse())
+			Expect(shouldSyncForTenant(ext, map[string]string{"custom/tenant": "tenant-a"}, "tenant-a")).To(BeTrue())
+		})
 	})
 })

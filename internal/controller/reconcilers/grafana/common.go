@@ -42,6 +42,68 @@ import (
 
 // ---- Helper functions ----
 
+const (
+	defaultDisabledAnnotationKey = "mto.grafana/disabled"
+	defaultTenantAnnotationKey   = "mto.grafana/tenant"
+)
+
+func resolveScaffoldingAnnotationKeys(ext *extensionv1alpha1.Grafana) (string, string) {
+	disabledKey := defaultDisabledAnnotationKey
+	tenantKey := defaultTenantAnnotationKey
+	if ext == nil {
+		return disabledKey, tenantKey
+	}
+	if val, ok := ext.Spec.Scaffolding.Annotations["enable"]; ok && trimStr(val) != "" {
+		disabledKey = val
+	}
+	if val, ok := ext.Spec.Scaffolding.Annotations["tenant"]; ok && trimStr(val) != "" {
+		tenantKey = val
+	}
+	return disabledKey, tenantKey
+}
+
+func parseTenantAllowList(raw string) map[string]struct{} {
+	allow := map[string]struct{}{}
+	for _, item := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	}) {
+		name := strings.ToLower(strings.TrimSpace(item))
+		if name == "" {
+			continue
+		}
+		allow[name] = struct{}{}
+	}
+	return allow
+}
+
+func shouldSyncForTenant(ext *extensionv1alpha1.Grafana, annotations map[string]string, tenantName string) bool {
+	if ext == nil {
+		return true
+	}
+	if ext.Spec.Scaffolding.Mode != extensionv1alpha1.ScaffoldingModeOnAnnotation {
+		return true
+	}
+	disabledKey, tenantKey := resolveScaffoldingAnnotationKeys(ext)
+	if disabledKey != "" {
+		if val, ok := annotations[disabledKey]; ok && strings.EqualFold(trimStr(val), "true") {
+			return false
+		}
+	}
+	if tenantKey == "" {
+		return true
+	}
+	raw, ok := annotations[tenantKey]
+	if !ok {
+		return true
+	}
+	allow := parseTenantAllowList(raw)
+	if len(allow) == 0 {
+		return false
+	}
+	_, ok = allow[strings.ToLower(tenantName)]
+	return ok
+}
+
 func getTenants(ctx context.Context, k8sClient client.Client) (*mto.TenantList, error) {
 	mtoList := &mto.TenantList{}
 	err := k8sClient.List(ctx, mtoList)

@@ -79,6 +79,10 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		}
 
 		for _, source := range dashboards {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
+				continue
+			}
 			folderUID, err := getFolderUID(ctx, r.client, source)
 			if err != nil {
 				vars.RecordTenantError(org.Name, err)

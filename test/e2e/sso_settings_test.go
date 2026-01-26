@@ -1,0 +1,511 @@
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	testutils "github.com/stakater-ab/mto-extension-grafana/test/utils"
+)
+
+const (
+	inlineExtFile = "test/manifests/grafana-extension-inline-e2e.yaml"
+	baseExtFile   = "test/manifests/grafana-extension.yaml"
+	tenantFile    = "test/manifests/tenant-a.yaml"
+	tenantName    = "tenant-a"
+	dexNamespace  = "dex"
+	dexService    = "dex"
+	dexPort       = 5556
+	grafanaPort   = 3000
+	adminsUser    = "tenant-a-admins-user"
+	ownersUser    = "tenant-a-owners-user"
+	userPassword  = "admin1234"
+	adminsUserMan = "test/dex/tenant-a-admins-user.yaml"
+	ownersUserMan = "test/dex/tenant-a-owners-user.yaml"
+	windowsOS     = "windows"
+)
+
+func applyManifest(relPath string) {
+	path, err := safeRepoRelative(relPath)
+	Expect(err).NotTo(HaveOccurred(), "cannot resolve %s", relPath)
+	out, err := exec.Command("kubectl", "apply", "-f", path).CombinedOutput()
+	Expect(err).NotTo(HaveOccurred(), "kubectl apply failed: %s", string(out))
+}
+
+func deleteManifest(relPath string) {
+	path, err := safeRepoRelative(relPath)
+	Expect(err).NotTo(HaveOccurred(), "cannot resolve %s", relPath)
+	_, _ = exec.Command("kubectl", "delete", "-f", path, "--ignore-not-found=true").CombinedOutput()
+}
+
+func orgByName(ctx context.Context, name string) (exists bool, id int, err error) {
+	orgs, err := api.GetAllOrganizations(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	for _, o := range orgs {
+		if o != nil && o.Name == name {
+			return true, o.Id, nil
+		}
+	}
+	return false, 0, nil
+}
+
+func setupInlineSsoAndTenant(k8sCli testutils.K8SClient) {
+	By("applying inline SSO Grafana Extension")
+	applyManifest(inlineExtFile)
+
+	By("applying Tenant manifest for org mapping")
+	applyManifest(tenantFile)
+
+	DeferCleanup(func() {
+		By("reverting Grafana Extension to base manifest")
+		applyManifest(baseExtFile)
+	})
+
+	DeferCleanup(func() {
+		By("deleting the Tenant")
+		_, _ = k8sCli.Delete("tenant", tenantName).Do()
+	})
+}
+
+type portForward struct {
+	cmd      *exec.Cmd
+	cancel   context.CancelFunc
+	drainWg  sync.WaitGroup
+	lastLogs bytes.Buffer
+}
+
+func startPortForward(namespace, resource string, localPort, remotePort int) (*portForward, error) {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
+	if err != nil {
+		return nil, fmt.Errorf("local port %d busy: %w", localPort, err)
+	}
+	_ = ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	args := []string{
+		"-n", namespace,
+		"port-forward",
+		resource,
+		fmt.Sprintf("%d:%d", localPort, remotePort),
+		"--address=127.0.0.1",
+	}
+	cmd := exec.CommandContext(ctx, "kubectl", args...)
+	if runtime.GOOS != windowsOS {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	pf := &portForward{cmd: cmd, cancel: cancel}
+	drain := func(r io.Reader) {
+		defer pf.drainWg.Done()
+		buf := make([]byte, 64*1024)
+		for {
+			n, readErr := r.Read(buf)
+			if n > 0 {
+				if pf.lastLogs.Len() > 4096 {
+					pf.lastLogs.Reset()
+				}
+				pf.lastLogs.Write(buf[:n])
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}
+
+	pf.drainWg.Add(2)
+	go drain(stdout)
+	go drain(stderr)
+	go func() { _ = cmd.Wait() }()
+
+	return pf, nil
+}
+
+func (p *portForward) stop() {
+	if p == nil {
+		return
+	}
+	if p.cancel != nil {
+		p.cancel()
+	}
+	if p.cmd != nil && p.cmd.Process != nil && runtime.GOOS != windowsOS {
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	} else if p.cmd != nil && p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	p.drainWg.Wait()
+	if p.cmd != nil {
+		_ = p.cmd.Wait()
+	}
+}
+
+func ensureDexPrereqs() {
+	if _, err := exec.Command("kubectl", "get", "crd", "localusers.auth.stakater.com").CombinedOutput(); err != nil {
+		Skip("Dex LocalUser CRD not found; skipping login-based test")
+	}
+	if _, err := exec.Command("kubectl", "get", "svc", "-n", dexNamespace, dexService).CombinedOutput(); err != nil {
+		Skip("Dex service not found; skipping login-based test")
+	}
+}
+
+func waitForHTTP(url string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(url)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 500 {
+				return nil
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return fmt.Errorf("timeout waiting for %s", url)
+}
+
+func resolveURL(base string, action string) string {
+	if strings.HasPrefix(action, "http://") || strings.HasPrefix(action, "https://") {
+		return action
+	}
+	return strings.TrimRight(base, "/") + action
+}
+
+func parseForm(body string, actionContains string) (string, string, error) {
+	reForm := regexp.MustCompile(`(?i)<form[^>]*action="([^"]+)"`)
+	reReq := regexp.MustCompile(`name="req"\s+value="([^"]+)"`)
+
+	actions := reForm.FindAllStringSubmatch(body, -1)
+	reqMatch := reReq.FindStringSubmatch(body)
+	req := ""
+	if len(reqMatch) > 1 {
+		req = reqMatch[1]
+	}
+	for _, match := range actions {
+		if len(match) < 2 {
+			continue
+		}
+		action := match[1]
+		if !strings.Contains(action, actionContains) {
+			continue
+		}
+		if req == "" {
+			if u, err := url.Parse(action); err == nil {
+				req = u.Query().Get("req")
+			}
+		}
+		return action, req, nil
+	}
+	return "", "", errors.New("form action not found")
+}
+
+func loginViaDex(client *http.Client, grafanaLoginURL, dexBaseURL, username, password string) error {
+	resp, err := client.Get(grafanaLoginURL)
+	if err != nil {
+		return err
+	}
+	bodyBytes, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	body := string(bodyBytes)
+
+	action, req, err := parseForm(body, "/auth/")
+	if err != nil {
+		return fmt.Errorf("dex login form not found: %w", err)
+	}
+
+	form := url.Values{}
+	form.Set("login", username)
+	form.Set("password", password)
+	if req != "" {
+		form.Set("req", req)
+	}
+
+	resp, err = client.PostForm(resolveURL(dexBaseURL, action), form)
+	if err != nil {
+		return err
+	}
+	bodyBytes, err = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	body = string(bodyBytes)
+
+	if strings.Contains(body, "approval") || strings.Contains(body, "/approval") {
+		approvalAction, approvalReq, err := parseForm(body, "/approval")
+		if err != nil {
+			return fmt.Errorf("dex approval form not found: %w", err)
+		}
+		approvalForm := url.Values{}
+		approvalForm.Set("approval", "approve")
+		if approvalReq != "" {
+			approvalForm.Set("req", approvalReq)
+		}
+		resp, err = client.PostForm(resolveURL(dexBaseURL, approvalAction), approvalForm)
+		if err != nil {
+			return err
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+
+	return nil
+}
+
+type grafanaUser struct {
+	OrgID int64 `json:"orgId"`
+}
+
+type grafanaOrg struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func getGrafanaUser(client *http.Client, baseURL string) (*grafanaUser, error) {
+	resp, err := client.Get(baseURL + "/api/user")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected /api/user status: %d", resp.StatusCode)
+	}
+	var user grafanaUser
+	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func getGrafanaOrg(client *http.Client, baseURL string) (*grafanaOrg, error) {
+	resp, err := client.Get(baseURL + "/api/org")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected /api/org status: %d", resp.StatusCode)
+	}
+	var org grafanaOrg
+	if err := json.NewDecoder(resp.Body).Decode(&org); err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
+func loginAndFetchOrg(baseURL, dexBaseURL, username, password string) (*grafanaOrg, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 10 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+
+	if err := loginViaDex(client, baseURL+"/login/generic_oauth", dexBaseURL, username, password); err != nil {
+		return nil, err
+	}
+	if _, err := getGrafanaUser(client, baseURL); err != nil {
+		return nil, err
+	}
+	return getGrafanaOrg(client, baseURL)
+}
+
+var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
+	var (
+		ctx    = context.Background()
+		k8sCli = testutils.NewK8SCli()
+		orgID  int64
+	)
+
+	BeforeAll(func() {
+		setupInlineSsoAndTenant(k8sCli)
+	})
+
+	It("configures orgMapping and roleAttributePath based on tenants", func() {
+		By("waiting for the Grafana org to be created")
+		Eventually(func(g Gomega) {
+			ok, id, err := orgByName(ctx, tenantName)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected org for tenant %q", tenantName)
+			orgID = int64(id)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		By("fetching SSO settings from Grafana")
+		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+		if err != nil {
+			errMsg := strings.ToLower(err.Error())
+			if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
+				Skip("Grafana SSO settings endpoint is not available in this environment")
+			}
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(settings).NotTo(BeNil())
+		Expect(settings.Settings).NotTo(BeNil())
+
+		orgMappingRaw, ok := settings.Settings["orgMapping"]
+		Expect(ok).To(BeTrue(), "orgMapping must be present in SSO settings")
+		orgMapping := fmt.Sprintf("%v", orgMappingRaw)
+
+		Expect(orgMapping).To(ContainSubstring(
+			fmt.Sprintf("tenant-%s-owners:%d:Admin", tenantName, orgID),
+		))
+		Expect(orgMapping).To(ContainSubstring(
+			fmt.Sprintf("tenant-%s-editors:%d:Editor", tenantName, orgID),
+		))
+		Expect(orgMapping).To(ContainSubstring(
+			fmt.Sprintf("tenant-%s-viewers:%d:Viewer", tenantName, orgID),
+		))
+
+		roleAttributeRaw, ok := settings.Settings["roleAttributePath"]
+		Expect(ok).To(BeTrue(), "roleAttributePath must be present in SSO settings")
+		roleAttributePath := fmt.Sprintf("%v", roleAttributeRaw)
+		Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'clusteradmin') && 'grafanaadmin'"))
+		Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'cluster-admin') && 'grafanaadmin'"))
+		Expect(roleAttributePath).To(ContainSubstring(
+			fmt.Sprintf("contains(join(' ', groups), 'tenant-%s-owners') && 'admin'", tenantName),
+		))
+		Expect(roleAttributePath).To(ContainSubstring(
+			fmt.Sprintf("contains(join(' ', groups), 'tenant-%s-editors') && 'editor'", tenantName),
+		))
+		Expect(roleAttributePath).To(ContainSubstring(
+			fmt.Sprintf("contains(join(' ', groups), 'tenant-%s-viewers') && 'viewer'", tenantName),
+		))
+		Expect(roleAttributePath).To(ContainSubstring("'None'"))
+	})
+
+	It("applies Dex-specific SSO endpoints", func() {
+		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+		if err != nil {
+			errMsg := strings.ToLower(err.Error())
+			if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
+				Skip("Grafana SSO settings endpoint is not available in this environment")
+			}
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(settings).NotTo(BeNil())
+		Expect(settings.Settings).NotTo(BeNil())
+
+		Expect(fmt.Sprintf("%v", settings.Settings["authUrl"])).To(Equal("http://localhost:5556/auth"))
+		Expect(fmt.Sprintf("%v", settings.Settings["tokenUrl"])).To(Equal("http://dex.dex.svc.cluster.local:5556/token"))
+		Expect(fmt.Sprintf("%v", settings.Settings["apiUrl"])).To(Equal("http://dex.dex.svc.cluster.local:5556/userinfo"))
+		Expect(fmt.Sprintf("%v", settings.Settings["orgAttributePath"])).To(Equal("groups"))
+	})
+
+	It("does not map tenant admin groups to org assignment", func() {
+		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+		if err != nil {
+			errMsg := strings.ToLower(err.Error())
+			if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
+				Skip("Grafana SSO settings endpoint is not available in this environment")
+			}
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(settings).NotTo(BeNil())
+		Expect(settings.Settings).NotTo(BeNil())
+
+		orgMappingRaw, ok := settings.Settings["orgMapping"]
+		Expect(ok).To(BeTrue(), "orgMapping must be present in SSO settings")
+		orgMapping := fmt.Sprintf("%v", orgMappingRaw)
+		Expect(orgMapping).NotTo(ContainSubstring("tenant-tenant-a-admins"))
+
+		roleAttributeRaw, ok := settings.Settings["roleAttributePath"]
+		Expect(ok).To(BeTrue(), "roleAttributePath must be present in SSO settings")
+		roleAttributePath := fmt.Sprintf("%v", roleAttributeRaw)
+		Expect(roleAttributePath).NotTo(ContainSubstring("tenant-tenant-a-admins"))
+	})
+
+	It("assigns org based on group naming during login", func() {
+		ensureDexPrereqs()
+
+		By("creating Dex local users with admin and owner groups")
+		applyManifest(adminsUserMan)
+		applyManifest(ownersUserMan)
+		DeferCleanup(func() {
+			deleteManifest(adminsUserMan)
+			deleteManifest(ownersUserMan)
+		})
+
+		By("starting port-forward for Dex and Grafana (login)")
+		dexPF, err := startPortForward(dexNamespace, "service/"+dexService, dexPort, dexPort)
+		if err != nil {
+			Skip(fmt.Sprintf("Dex port-forward unavailable: %v", err))
+		}
+		DeferCleanup(dexPF.stop)
+
+		grafanaPF, err := startPortForward(grafanaSvcNamespace, "service/"+grafanaSvcName, grafanaPort, grafanaSvcPort)
+		if err != nil {
+			Skip(fmt.Sprintf("Grafana port-forward unavailable: %v", err))
+		}
+		DeferCleanup(grafanaPF.stop)
+
+		if err := waitForHTTP("http://localhost:5556/.well-known/openid-configuration", 60*time.Second); err != nil {
+			Skip(fmt.Sprintf("Dex OIDC endpoint not reachable: %v", err))
+		}
+		if err := waitForHTTP("http://localhost:3000/login", 60*time.Second); err != nil {
+			Skip(fmt.Sprintf("Grafana login not reachable: %v", err))
+		}
+
+		By("ensuring tenant org exists")
+		Eventually(func(g Gomega) {
+			ok, id, e := orgByName(ctx, tenantName)
+			g.Expect(e).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected org for tenant %q", tenantName)
+			orgID = int64(id)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		By("logging in with admin-named group (should land in Main Org)")
+		adminOrg, err := loginAndFetchOrg("http://localhost:3000", "http://localhost:5556", adminsUser, userPassword)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(adminOrg).NotTo(BeNil())
+		Expect(adminOrg.Name).To(Equal("Main Org."))
+
+		By("logging in with owners group (should land in tenant org)")
+		ownerOrg, err := loginAndFetchOrg("http://localhost:3000", "http://localhost:5556", ownersUser, userPassword)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ownerOrg).NotTo(BeNil())
+		Expect(ownerOrg.ID).To(Equal(orgID))
+	})
+})

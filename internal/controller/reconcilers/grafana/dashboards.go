@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spyzhov/ajson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -78,8 +79,13 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		}
 
 		for _, source := range dashboards {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
+				continue
+			}
 			folderUID, err := getFolderUID(ctx, r.client, source)
 			if err != nil {
+				vars.RecordTenantError(org.Name, err)
 				return metav1.ConditionFalse, err
 			}
 
@@ -99,12 +105,14 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 					if _, err := r.apiClient.CreateFolderInOrg(ctx, org.OrgID64, payload); err != nil {
 						log.Error(err, "failed to create folder in Grafana",
 							"orgID", org.OrgID64, "folderUID", folderUID)
+						vars.RecordTenantError(org.Name, err)
 						return metav1.ConditionFalse, err
 					}
 				} else {
 					// Some other error talking to Grafana
 					log.Error(err, "failed to get folder in Grafana",
 						"orgID", org.OrgID64, "folderUID", folderUID)
+					vars.RecordTenantError(org.Name, err)
 					return metav1.ConditionFalse, err
 				}
 			}
@@ -114,6 +122,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 
 			if err != nil {
 				log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
+				vars.RecordTenantError(org.Name, err)
 				return metav1.ConditionFalse, err
 			}
 
@@ -124,17 +133,20 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 				payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
 				if err != nil {
 					log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
+					vars.RecordTenantError(org.Name, err)
 					return metav1.ConditionFalse, err
 				}
 				if payload.Status != "success" {
 					e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
 					log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
+					vars.RecordTenantError(org.Name, e)
 					return metav1.ConditionFalse, e
 				}
 			}
 
 			foldersByOrg[org.OrgID64][folderUID] = struct{}{}
 		}
+		vars.MarkTenantSynced(org.Name, time.Now())
 	}
 
 	// later: apply permissions per org, per folder

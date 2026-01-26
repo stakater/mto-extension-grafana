@@ -150,18 +150,12 @@ else
 	go test $(PKGS) $(TEST_ARGS)
 endif
 
-# Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
-test-e2e:
+test-e2e: 
 	go test ./test/e2e/ $(TEST_ARGS)
 
-.PHONY: deploy
-deploy: manifests kustomize cluster load-image pull-secret install-dependencies install
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
-	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
-	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
-
-	@bash -ceu '\
+define rollout-controller-with-retry
+@bash -ceu '\
 	ns="$(OPERATOR_NS)"; \
 	dep="$(OPERATOR_NAME)-controller-manager"; \
 	echo ">>> Ensuring a fresh rollout (annotation bump)"; \
@@ -205,9 +199,22 @@ deploy: manifests kustomize cluster load-image pull-secret install-dependencies 
 	\
 	echo ">>> Deployment $$dep successfully rolled out and ready."; \
 	'
+endef
 
-.PHONY: demo-deploy
-demo-deploy: deploy dco-pull-secret install-dex install-dco
+.PHONY: deploy
+deploy: deploy-core deploy-demo
+
+.PHONY: deploy-core
+deploy-core: manifests kustomize cluster load-image pull-secret install-dependencies install
+	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/default && $(KUSTOMIZE) edit set namespace $(OPERATOR_NS)
+	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
+	$(call rollout-controller-with-retry)
+
+
+
+.PHONY: deploy-demo
+deploy-demo: dco-pull-secret install-dex install-dco
 	@echo "Demo deployment complete: operator + Dex + DCO."
 	@echo "Applying Dex demo configuration manifests..."
 	$(KUBECTL) apply -f test/dex/dex-keycloak-connector.yaml
@@ -222,6 +229,21 @@ demo-deploy: deploy dco-pull-secret install-dex install-dco
 		--for=condition=Ready \
 		--timeout=120s \
 		grafana.telemetry.tenantoperator.stakater.com/mto-extension-grafana
+	@echo "Waiting for Grafana deployment..."
+	@set -e; \
+	DEPLOY_NAME=""; \
+	for i in $$(seq 1 60); do \
+	  DEPLOY_NAME="$$($(KUBECTL) -n $(GRAFANA_NS) get deploy -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -E "^$(GRAFANA_NAME)$$|^$(GRAFANA_NAME)-deployment$$" | head -n 1 || true)"; \
+	  [ -n "$$DEPLOY_NAME" ] && break; \
+	  sleep 5; \
+	done; \
+	if [ -z "$$DEPLOY_NAME" ]; then \
+	  echo "Timed out waiting for Grafana deployment to be created in namespace '$(GRAFANA_NS)'."; \
+	  $(KUBECTL) -n $(GRAFANA_NS) get deploy -o wide || true; \
+	  exit 1; \
+	fi; \
+	$(KUBECTL) -n $(GRAFANA_NS) wait --for=condition=Available=True deployment/$$DEPLOY_NAME --timeout=300s; \
+	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$$DEPLOY_NAME --timeout=300s;
 
 ##@ Helm
 
@@ -584,10 +606,26 @@ install-grafana-instance:
 	@set -e; \
 	$(KUBECTL) get ns $(GRAFANA_NS) >/dev/null 2>&1 || $(KUBECTL) create ns $(GRAFANA_NS); \
 	$(KUBECTL) apply -n $(GRAFANA_NS) -f $(GRAFANA_CR_FILE); \
-	echo "Waiting for deployment $(GRAFANA_NAME)-deployment creation..."; \
-	$(KUBECTL) -n $(GRAFANA_NS) wait --for=create deployment/$(GRAFANA_NAME)-deployment --timeout=300s; \
-	echo "Waiting for deployment $(GRAFANA_NAME)-deployment Available..."; \
-	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$(GRAFANA_NAME)-deployment --timeout=300s; \
+	echo "Waiting for Grafana Operator to create a deployment..."; \
+	DEPLOY_NAME=""; \
+	for i in $$(seq 1 60); do \
+	  DEPLOY_NAME="$$($(KUBECTL) -n $(GRAFANA_NS) get deploy -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -E "^$(GRAFANA_NAME)$$|^$(GRAFANA_NAME)-deployment$$" | head -n 1 || true)"; \
+	  [ -n "$$DEPLOY_NAME" ] && break; \
+	  sleep 5; \
+	done; \
+	if [ -z "$$DEPLOY_NAME" ]; then \
+	  echo "Timed out waiting for Grafana deployment to be created in namespace '$(GRAFANA_NS)'."; \
+	  echo "Existing deployments:"; \
+	  $(KUBECTL) -n $(GRAFANA_NS) get deploy -o wide || true; \
+	  echo "Grafana CR describe:"; \
+	  $(KUBECTL) -n $(GRAFANA_NS) describe grafana "$(GRAFANA_NAME)" || true; \
+	  echo "Recent events:"; \
+	  $(KUBECTL) -n $(GRAFANA_NS) get events --sort-by=.lastTimestamp | tail -n 30 || true; \
+	  exit 1; \
+	fi; \
+	echo "Found Grafana deployment: $$DEPLOY_NAME"; \
+	$(KUBECTL) -n $(GRAFANA_NS) wait --for=condition=Available=True deployment/$$DEPLOY_NAME --timeout=300s; \
+	$(KUBECTL) -n $(GRAFANA_NS) rollout status deploy/$$DEPLOY_NAME --timeout=300s; \
 	echo "Grafana is ready."
 
 .PHONY: install-dex

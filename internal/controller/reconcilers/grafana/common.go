@@ -42,13 +42,91 @@ import (
 
 // ---- Helper functions ----
 
+const (
+	defaultDisabledAnnotationKey = "mto.grafana/disabled"
+	defaultTenantAnnotationKey   = "mto.grafana/tenant"
+)
+
+func resolveScaffoldingAnnotationKeys(ext *extensionv1alpha1.Grafana) (string, string) {
+	disabledKey := defaultDisabledAnnotationKey
+	tenantKey := defaultTenantAnnotationKey
+	if ext == nil {
+		return disabledKey, tenantKey
+	}
+	if val, ok := ext.Spec.Scaffolding.Annotations["enable"]; ok && trimStr(val) != "" {
+		disabledKey = val
+	}
+	if val, ok := ext.Spec.Scaffolding.Annotations["tenant"]; ok && trimStr(val) != "" {
+		tenantKey = val
+	}
+	return disabledKey, tenantKey
+}
+
+func parseTenantAllowList(raw string) map[string]struct{} {
+	allow := map[string]struct{}{}
+	for _, item := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	}) {
+		name := strings.ToLower(strings.TrimSpace(item))
+		if name == "" {
+			continue
+		}
+		allow[name] = struct{}{}
+	}
+	return allow
+}
+
+func shouldSyncForTenant(ext *extensionv1alpha1.Grafana, annotations map[string]string, tenantName string) bool {
+	if ext == nil {
+		return true
+	}
+	if ext.Spec.Scaffolding.Mode != extensionv1alpha1.ScaffoldingModeOnAnnotation {
+		return true
+	}
+	disabledKey, tenantKey := resolveScaffoldingAnnotationKeys(ext)
+	if disabledKey != "" {
+		if val, ok := annotations[disabledKey]; ok && strings.EqualFold(trimStr(val), "true") {
+			return false
+		}
+	}
+	if tenantKey == "" {
+		return true
+	}
+	raw, ok := annotations[tenantKey]
+	if !ok {
+		return true
+	}
+	allow := parseTenantAllowList(raw)
+	if len(allow) == 0 {
+		return false
+	}
+	_, ok = allow[strings.ToLower(tenantName)]
+	return ok
+}
+
 func getTenants(ctx context.Context, k8sClient client.Client) (*mto.TenantList, error) {
 	mtoList := &mto.TenantList{}
 	err := k8sClient.List(ctx, mtoList)
-	if err != nil || len(mtoList.Items) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	return mtoList, err
+	return mtoList, nil
+}
+
+func getPrimaryTenantNamespace(tenant mto.Tenant) string {
+	if len(tenant.Status.DeployedNamespaces) > 0 {
+		return tenant.Status.DeployedNamespaces[0]
+	}
+	if tenant.Spec.Namespaces == nil {
+		return ""
+	}
+	if len(tenant.Spec.Namespaces.WithoutTenantPrefix) > 0 {
+		return string(tenant.Spec.Namespaces.WithoutTenantPrefix[0])
+	}
+	if len(tenant.Spec.Namespaces.WithTenantPrefix) > 0 {
+		return fmt.Sprintf("%s-%s", tenant.Name, tenant.Spec.Namespaces.WithTenantPrefix[0])
+	}
+	return ""
 }
 
 func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, grafana *grafanav1beta1.Grafana) error {

@@ -22,8 +22,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	common "github.com/stakater-ab/tenant-operator/api/common"
+	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 
 	//logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -143,6 +147,119 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 				Expect(trimStr(input)).Should(Equal(expected))
 				Expect(trimBytes([]byte(input))).Should(Equal(expected))
 			}
+		})
+
+		It("should resolve tenant namespaces", func() {
+			cases := []struct {
+				name     string
+				tenant   mto.Tenant
+				expected string
+			}{
+				{
+					name: "uses deployed namespaces",
+					tenant: mto.Tenant{
+						ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"},
+						Status: mto.TenantStatus{
+							DeployedNamespaces: []string{"tenant-a-ns"},
+						},
+					},
+					expected: "tenant-a-ns",
+				},
+				{
+					name: "uses without tenant prefix",
+					tenant: mto.Tenant{
+						ObjectMeta: metav1.ObjectMeta{Name: "tenant-b"},
+						Spec: mto.TenantSpec{
+							Namespaces: &mto.Namespaces{
+								WithoutTenantPrefix: []common.Namespace{"ns-b"},
+							},
+						},
+					},
+					expected: "ns-b",
+				},
+				{
+					name: "uses with tenant prefix",
+					tenant: mto.Tenant{
+						ObjectMeta: metav1.ObjectMeta{Name: "tenant-c"},
+						Spec: mto.TenantSpec{
+							Namespaces: &mto.Namespaces{
+								WithTenantPrefix: []common.Namespace{"ns-c"},
+							},
+						},
+					},
+					expected: "tenant-c-ns-c",
+				},
+				{
+					name:     "no namespaces",
+					tenant:   mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "tenant-d"}},
+					expected: "",
+				},
+			}
+
+			for _, tc := range cases {
+				By(tc.name)
+				Expect(getPrimaryTenantNamespace(tc.tenant)).To(Equal(tc.expected))
+			}
+		})
+
+		It("should apply scaffolding annotation filters", func() {
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Scaffolding: extensionv1alpha1.ScaffoldingSpec{
+						Mode: extensionv1alpha1.ScaffoldingModeOnAnnotation,
+						Annotations: map[string]string{
+							"enable": defaultDisabledAnnotationKey,
+							"tenant": defaultTenantAnnotationKey,
+						},
+					},
+				},
+			}
+
+			By("allowing when no annotations set")
+			Expect(shouldSyncForTenant(ext, map[string]string{}, "tenant-a")).To(BeTrue())
+
+			By("blocking when disabled annotation is true")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultDisabledAnnotationKey: "true"}, "tenant-a")).To(BeFalse())
+
+			By("allowing when tenant allowlist includes tenant")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultTenantAnnotationKey: "tenant-a,tenant-b"}, "tenant-a")).To(BeTrue())
+
+			By("blocking when tenant allowlist excludes tenant")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultTenantAnnotationKey: "tenant-b"}, "tenant-a")).To(BeFalse())
+
+			By("blocking when tenant allowlist is present but empty")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultTenantAnnotationKey: "   "}, "tenant-a")).To(BeFalse())
+
+			By("disabled annotation takes precedence over tenant allowlist")
+			Expect(shouldSyncForTenant(
+				ext,
+				map[string]string{
+					defaultDisabledAnnotationKey: "true",
+					defaultTenantAnnotationKey:   "tenant-a,tenant-b",
+				},
+				"tenant-a",
+			)).To(BeFalse())
+		})
+
+		It("should respect custom scaffolding keys", func() {
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Scaffolding: extensionv1alpha1.ScaffoldingSpec{
+						Mode: extensionv1alpha1.ScaffoldingModeOnAnnotation,
+						Annotations: map[string]string{
+							"enable": "custom/disabled",
+							"tenant": "custom/tenant",
+						},
+					},
+				},
+			}
+
+			By("ignoring default keys when custom keys are set")
+			Expect(shouldSyncForTenant(ext, map[string]string{defaultDisabledAnnotationKey: "true"}, "tenant-a")).To(BeTrue())
+
+			By("using custom keys for deny/allow")
+			Expect(shouldSyncForTenant(ext, map[string]string{"custom/disabled": "true"}, "tenant-a")).To(BeFalse())
+			Expect(shouldSyncForTenant(ext, map[string]string{"custom/tenant": "tenant-a"}, "tenant-a")).To(BeTrue())
 		})
 	})
 })

@@ -1,101 +1,127 @@
 # Tenant Operator Grafana Extension
+
 Tenant Operator Grafana Extension
 
-### Implementation Details
-
-#### allowCrossNamespaceImport 
-
-Datasources are only synchronized if their GrafanaDatasource resource includes spec.allowCrossNamespaceImport: true; this opt-in flag permits cross-namespace synchronization, and any datasource without it will be ignored by the operator.
-
-### E2E tests
-
+## E2E tests with Dex and DCO and upstream Keycloak
 To run E2E tests locally, follow these steps.
 
-```
+```sh
 make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
 ```
 
+```sh
+make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
+  GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
 ```
-make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
-```
+
+`deploy` installs CRDs, creates the GHCR pull secret, loads the image into Kind,
+installs the Tenant CRD, Prometheus Operator, cert-manager, Grafana Operator,
+and a Grafana instance, deploys the controller (with rollout diagnostics), and
+then runs the demo deploy (Dex + DCO + demo manifests):
 
 The token needs valid pull images permission from GHCR for the user.
 
 `make test-e2e`
 
-### Local testing
+## Local testing
 
 `make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev`
 
-`make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx`
+`make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
+GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx`
 
-```
+```sh
 kubectl apply -f test/manifests/grafana-extension.yaml
-
 kubectl apply -f test/manifests/tenant.yaml
-
 kubectl apply -f test/manifests/datasource-loki.yaml
-
 kubectl apply -f test/manifests/dashboard-loki.yaml
-
 ```
 
-#### Log in to Grafana
+### Log in to Grafana
 
 `kubectl port-forward svc/grafana-service -n telemetry 3000:3000`
 
+```sh
+export GRAFANA_PASSWORD=$(
+  kubectl get secret grafana-admin-credentials -n telemetry \
+    -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -D
+)
 ```
-export GRAFANA_PASSWORD=$(kubectl get secret grafana-admin-credentials -n telemetry -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -D)
-```
 
-http://localhost:3000/login
+Login URL: `http://localhost:3000/login`
 
-username: admin
-password: $GRAFANA_PASSWORD
+Username: `admin`
+Password: `$GRAFANA_PASSWORD`
 
-### Local testing with Dex and Dco and upstream Keycloak
+## Local testing with Dex and DCO and upstream Keycloak
 
-```
+```sh
 make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
 ```
 
-```
-make demo-deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
+```sh
+make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev" \
+  GHCR_USERNAME=<YOUR_USERNAME> GHCR_TOKEN=ghp_xxxxx
 ```
 
-(!) Note, the deployment of mto-extension instance times out, never reaching a ready state.
-Confirm with `kubectl get pods -A` that everything is up and running.
+Port-forward Grafana and Dex:
 
-port-forward Grafana and Dex:
-```
+```sh
 kubectl port-forward -n telemetry svc/grafana-service 3000:3000
 kubectl port-forward -n dex svc/dex 5556:5556
 ```
 
-add dashboard and datasource:
-```
+Add dashboard and datasource:
+
+```sh
 kubectl apply -f test/manifests/datasource-loki.yaml
 kubectl apply -f test/manifests/dashboard-loki.yaml
 ```
 
-add tenants:
-```
+Add tenants:
+
+```sh
 kubectl apply -f test/manifests/tenant-a.yaml
 kubectl apply -f test/manifests/tenant-b.yaml
 ```
 
-the external keycloak used is here:
-https://mto-demo-keycloak.apps.xy1462m7s.stakater.cloud/admin/master/console/#/mto/users
-ask for credentials.
+External Keycloak console:
+`https://mto-demo-keycloak.apps.xy1462m7s.stakater.cloud/admin/master/console/#/mto/users`
 
-Issue:
-Users are assigned to Main org, even though the mapping done by the operator seems correct, and matching with the token claim from Keycloak.
-Possible limitation in Grafana, such as discussed here for example: https://community.grafana.com/t/cannot-map-a-generic-oauth-user-to-an-organization/125852/2
+Ask for credentials.
 
+### Keycloak requirements
 
-### TODO
+Besides the basic OIDC confidential client setup (client ID, secret,
+redirect URIs, and standard scopes like roles/groups/profile/email), the
+critical requirement is adding a Group Membership protocol mapper named
+"Group" that maps user groups to the "groups" claim in JWT tokens (with
+full path disabled and multivalued enabled). This enables tenant-based
+organization mapping in Grafana. Optionally add an email mapper for user
+info, and session-based mappers (Client IP/ID/Host) for logging.
 
-- [ ] Build manifest YAML files in test/manifests via kustomize. Follow example from [FinOps Dependencies Manifests](https://github.com/stakater-ab/finops-operator/tree/feat-setup-e2e-test/config/mto-dependencies-operator)
-    * Use `$(KUSTOMIZE) build test/manifests | $(KUBECTL) apply -f -` in makefile
-- [ ] Migrate HTTP 404 handling to a typed NotFound error in the API client, and update all callers to rely on structured error matching instead of string inspection.
-- [ ] Look over mappings of SSO settings in grafanaconfig.go. SsoInlineSpec contains values that are not used in actual mapping.
+### Group name mapping
+
+Grafana org mapping depends on group names matching `tenantRoleMapping`
+patterns. The default patterns are:
+
+- `tenant-{{ .Tenant }}-owners`
+- `tenant-{{ .Tenant }}-editors`
+- `tenant-{{ .Tenant }}-viewers`
+
+For example, tenant `tenant-a` expects groups like
+`tenant-tenant-a-owners`, `tenant-tenant-a-editors`, and
+`tenant-tenant-a-viewers`.
+
+## TODO
+
+- [ ] Build manifest YAML files in `test/manifests` via kustomize. Follow
+  example from
+  <https://github.com/stakater-ab/finops-operator/tree/feat-setup-e2e-test/config/mto-dependencies-operator>.
+- [ ] Use `$(KUSTOMIZE) build test/manifests | $(KUBECTL) apply -f -` in
+  makefile.
+- [ ] Migrate HTTP 404 handling to a typed NotFound error in the API
+  client, and update all callers to rely on structured error matching
+  instead of string inspection.
+- [ ] Look over mappings of SSO settings in `grafanaconfig.go`.
+  `SsoInlineSpec` contains values that are not used in actual mapping.

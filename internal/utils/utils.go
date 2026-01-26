@@ -18,8 +18,10 @@ limitations under the License.
 package utils
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -36,6 +38,7 @@ import (
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
 // GetProjectDir will return the directory where the project is
@@ -274,15 +277,27 @@ func InstallGrafanaDatasources(k8sClient client.Client) error {
 		if err != nil {
 			return err
 		}
-		ds := &grafanav1beta1.GrafanaDatasource{}
-		err = yaml.Unmarshal(data, ds)
-		if err != nil {
-			return err
-		}
-		err = k8sClient.Create(context.TODO(), ds)
-		if err != nil {
-			log.Error(err, "failed to create Grafana datasource", "name", ds.Name)
-			return err
+		decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+		for {
+			ds := &grafanav1beta1.GrafanaDatasource{}
+			err = decoder.Decode(ds)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if ds.Kind == "" && ds.APIVersion == "" {
+				continue
+			}
+			if ds.Kind != "GrafanaDatasource" {
+				continue
+			}
+			err = k8sClient.Create(context.TODO(), ds)
+			if err != nil {
+				log.Error(err, "failed to create Grafana datasource", "name", ds.Name)
+				return err
+			}
 		}
 	}
 

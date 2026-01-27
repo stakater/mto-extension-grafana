@@ -253,4 +253,3 @@ For example, tenant `tenant-a` expects groups like `tenant-tenant-a-owners`,
 - `make deploy`: deploys full demo stack (see
   [Make deploy details](#make-deploy-details))
 - `make test-e2e`: runs the end-to-end tests
-

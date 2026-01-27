@@ -26,20 +26,4 @@ jobs:
       ENABLE_UNIT_TESTS: true
       ENABLE_STAKATER_AB_GIT_AUTH: true
       ENABLE_CHART_PUSH: true
-
-  push-new-tag:
-    name: Push New Tag
-    needs: push-operator
-    if: needs.push-operator.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Push Latest Tag
-        uses: anothrNick/github-tag-action@1.75.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.STAKATER_AB_REPOS }}
-          WITH_V: true
-          RELEASE_BRANCHES: main
-          DEFAULT_BUMP: patch
-          CUSTOM_TAG: v${{ needs.push-operator.outputs.version }}
+      TAGGING_STRATEGY: "commit-sha"

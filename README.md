@@ -224,7 +224,6 @@ The extension maps users to tenant-specific Grafana organizations based on IdP g
 - IdP (e.g., Keycloak) must issue tokens with a `groups` claim
 - The extension's `tenantRoleMapping` maps groups like `tenant-myapp-owners` to Grafana org roles
 
-
 ### SSO modes
 
 Configure SSO via `spec.sso.mode` in the Grafana CR:

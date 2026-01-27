@@ -9,21 +9,20 @@ multi-tenant behavior.
 <!-- vale off -->
 ## Table of contents
 
-- [Prerequisites](#prerequisites)
-- [Build and deploy locally](#build-and-deploy-locally)
-- [Log in to Grafana](#log-in-to-grafana)
-- [Local testing with Dex, DCO, and upstream Keycloak](#local-testing-with-dex-dco-and-upstream-keycloak)
-- [E2E tests with Dex, DCO, and upstream Keycloak](#e2e-tests-with-dex-dco-and-upstream-keycloak)
-- [Make deploy details](#make-deploy-details)
-- [Keycloak setup](#keycloak-setup)
-  - [Expectations and customization](#expectations-and-customization)
-  - [External Keycloak console](#external-keycloak-console)
-  - [Keycloak requirements](#keycloak-requirements)
-  - [Group name mapping](#group-name-mapping)
-- [Useful repository locations](#useful-repository-locations)
-- [Common make targets](#common-make-targets)
+    - [Prerequisites](#prerequisites)
+    - [Build and deploy locally](#build-and-deploy-locally)
+    - [Log in to Grafana](#log-in-to-grafana)
+    - [Local testing with Dex, DCO, and upstream Keycloak](#local-testing-with-dex-dco-and-upstream-keycloak)
+    - [E2E tests with Dex, DCO, and upstream Keycloak](#e2e-tests-with-dex-dco-and-upstream-keycloak)
+    - [Make deploy details](#make-deploy-details)
+    - [Keycloak setup](#keycloak-setup)
+      - [Expectations and customization](#expectations-and-customization)
+      - [External Keycloak console](#external-keycloak-console)
+      - [Keycloak requirements](#keycloak-requirements)
+      - [Group name mapping](#group-name-mapping)
+    - [Useful repository locations](#useful-repository-locations)
+    - [Common make targets](#common-make-targets)
 <!-- vale on -->
-
 
 ## Prerequisites
 
@@ -58,6 +57,9 @@ Optional but helpful:
 ## Build and deploy locally
 
 1. Build the controller image locally:
+
+   
+
    ```sh
    make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
    ```
@@ -65,6 +67,9 @@ Optional but helpful:
      - Builds the controller image locally.
      - Tags it as `ghcr.io/stakater/mto-extension-grafana:dev`.
 1. Deploy the core stack to Kind:
+
+   
+
    ```sh
    make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev"
    ```
@@ -74,6 +79,9 @@ Optional but helpful:
      - Loads the local image into Kind.
      - Deploys the controller and a `Grafana` instance.
 1. Apply sample manifests:
+
+   
+
    ```sh
    kubectl apply -f test/manifests/grafana-extension.yaml
    kubectl apply -f test/manifests/tenant.yaml
@@ -161,6 +169,7 @@ Run the full demo stack plus tests:
 See [E2E suite coverage](test/e2e/README.md) for what the E2E suite covers and its assumptions.
 
 Notes:
+
 - The GHCR token must have permission to pull images.
 - `Keycloak` requirements: see [the setup section](#keycloak-setup).
 

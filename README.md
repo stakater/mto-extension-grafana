@@ -9,19 +9,20 @@ multi-tenant behavior.
 <!-- vale off -->
 ## Table of contents
 
-    - [Prerequisites](#prerequisites)
-    - [Build and deploy locally](#build-and-deploy-locally)
-    - [Log in to Grafana](#log-in-to-grafana)
-    - [Local testing with Dex, DCO, and upstream Keycloak](#local-testing-with-dex-dco-and-upstream-keycloak)
-    - [E2E tests with Dex, DCO, and upstream Keycloak](#e2e-tests-with-dex-dco-and-upstream-keycloak)
-    - [Make deploy details](#make-deploy-details)
-    - [Keycloak setup](#keycloak-setup)
-      - [Expectations and customization](#expectations-and-customization)
-      - [External Keycloak console](#external-keycloak-console)
-      - [Keycloak requirements](#keycloak-requirements)
-      - [Group name mapping](#group-name-mapping)
-    - [Useful repository locations](#useful-repository-locations)
-    - [Common make targets](#common-make-targets)
+- [Prerequisites](#prerequisites)
+- [Build and deploy locally](#build-and-deploy-locally)
+- [Log in to Grafana](#log-in-to-grafana)
+- [Local testing with Dex, DCO, and upstream Keycloak](#local-testing-with-dex-dco-and-upstream-keycloak)
+- [E2E tests with Dex, DCO, and upstream Keycloak](#e2e-tests-with-dex-dco-and-upstream-keycloak)
+- [Make deploy details](#make-deploy-details)
+- [Keycloak setup](#keycloak-setup)
+    - [Why the MTO extension uses Keycloak](#why-the-mto-extension-uses-keycloak)
+    - [Expectations and customization](#expectations-and-customization)
+    - [External Keycloak console](#external-keycloak-console)
+    - [Keycloak requirements](#keycloak-requirements)
+    - [Group name mapping](#group-name-mapping)
+- [Useful repository locations](#useful-repository-locations)
+- [Common make targets](#common-make-targets)
 <!-- vale on -->
 
 ## Prerequisites
@@ -175,16 +176,46 @@ Notes:
 
 ## Make deploy details
 
-`make deploy` installs:
+<!-- vale off -->
+`make deploy` runs two phases: **deploy-core** then **deploy-demo**.
 
-- `Grafana` Extension custom resource definitions and controller.
-- The Tenant custom resource definition, Prometheus Operator, cert-manager, `Grafana` Operator, and a
-  `Grafana` instance.
-- A GHCR pull secret and the controller image (loaded into Kind).
-- `Dex` + DCO and demo manifests used by the tests.
+### Phase 1: deploy-core
+
+This phase ensures a Kind cluster exists, loads the controller image (if built locally), creates a GHCR pull secret in the operator namespace, installs runtime dependencies, then installs the extension and controller:
+
+1. **Cluster** – Creates or updates a Kind cluster via the Stakater `setup-kind-cluster.sh` script (driven by `make cluster`).
+1. **Load image** – If the image given by `IMG` exists locally, it is loaded into Kind; otherwise the cluster will pull from the registry.
+1. **Pull secret** – Creates a `saap-dockerconfigjson` secret in the operator namespace so the cluster can pull from GHCR.
+1. **Dependencies** – Installs, in order:
+   - Tenant CRD (`hack/e2e/tenant-crd.yaml`)
+   - Prometheus Operator (bundle YAML)
+   - cert-manager (bundle YAML)
+   - Grafana Operator (Helm, from Grafana’s Helm repo)
+   - A `Grafana` instance in the `telemetry` namespace (from `test/manifests/grafana.yaml`)
+1. **Extension CRDs** – Applies the Grafana Extension CRDs from `config/crd` and waits for them to be established.
+1. **Controller** – Builds manifests from `config/default` with the selected `IMG` and namespace, applies them, and waits for the controller deployment to roll out.
+
+### Phase 2: deploy-demo
+
+This phase adds SSO and the demo Grafana instance used by E2E tests:
+
+1. **DCO pull secret** – Creates a GHCR pull secret in the `dex` namespace for Dex Config Operator (DCO).
+1. **Dex** – Installs Dex via Helm (`helm/dex/values.yaml`) into the `dex` namespace.
+1. **DCO** – Installs Dex Config Operator from `ghcr.io/stakater/charts/dex-config-operator` into the `dex` namespace.
+1. **Demo manifests** – Applies Dex–Keycloak connector, Dex–Grafana client, Dex config, and the mto-extension-grafana demo instance (`test/manifests/grafana-ext-inline-demo.yaml`).
+1. **Wait** – Waits for the `mto-extension-grafana` Grafana instance to become Ready and for the Grafana deployment in `telemetry` to be available.
+
+Together, these steps give you the Grafana Extension controller, a Kind cluster with Prometheus Operator, cert-manager, Grafana Operator, a Grafana instance, Dex, DCO, and the demo Grafana instance used by the E2E suite.
+<!-- vale on -->
 
 <!-- vale off -->
 ## Keycloak setup
+
+### Why the MTO extension uses Keycloak
+
+The extension creates Grafana organizations per tenant and assigns users to those orgs based on **group membership in the identity provider**. It does not perform authentication itself: Grafana is wired to Dex for OIDC, and Dex is wired to an upstream IdP. That IdP must issue tokens that include a `groups` claim so the extension’s `tenantRoleMapping` can map users into the correct tenant orgs (e.g. `tenant-tenant-a-owners`, `tenant-tenant-a-editors`).
+
+In this repository’s demo and E2E setup, **Keycloak** is that upstream IdP. The extension “uses” Keycloak only indirectly: Keycloak holds users and groups, Dex reads them via OIDC and passes a `groups` claim to Grafana, and the extension’s reconciliation logic (and Grafana’s org/role handling) relies on those groups to place users in the right tenant orgs. Keycloak is used because it supports realms, confidential OIDC clients, and group mappers out of the box, so the full flow—IdP → Dex → Grafana → extension-driven org/role mapping—can be validated locally and in E2E. 
 <!-- vale on -->
 
 ### Expectations and customization

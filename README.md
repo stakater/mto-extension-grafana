@@ -58,29 +58,25 @@ Optional but helpful:
 
 1. Build the controller image locally:
 
-   
-
    ```sh
    make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
    ```
+
    What it does:
      - Builds the controller image locally.
      - Tags it as `ghcr.io/stakater/mto-extension-grafana:dev`.
 1. Deploy the core stack to Kind:
 
-   
-
    ```sh
    make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev"
    ```
+
    What it does:
      - Installs custom resource definitions and core dependencies.
      - Creates the GHCR pull secret in the cluster.
      - Loads the local image into Kind.
      - Deploys the controller and a `Grafana` instance.
 1. Apply sample manifests:
-
-   
 
    ```sh
    kubectl apply -f test/manifests/grafana-extension.yaml
@@ -120,6 +116,7 @@ Use this section to validate SSO and tenant mapping locally.
    ```sh
    make deploy
    ```
+
 1. Ensure `Keycloak` is reachable and configured with the required OIDC client
    and group mappings (see [the setup section](#keycloak-setup)).
 1. Port-forward `Grafana` and `Dex`:
@@ -128,6 +125,7 @@ Use this section to validate SSO and tenant mapping locally.
    kubectl port-forward -n telemetry svc/grafana-service 3000:3000
    kubectl port-forward -n dex svc/dex 5556:5556
    ```
+
 1. Apply test data:
 
    ```sh
@@ -154,11 +152,13 @@ Run the full demo stack plus tests:
    ```sh
    make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
    ```
+
 1. Deploy the full demo stack:
 
    ```sh
    make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev"
    ```
+
    See [Make deploy details](#make-deploy-details) for what this installs.
 1. Run the E2E tests:
 
@@ -253,3 +253,4 @@ For example, tenant `tenant-a` expects groups like `tenant-tenant-a-owners`,
 - `make deploy`: deploys full demo stack (see
   [Make deploy details](#make-deploy-details))
 - `make test-e2e`: runs the end-to-end tests
+

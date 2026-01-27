@@ -29,10 +29,10 @@ multi-tenant behavior.
 
 `make` does not install system tools. You need these installed on your machine:
 
-- `go` (used to bootstrap tools into `./bin`)
-- `docker` (builds images and runs Kind)
-- `kubectl` (applies manifests and inspects the cluster)
-- `make` (runs the repository automation targets)
+    - `go` (used to bootstrap tools into `./bin`)
+    - `docker` (builds images and runs Kind)
+    - `kubectl` (applies manifests and inspects the cluster)
+    - `make` (runs the repository automation targets)
 
 These are bootstrapped into `./bin` by the `Makefile` when needed:
 
@@ -43,12 +43,13 @@ Optional but helpful:
 
 - `helm` (for debugging charts under `helm/`)
 
-#### GHCR credentials
+### GHCR credentials
 
 1. Create a GHCR token with `read:packages` (and `write:packages` if you plan to
    push). This is needed to pull images from GHCR.
-2. Export these environment variables (used by `make deploy*` and the
+1. Export these environment variables (used by `make deploy*` and the
    `make deploy` details section below):
+
    ```sh
    export GHCR_USERNAME=<YOUR_USERNAME>
    export GHCR_TOKEN=ghp_xxxxx
@@ -61,18 +62,18 @@ Optional but helpful:
    make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
    ```
    What it does:
-   - Builds the controller image locally.
-   - Tags it as `ghcr.io/stakater/mto-extension-grafana:dev`.
-2. Deploy the core stack to Kind:
+     - Builds the controller image locally.
+     - Tags it as `ghcr.io/stakater/mto-extension-grafana:dev`.
+1. Deploy the core stack to Kind:
    ```sh
    make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev"
    ```
    What it does:
-  - Installs custom resource definitions and core dependencies.
-   - Creates the GHCR pull secret in the cluster.
-   - Loads the local image into Kind.
-  - Deploys the controller and a `Grafana` instance.
-3. Apply sample manifests:
+     - Installs custom resource definitions and core dependencies.
+     - Creates the GHCR pull secret in the cluster.
+     - Loads the local image into Kind.
+     - Deploys the controller and a `Grafana` instance.
+1. Apply sample manifests:
    ```sh
    kubectl apply -f test/manifests/grafana-extension.yaml
    kubectl apply -f test/manifests/tenant.yaml
@@ -107,17 +108,20 @@ Use this section to validate SSO and tenant mapping locally.
 
 1. Deploy the demo stack (installs `Dex`, DCO, and `Grafana`). See
    [Make deploy details](#make-deploy-details).
+
    ```sh
    make deploy
    ```
-2. Ensure `Keycloak` is reachable and configured with the required OIDC client
+1. Ensure `Keycloak` is reachable and configured with the required OIDC client
    and group mappings (see [the setup section](#keycloak-setup)).
-3. Port-forward `Grafana` and `Dex`:
+1. Port-forward `Grafana` and `Dex`:
+
    ```sh
    kubectl port-forward -n telemetry svc/grafana-service 3000:3000
    kubectl port-forward -n dex svc/dex 5556:5556
    ```
-4. Apply test data:
+1. Apply test data:
+
    ```sh
    kubectl apply -f test/manifests/datasource-loki.yaml
    kubectl apply -f test/manifests/dashboard-loki.yaml
@@ -138,15 +142,18 @@ Expected results:
 Run the full demo stack plus tests:
 
 1. Build the controller image locally:
+
    ```sh
    make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
    ```
-2. Deploy the full demo stack:
+1. Deploy the full demo stack:
+
    ```sh
    make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev"
    ```
    See [Make deploy details](#make-deploy-details) for what this installs.
-3. Run the E2E tests:
+1. Run the E2E tests:
+
    ```sh
    make test-e2e
    ```

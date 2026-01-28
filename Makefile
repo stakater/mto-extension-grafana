@@ -270,9 +270,9 @@ download-helm-mk: ## Download remote makefile into makefiles/helm.mk (only if mi
 
 
 .PHONY: helm-release
-helm-release: manifests kustomize helmify-bin yq download-helm-mk ## Download remote helm.mk and run its helm-package target
+helm-release: manifests kustomize helmify-bin yq download-helm-mk ## Download remote helm.mk and run its helm-release target
 	@echo "Invoking downloaded helm makefile: $(HELM_MK)"
-	PATH="$(LOCALBIN):$$PATH" $(MAKE) -f $(HELM_MK) helm-package \
+	PATH="$(LOCALBIN):$$PATH" $(MAKE) -f $(HELM_MK) helm-release \
 		VERSION=$(VERSION) \
 		GIT_TAG=$(GIT_TAG) \
 		GIT_TOKEN=$(GHCR_TOKEN) \

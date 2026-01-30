@@ -1,0 +1,25 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mto-extension-grafana-grafana-editor-role
+  labels:
+  {{- include "mto-extension-grafana.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - telemetry.tenantoperator.stakater.com
+  resources:
+  - grafanas
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - telemetry.tenantoperator.stakater.com
+  resources:
+  - grafanas/status
+  verbs:
+  - get

@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -108,6 +109,196 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			By("removing the custom resource for the Kind Grafana Extension")
 			err = utils.UninstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetExtension().GetNamespacedName())
 			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
+	Context("buildRoleAttributePath", Label("reconciler"), Label("grafanaconfig"), Label("unit"), func() {
+		var r *GrafanaConfigReconciler
+
+		BeforeEach(func() {
+			r = &GrafanaConfigReconciler{}
+		})
+
+		It("should return empty string when RoleAttributeName is empty", func() {
+			ext := &extv1alpha1.Grafana{}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					RoleAttributeName: "",
+				},
+			}
+
+			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should only include cluster-admin patterns, not tenant patterns", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Admin: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "clusteradmin || cluster-admin",
+							GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+						},
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-owners",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-editors",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-viewers",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						Fallback: extv1alpha1.FallbackStrategyDeny,
+					},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					RoleAttributeName: "groups",
+				},
+			}
+
+			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+			By("including cluster-admin patterns")
+			Expect(result).To(ContainSubstring("clusteradmin"))
+			Expect(result).To(ContainSubstring("cluster-admin"))
+			Expect(result).To(ContainSubstring("grafanaadmin"))
+
+			By("NOT including tenant patterns")
+			Expect(result).NotTo(ContainSubstring("owners"))
+			Expect(result).NotTo(ContainSubstring("editors"))
+			Expect(result).NotTo(ContainSubstring("viewers"))
+			Expect(result).NotTo(ContainSubstring("tenant-"))
+		})
+
+		It("should handle multiple admin patterns with || separator", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Admin: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "clusteradmin || cluster-admin || super-admin",
+							GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+						},
+						Fallback: extv1alpha1.FallbackStrategyDeny,
+					},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					RoleAttributeName: "groups",
+				},
+			}
+
+			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+			Expect(result).To(ContainSubstring("clusteradmin"))
+			Expect(result).To(ContainSubstring("cluster-admin"))
+			Expect(result).To(ContainSubstring("super-admin"))
+			Expect(strings.Count(result, "grafanaadmin")).To(Equal(3))
+		})
+
+		It("should use join() for plural attribute names", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Admin: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "clusteradmin",
+							GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+						},
+						Fallback: extv1alpha1.FallbackStrategyDeny,
+					},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					RoleAttributeName: "groups",
+				},
+			}
+
+			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+			Expect(result).To(ContainSubstring("join(' ', groups)"))
+		})
+
+		It("should not use join() for singular attribute names", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Admin: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "clusteradmin",
+							GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+						},
+						Fallback: extv1alpha1.FallbackStrategyDeny,
+					},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					RoleAttributeName: "role",
+				},
+			}
+
+			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+			Expect(result).NotTo(ContainSubstring("join"))
+			Expect(result).To(ContainSubstring("contains(role,"))
+		})
+
+		DescribeTable("should include correct fallback role",
+			func(fallback extv1alpha1.FallbackStrategyType, expectedFallback string) {
+				ext := &extv1alpha1.Grafana{
+					Spec: extv1alpha1.GrafanaSpec{
+						TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+							Admin: extv1alpha1.TenantRoleMappingEntry{
+								Pattern:     "clusteradmin",
+								GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+							},
+							Fallback: fallback,
+						},
+					},
+				}
+				vars := &extv1alpha1.OperatorReconcileVars{
+					Idp: extv1alpha1.SsoInlineSpec{
+						RoleAttributeName: "groups",
+					},
+				}
+
+				result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+				Expect(result).To(HaveSuffix("|| '" + expectedFallback + "'"))
+			},
+			Entry("deny fallback returns None", extv1alpha1.FallbackStrategyDeny, "None"),
+			Entry("allow fallback returns Viewer", extv1alpha1.FallbackStrategyAllow, "Viewer"),
+			Entry("admin fallback returns Admin", extv1alpha1.FallbackStrategyAdmin, "Admin"),
+			Entry("editor fallback returns Editor", extv1alpha1.FallbackStrategyEditor, "Editor"),
+			Entry("viewer fallback returns Viewer", extv1alpha1.FallbackStrategyViewer, "Viewer"),
+		)
+
+		It("should return only fallback when no admin pattern is set", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Admin: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "",
+							GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+						},
+						Fallback: extv1alpha1.FallbackStrategyDeny,
+					},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					RoleAttributeName: "groups",
+				},
+			}
+
+			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+			Expect(result).To(Equal("'None'"))
 		})
 	})
 })

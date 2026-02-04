@@ -285,6 +285,12 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 	return strings.TrimSuffix(result, ",")
 }
 
+// buildRoleAttributePath builds the role_attribute_path for Grafana SSO settings.
+//
+// IMPORTANT: This function only handles cluster-admin patterns, NOT tenant-specific roles.
+// Tenant roles (owner/editor/viewer) are handled by orgMapping which specifies role per org.
+// Using roleAttributePath for tenant roles causes issues because Grafana takes the HIGHEST
+// of roleAttributePath and orgMapping roles, which breaks per-org role assignment.
 func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 	ctx context.Context,
 	ext *extv1alpha1.Grafana,
@@ -297,14 +303,6 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 		log.V(1).Info("RoleAttributeName is empty, skipping roleAttributePath build")
 		return ""
 	}
-
-	// Get tenants (same pattern as buildOrgAttributePath)
-	mtoList, err := getTenants(ctx, r.client)
-	if err != nil {
-		log.Error(err, "failed to get Tenant resources for roleAttributePath")
-		return ""
-	}
-	// If there are no tenants, we will still allow cluster-wide admin rules below.
 
 	// Build a single "contains(...) && 'role'" expression
 	buildExpr := func(pattern string, grafanaRole extv1alpha1.GrafanaRoleType) string {
@@ -358,39 +356,12 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 
 	var exprs []string
 
-	// 1) Cluster-wide admin patterns: use Admin.Pattern as-is (no tenant templating)
+	// Only cluster-wide admin patterns (no tenant templating).
+	// Tenant roles are handled by orgMapping which specifies role per org.
 	adminEntry := ext.Spec.TenantRoleMapping.Admin
 	exprs = append(exprs, looper(adminEntry.Pattern, adminEntry.GrafanaRole)...)
 
-	// 2) Tenant-dependent roles: owner/editor/viewer, with template expansion
-	for _, ten := range mtoList.Items {
-		ownerEntry := ext.Spec.TenantRoleMapping.Owner
-		editorEntry := ext.Spec.TenantRoleMapping.Editor
-		viewerEntry := ext.Spec.TenantRoleMapping.Viewer
-
-		if ownerEntry.Pattern != "" {
-			ownerPat := r.rolePatternTemplate(ten, "owner", ownerEntry)
-			if ownerPat != "" {
-				exprs = append(exprs, looper(ownerPat, ownerEntry.GrafanaRole)...)
-			}
-		}
-
-		if editorEntry.Pattern != "" {
-			editorPat := r.rolePatternTemplate(ten, "editor", editorEntry)
-			if editorPat != "" {
-				exprs = append(exprs, looper(editorPat, editorEntry.GrafanaRole)...)
-			}
-		}
-
-		if viewerEntry.Pattern != "" {
-			viewerPat := r.rolePatternTemplate(ten, "viewer", viewerEntry)
-			if viewerPat != "" {
-				exprs = append(exprs, looper(viewerPat, viewerEntry.GrafanaRole)...)
-			}
-		}
-	}
-
-	// 3) Fallback
+	// Fallback role for users who don't match any pattern
 	fallback := r.getFallbackRole(ext)
 
 	if len(exprs) == 0 {

@@ -25,6 +25,10 @@ multi-tenant Grafana organizations with SSO integration.
     - [Example configurations](#example-configurations)
     - [Make targets](#make-targets)
     - [Repository structure](#repository-structure)
+- [Troubleshooting](#troubleshooting)
+    - [SSO issues](#sso-issues)
+    - [Controller issues](#controller-issues)
+    - [Common issues](#common-issues)
 <!-- vale on -->
 
 ---
@@ -236,7 +240,18 @@ Configure SSO via `spec.sso.mode` in the Grafana CR:
 
 ### Group-to-role mapping
 
-The extension maps IdP groups to Grafana organization roles using configurable patterns.
+The extension maps IdP groups to Grafana organization roles using two Grafana SSO settings:
+
+| Setting | Purpose |
+|---------|---------|
+| `orgMapping` | Maps groups to specific orgs with roles: `group:orgID:role` |
+| `roleAttributePath` | JMESPath for cluster-admin detection only |
+
+**How roles are assigned:**
+
+1. `orgMapping` handles per-tenant role assignment (owner→Admin, editor→Editor, viewer→Viewer)
+2. `roleAttributePath` only detects cluster admins (returns `grafanaadmin` or `None`)
+3. Users get roles from `orgMapping` for each organization they belong to
 
 Default patterns use the format `tenant-{{ .Tenant }}-{{ .Role }}s`:
 
@@ -248,7 +263,31 @@ Default patterns use the format `tenant-{{ .Tenant }}-{{ .Role }}s`:
 
 **Example:** For tenant `myapp`, a user in group `tenant-myapp-editors` gets **Editor** role in the **myapp** organization.
 
-Cluster admins can be mapped separately using the `admin` role with pattern `clusteradmin || cluster-admin` (assigns GrafanaAdmin).
+**Cluster admins** are mapped using the `admin` role with pattern `clusteradmin || cluster-admin` (assigns GrafanaAdmin server-wide privileges).
+
+#### Role hierarchy
+
+```text
+GrafanaAdmin  (server-wide admin, access to all orgs)
+     │
+   Admin      (org-level, full control within org)
+     │
+   Editor     (org-level, can edit dashboards/alerts)
+     │
+   Viewer     (org-level, read-only access)
+     │
+   None       (no access, login denied if fallback=deny)
+```
+
+#### Multi-org role assignment
+
+Users can have different roles in different organizations based on their group membership:
+
+```text
+User with groups: [tenant-app1-owners, tenant-app2-editors]
+  → app1 org: Admin (from tenant-app1-owners)
+  → app2 org: Editor (from tenant-app2-editors)
+```
 
 ### Testing SSO locally
 
@@ -510,3 +549,89 @@ test/
   dex/                  # Dex configuration
 helm/                   # Helm value files for dependencies
 ```
+
+---
+
+## Troubleshooting
+
+### SSO issues
+
+#### Check current SSO settings
+
+```sh
+# Get Grafana pod
+kubectl get pods -n <grafana-namespace> -l app.kubernetes.io/name=grafana
+
+# Check SSO settings via API
+kubectl exec -n <grafana-namespace> <grafana-pod> -- \
+  wget -q -O - --header="Authorization: Basic $(echo -n admin:<password> | base64)" \
+  http://localhost:3000/api/v1/sso-settings/generic_oauth
+```
+
+#### Verify roleAttributePath
+
+Should only contain cluster-admin patterns:
+
+```text
+contains(join(' ', groups), 'clusteradmin') && 'grafanaadmin' || 'None'
+```
+
+Should NOT contain tenant-specific patterns (those are handled by orgMapping).
+
+#### Verify orgMapping
+
+Should contain entries for each tenant:
+
+```text
+tenant-myapp-owners:2:Admin,
+tenant-myapp-editors:2:Editor,
+tenant-myapp-viewers:2:Viewer
+```
+
+#### User gets wrong role
+
+If a user gets the same role in all orgs instead of per-org roles:
+
+1. Check that `roleAttributePath` doesn't include tenant patterns
+2. Verify `orgMapping` has correct `group:orgID:role` entries
+3. Check controller logs for SSO configuration errors
+
+```sh
+kubectl logs -n mto-extension-grafana-system \
+  deploy/mto-extension-grafana-controller-manager | grep -i sso
+```
+
+### Controller issues
+
+#### Extension not reconciling
+
+```sh
+# Check extension status
+kubectl get grafana -A
+kubectl describe grafana <name> -n mto-extension-grafana-system
+
+# Check for errors
+kubectl logs -n mto-extension-grafana-system \
+  deploy/mto-extension-grafana-controller-manager --tail=100 | grep -i error
+```
+
+#### Tenant orgs not created
+
+```sh
+# Verify tenants exist
+kubectl get tenants -A
+
+# Check Grafana orgs via API
+kubectl exec -n <grafana-namespace> <grafana-pod> -- \
+  wget -q -O - --header="Authorization: Basic $(echo -n admin:<password> | base64)" \
+  http://localhost:3000/api/orgs
+```
+
+### Common issues
+
+| Issue | Cause | Solution |
+|-------|-------|----------|
+| User can't login | `fallback: deny` and no matching groups | Add user to correct IdP groups or change fallback |
+| User is Admin everywhere | Tenant patterns in `roleAttributePath` | Upgrade to latest version (fixed in 0.0.3+) |
+| Dashboards not syncing | Missing annotations | Add `mto.grafana/tenant` annotation to dashboard |
+| SSO not working | Wrong issuer/callback URLs | Verify `authUrl`, `tokenUrl` match Dex/IdP config |

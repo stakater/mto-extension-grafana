@@ -2,6 +2,50 @@
 
 ## 1. How Loki Auth Works with Static Mode (Verified from Source Code)
 
+### Why Bearer Token Is Used
+
+In LokiStack static tenant mode, every client (Grafana reading logs, OTel Collector writing logs) must prove its identity. Loki uses OIDC for this. The flow:
+
+1. A Kubernetes ServiceAccount (e.g., `grafana-instance-sa`) gets a **projected token** — a short-lived JWT signed by the kube-apiserver
+2. The client sends this token as `Authorization: Bearer <token>` in every request to Loki
+3. Loki's gateway validates the JWT by checking its signature against the Kubernetes OIDC provider
+
+The token's `sub` claim contains the SA identity (e.g., `system:serviceaccount:otel-monitoring:grafana-instance-sa`). Loki matches this against its RBAC roleBindings to decide access.
+
+```
+Client (Grafana/Collector)
+  |
+  |  Authorization: Bearer <projected-sa-token>
+  |  X-Scope-OrgID: otel-grafana-demo-1
+  v
+Loki Gateway
+  |
+  |  1. Extract Bearer token
+  |  2. Validate JWT via OIDC discovery
+  |  3. Check sub claim against RBAC roles
+  |  4. Forward to Loki backend if authorized
+  v
+Loki Backend (read/write logs)
+```
+
+### How 2 Certs Get Involved
+
+When the gateway validates the Bearer token, it makes **two HTTPS calls** to two different hosts:
+
+```
+Step 1 - OIDC Discovery:
+  GET https://kubernetes.default.svc/.well-known/openid-configuration
+  TLS cert signed by: service-network-signer CA
+  Needs: service-network-signer in trust pool
+
+Step 2 - Fetch JWKS (signing keys):
+  GET https://api.ocpinfra01.csni.se:6443/openid/v1/jwks
+  TLS cert signed by: CSNCA10-CA
+  Needs: CSNCA10-CA in trust pool
+```
+
+The gateway needs **both CAs** in its trust pool to complete token validation. But it can only load one (see Root Cause below).
+
 ### Why Two Different Hosts Need Two Different CAs
 
 This is not a design choice. It's how Kubernetes OIDC works.

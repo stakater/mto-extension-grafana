@@ -630,16 +630,99 @@ spec:
       roleBindings: [...]
 ```
 
-### What Changes Outside LokiStack
+### What Changes Outside LokiStack (Verified on Cluster)
 
-| Where | What | Change |
-|-------|------|--------|
-| **GrafanaDatasource CR** | `url` field | Change from `https://loki-gateway-http.loki-instance.svc:8080/api/logs/v1/...` to `https://mto-loki-gateway.loki-instance.svc:8080/api/logs/v1/...` |
-| **OTel Collector config** | Loki exporter endpoint | Change from Loki gateway URL to mto-loki-gateway URL |
-| **mto-loki-gateway ConfigMap** | New | Tenant-to-SA mappings, CA file paths, Loki backend service URLs |
-| **mto-loki-gateway Deployment** | New | The gateway pod itself |
-| **mto-loki-gateway Service** | New | ClusterIP service exposing port 8080 |
-| **CA ConfigMap** | New | Combined PEM with both `service-network-signer` and `CSNCA10-CA` |
+#### 1. GrafanaDatasource CR
+
+**CR:** `GrafanaDatasource/loki-datasource` in `otel-monitoring` namespace
+**Managed by:** ArgoCD from plankton-catalog Helm chart
+**Change:** URL only — one line
+
+```yaml
+# Current
+url: https://loki-gateway-http.loki-instance.svc:8080/api/logs/v1/application
+
+# New
+url: https://mto-loki-gateway.loki-instance.svc:8080/api/logs/v1/application
+```
+
+Auth token stays the same — Grafana injects `Bearer ${token}` from `grafana-sa-projected-token` secret. mto-loki-gateway validates this same Kubernetes SA projected token.
+
+Also applies to `GrafanaDatasource/loki` in `poc-grafana` namespace (same URL pattern).
+
+#### 2. OTel Collector
+
+**CR:** `OpenTelemetryCollector/opentelemetry-collector` in `opentelemetry` namespace
+**Change:** endpoint URL and TLS CA
+
+```json
+// Current
+"otlphttp/lokistack": {
+  "endpoint": "https://loki-gateway-http.loki-instance.svc:8080/api/logs/v1/otlp/",
+  "auth": { "authenticator": "bearertokenauth" },
+  "headers": { "X-Scope-OrgID": "application" },
+  "tls": {
+    "ca_file": "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
+  }
+}
+
+// New
+"otlphttp/lokistack": {
+  "endpoint": "https://mto-loki-gateway.loki-instance.svc:8080/api/logs/v1/otlp/",
+  "auth": { "authenticator": "bearertokenauth" },
+  "headers": { "X-Scope-OrgID": "application" },
+  "tls": {
+    "ca_file": "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
+  }
+}
+```
+
+Auth stays the same — collector uses `bearertokenauth` extension that reads SA token from `/var/run/secrets/kubernetes.io/serviceaccount/token`.
+
+CA stays the same **IF** we use OpenShift service-serving-signer for mto-loki-gateway's TLS cert (see below).
+
+#### 3. mto-loki-gateway Serving Certificate
+
+Clients (Grafana, OTel Collector) already trust OpenShift's `service-ca.crt`. If mto-loki-gateway's Service is annotated with `service.beta.openshift.io/serving-cert-secret-name`, OpenShift auto-generates a cert signed by `service-ca`. Zero CA changes on client side.
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mto-loki-gateway
+  namespace: loki-instance
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: mto-loki-gateway-tls
+spec:
+  ports:
+    - port: 8080
+      targetPort: 8080
+  selector:
+    app: mto-loki-gateway
+```
+
+OpenShift creates `mto-loki-gateway-tls` secret automatically with a cert valid for `mto-loki-gateway.loki-instance.svc`.
+
+#### 4. New Resources
+
+| Resource | Purpose |
+|----------|---------|
+| **mto-loki-gateway Deployment** | Gateway pod with volume mounts for client cert, CA bundles |
+| **mto-loki-gateway Service** | ClusterIP with service-serving-signer annotation |
+| **mto-loki-gateway ConfigMap** | SA allowlist, backend URLs, cert paths |
+| **Combined OIDC CA ConfigMap** | PEM with both `service-network-signer` and `CSNCA10-CA` for OIDC validation |
+
+#### Summary of All Changes
+
+| Change | Where | Managed By | Effort |
+|--------|-------|------------|--------|
+| Datasource URL | `loki-datasource` CR in `otel-monitoring` | ArgoCD / Helm | One-line change |
+| Datasource URL | `loki` CR in `poc-grafana` | ArgoCD / Helm | One-line change |
+| Collector endpoint | `opentelemetry-collector` CR in `opentelemetry` | CR config | One-line change |
+| Collector TLS CA | Same CR | CR config | No change (service-ca.crt still works) |
+| Auth tokens | Grafana + Collector | Unchanged | No change |
+| mto-loki-gateway | New Deployment + Service + ConfigMap | New Helm chart | New component |
+| OIDC CA bundle | New ConfigMap | New | Combined PEM file |
 
 ### Key Implementation Detail
 
@@ -673,23 +756,172 @@ Outgoing:  /loki/api/v1/tail           -> loki-query-frontend-http:3100
 
 Routing rule: `/loki/api/v1/push` goes to distributor, everything else goes to query-frontend.
 
-### Tenant RBAC in mto-loki-gateway
+### Authorization in mto-loki-gateway
 
-The gateway loads tenant access rules from a ConfigMap:
+The gateway does NOT need per-tenant RBAC. Tenant authorization is already handled by other layers:
+
+```
+Layer 1 - Grafana (who sees what):
+  User logs in via SSO -> assigned to org otel-grafana-demo-1 with role Viewer/Editor/Admin
+  User can only see datasources in their org
+
+Layer 2 - mto-extension-grafana (which tenant each org queries):
+  Creates per-org Loki datasources with correct tenant in URL and X-Scope-OrgID header
+  org otel-grafana-demo-1 -> X-Scope-OrgID: otel-grafana-demo-1
+
+Layer 3 - Loki (storage-level isolation):
+  Data is stored and queried per X-Scope-OrgID, tenants can't see each other's logs
+```
+
+The Bearer token sent to Loki is always the **Grafana ServiceAccount** token, not the user's token. mto-loki-gateway sees `sub: system:serviceaccount:otel-monitoring:grafana-instance-sa` for every request regardless of which user made it. Per-tenant SA mapping would just list the same SA under every tenant — redundant.
+
+The gateway only needs a simple SA allowlist:
 
 ```yaml
-tenants:
-  otel-grafana-demo-1:
-    readers:
-      - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
-    writers:
-      - "system:serviceaccount:otel-monitoring:otel-collector-sa"
-  otel-grafana-demo-2:
-    readers:
-      - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
-    writers:
-      - "system:serviceaccount:otel-monitoring:otel-collector-sa"
+# mto-loki-gateway ConfigMap
+allowedServiceAccounts:
+  - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+  - "system:serviceaccount:opentelemetry:opentelemetry-collector"
+
+backends:
+  queryFrontend: https://loki-query-frontend-http.loki-instance.svc:3100
+  distributor: https://loki-distributor-http.loki-instance.svc:3100
+
+tls:
+  clientCertPath: /var/run/tls/client/tls.crt
+  clientKeyPath: /var/run/tls/client/tls.key
+  lokiCAPath: /var/run/ca/loki/service-ca.crt
+  oidcCAPath: /var/run/ca/oidc/ca-bundle.crt
 ```
+
+The gateway validates:
+1. Is the token a valid Kubernetes SA token? (OIDC with both CAs)
+2. Is this SA in the allowlist?
+3. Forward with whatever `X-Scope-OrgID` the client sent
+
+### Cluster Verification (Verified on loki-instance namespace)
+
+#### No NetworkPolicies
+
+```bash
+oc get networkpolicy -n loki-instance
+# No resources found
+```
+
+No network-level restrictions on which pods can reach internal Loki services.
+
+#### mTLS Is Required on Internal Services
+
+The Loki config (`loki-config` ConfigMap) enforces mutual TLS on all internal services:
+
+```yaml
+server:
+  http_tls_config:
+    cert_file: /var/run/tls/http/server/tls.crt
+    key_file: /var/run/tls/http/server/tls.key
+    client_auth_type: RequireAndVerifyClientCert
+    client_ca_file: /var/run/ca/service-ca.crt
+  grpc_tls_config:
+    cert_file: /var/run/tls/grpc/server/tls.crt
+    key_file: /var/run/tls/grpc/server/tls.key
+    client_auth_type: RequireAndVerifyClientCert
+    client_ca_file: /var/run/ca/service-ca.crt
+```
+
+`RequireAndVerifyClientCert` means every request to distributor/query-frontend must present a **client certificate** signed by the Loki signing CA. Without it, the TLS handshake fails before `X-Scope-OrgID` is even checked.
+
+#### Certificate Chain
+
+All internal certs are issued by the Loki Operator's own CA (`loki-signing-ca`), NOT by OpenShift's `service-ca`:
+
+```
+CA:     loki-signing-ca (CN=loki-instance_loki-signing-ca@1770411681)
+        self-signed, stored in secret loki-signing-ca
+        also in configmap loki-ca-bundle as service-ca.crt
+
+Server certs (signed by loki-signing-ca):
+  loki-distributor-http       -> hostnames: loki-distributor-http.loki-instance.svc
+  loki-query-frontend-http    -> hostnames: loki-query-frontend-http.loki-instance.svc
+
+Client cert (signed by loki-signing-ca):
+  loki-gateway-client-http    -> used by Loki gateway to call internal services
+
+Gateway external cert (signed by OpenShift service-ca, different chain):
+  loki-gateway-http           -> hostnames: loki-gateway-http.loki-instance.svc
+```
+
+#### What mto-loki-gateway Needs for mTLS
+
+To talk to internal Loki services, our gateway needs:
+
+1. **Client cert + key** signed by `loki-signing-ca` — for the mTLS handshake
+2. **CA cert** (`loki-ca-bundle` configmap) — to verify the server certs of distributor/query-frontend
+3. **`X-Scope-OrgID` header** — required because `auth_enabled: true`
+
+Simplest approach: mount the existing `loki-gateway-client-http` secret and `loki-ca-bundle` configmap in our pod.
+
+```yaml
+# mto-loki-gateway Deployment volumes
+volumes:
+  - name: loki-client-cert
+    secret:
+      secretName: loki-gateway-client-http    # client cert for mTLS
+  - name: loki-ca-bundle
+    configMap:
+      name: loki-ca-bundle                    # CA to verify server certs
+  - name: oidc-ca-bundle
+    configMap:
+      name: loki-combined-ca                  # both CAs for OIDC validation
+```
+
+```go
+// mTLS transport for internal Loki services
+clientCert, _ := tls.LoadX509KeyPair(certPath, keyPath)
+caData, _ := os.ReadFile(caPath)
+caCertPool := x509.NewCertPool()
+caCertPool.AppendCertsFromPEM(caData)
+
+lokiTransport := &http.Transport{
+    TLSClientConfig: &tls.Config{
+        Certificates: []tls.Certificate{clientCert},  // client cert
+        RootCAs:      caCertPool,                      // server CA
+    },
+}
+```
+
+#### Updated Request Flow with mTLS
+
+```
+1. Grafana sends:
+   GET https://mto-loki-gateway:8080/api/logs/v1/otel-grafana-demo-1/loki/api/v1/query_range
+   Authorization: Bearer <sa-token>
+
+2. mto-loki-gateway:
+   - Validates Bearer token via OIDC (uses oidc-ca-bundle with both CAs)
+   - Checks tenant RBAC
+   - Strips /api/logs/v1/<tenant> prefix
+   - Forwards to: https://loki-query-frontend-http.loki-instance.svc:3100/loki/api/v1/query_range
+     - TLS with client cert from loki-gateway-client-http (mTLS)
+     - Header: X-Scope-OrgID: otel-grafana-demo-1
+
+3. query-frontend:
+   - Verifies client cert against loki-signing-ca -> OK
+   - Reads X-Scope-OrgID header -> otel-grafana-demo-1
+   - Processes query, returns results
+```
+
+Note: internal Loki services use **https** (port 3100 with TLS), not http.
+
+### Updated What Changes Outside LokiStack
+
+| Where | What | Change |
+|-------|------|--------|
+| **GrafanaDatasource CR** | `url` field | Point to `https://mto-loki-gateway.loki-instance.svc:8080/...` |
+| **OTel Collector config** | Loki exporter endpoint | Point to mto-loki-gateway URL |
+| **mto-loki-gateway Deployment** | New | Gateway pod with 3 volume mounts (client cert, CA bundle, OIDC CAs) |
+| **mto-loki-gateway Service** | New | ClusterIP service exposing port 8080 |
+| **mto-loki-gateway ConfigMap** | New | Tenant-to-SA mappings, backend URLs, cert paths |
+| **Combined CA ConfigMap** | New | PEM with both `service-network-signer` and `CSNCA10-CA` for OIDC |
 
 ### Files to Create
 
@@ -699,7 +931,7 @@ tenants:
 | `internal/gateway/config.go` | Configuration loading |
 | `internal/gateway/auth.go` | OIDC token validation with multi-CA |
 | `internal/gateway/authz.go` | Per-tenant authorization |
-| `internal/gateway/proxy.go` | Reverse proxy with URL rewriting |
+| `internal/gateway/proxy.go` | Reverse proxy with mTLS and URL rewriting |
 | `internal/gateway/handler.go` | HTTP handler combining auth + proxy |
 | `internal/gateway/metrics.go` | Prometheus metrics |
 | `gateway.Dockerfile` | Container image |
@@ -716,3 +948,9 @@ tenants:
 - [LokiStack Gateway Enhancement Proposal](https://github.com/openshift/enhancements/blob/master/enhancements/cluster-logging/loki-gateway-configuration.md)
 - [Loki Operator API Docs](https://loki-operator.dev/docs/api.md/)
 - [go-oidc Issue #273 - Certificate signed by unknown authority](https://github.com/coreos/go-oidc/issues/273)
+- [Loki Multi-Tenancy Docs](https://grafana.com/docs/loki/latest/operations/multi-tenancy/)
+- [Loki Authentication Docs](https://grafana.com/docs/loki/latest/operations/authentication/)
+- [Netobserv Loki Hack Guide - Direct Access](https://github.com/netobserv/documents/blob/main/hack_loki.md)
+- [Loki Issue #7081 - no org id](https://github.com/grafana/loki/issues/7081)
+- [Loki Issue #2652 - readiness probe with auth](https://github.com/grafana/loki/issues/2652)
+- [Forwarding Logs to LokiStack](https://loki-operator.dev/docs/forwarding_logs_to_gateway.md/)

@@ -39,9 +39,9 @@ Step 1 - OIDC Discovery:
   Needs: service-network-signer in trust pool
 
 Step 2 - Fetch JWKS (signing keys):
-  GET https://api.ocpinfra01.csni.se:6443/openid/v1/jwks
-  TLS cert signed by: CSNCA10-CA
-  Needs: CSNCA10-CA in trust pool
+  GET https://api.ocpinfra01.example.com:6443/openid/v1/jwks
+  TLS cert signed by: ExternalRootCA
+  Needs: ExternalRootCA in trust pool
 ```
 
 The gateway needs **both CAs** in its trust pool to complete token validation. But it can only load one (see Root Cause below).
@@ -58,7 +58,7 @@ GET https://kubernetes.default.svc/.well-known/openid-configuration
 Response:
 {
   "issuer": "https://kubernetes.default.svc",
-  "jwks_uri": "https://api.ocpinfra01.csni.se:6443/openid/v1/jwks"
+  "jwks_uri": "https://api.ocpinfra01.example.com:6443/openid/v1/jwks"
 }
 ```
 
@@ -66,7 +66,7 @@ Kubernetes hardcodes the external API URL for `jwks_uri` in the OIDC discovery d
 
 ```
 kubernetes.default.svc          -> internal service -> cert signed by service-network-signer
-api.ocpinfra01.csni.se:6443    -> external API     -> cert signed by CSNCA10-CA
+api.ocpinfra01.example.com:6443    -> external API     -> cert signed by ExternalRootCA
 ```
 
 Same kube-apiserver, two different hostnames, two different certificates, two different CAs.
@@ -145,7 +145,7 @@ loki-manual-ca contains:
   | service-network-signer    |  <- pem.Decode reads THIS (first block)
   | (for kubernetes.default)  |
   +---------------------------+
-  | CSNCA10-CA                |  <- IGNORED (second PEM block)
+  | ExternalRootCA                |  <- IGNORED (second PEM block)
   | (for api.ocpinfra01)      |
   +---------------------------+
 
@@ -153,7 +153,7 @@ Result:
   CertPool contains: [service-network-signer]
 
   Discovery -> kubernetes.default.svc    -> OK (CA in pool)
-  JWKS      -> api.ocpinfra01.csni.se    -> FAIL (CSNCA10-CA NOT in pool)
+  JWKS      -> api.ocpinfra01.example.com    -> FAIL (ExternalRootCA NOT in pool)
 ```
 
 ---
@@ -165,12 +165,12 @@ Result:
 ```
 Current (Kubernetes OIDC):
   issuerURL:  https://kubernetes.default.svc        -> CA: service-network-signer
-  jwks_uri:   https://api.ocpinfra01.csni.se:6443   -> CA: CSNCA10-CA
+  jwks_uri:   https://api.ocpinfra01.example.com:6443   -> CA: ExternalRootCA
   Two different hosts, two CAs, but gateway only loads first CA from PEM
 
 With Dex:
-  issuerURL:  https://dex-dex-instance.apps.ocpinfra01.csni.se/dex
-  jwks_uri:   https://dex-dex-instance.apps.ocpinfra01.csni.se/dex/keys
+  issuerURL:  https://dex-dex-instance.apps.ocpinfra01.example.com/dex
+  jwks_uri:   https://dex-dex-instance.apps.ocpinfra01.example.com/dex/keys
   Same host, one CA covers both endpoints
 ```
 
@@ -248,7 +248,7 @@ authentication:
   - tenantId: otel-grafana-demo-1
     tenantName: otel-grafana-demo-1
     oidc:
-      issuerURL: https://dex-dex-instance.apps.ocpinfra01.csni.se/dex
+      issuerURL: https://dex-dex-instance.apps.ocpinfra01.example.com/dex
       usernameClaim: email
       groupClaim: groups
       secret:
@@ -373,7 +373,7 @@ After (fix):
 #### 1. Created combined CA ConfigMap on cluster
 
 ```bash
-cat /tmp/service-network-ca.crt /tmp/csnca10-clean.crt > /tmp/loki-combined-system-ca.crt
+cat /tmp/service-network-ca.crt /tmp/external-root-ca-clean.crt > /tmp/loki-combined-system-ca.crt
 
 oc create configmap loki-system-ca \
   --from-file=ca-bundle.crt=/tmp/loki-combined-system-ca.crt \
@@ -476,7 +476,7 @@ oc get deployment loki-gateway -o jsonpath='{.spec.template.spec.containers[0].e
 # Returns empty - operator reverted the patch
 ```
 
-Without the SSL_CERT_FILE patch, and without issuerCA, the gateway has **no custom CAs at all**. The container's system trust store contains only 148 standard public CAs - neither `service-network-signer` nor `CSNCA10-CA` is included. Result: `x509: certificate signed by unknown authority` for both endpoints.
+Without the SSL_CERT_FILE patch, and without issuerCA, the gateway has **no custom CAs at all**. The container's system trust store contains only 148 standard public CAs - neither `service-network-signer` nor `ExternalRootCA` is included. Result: `x509: certificate signed by unknown authority` for both endpoints.
 
 **All changes were reverted on the cluster.** issuerCA and issuerCAPath were restored via `oc patch`.
 
@@ -504,7 +504,395 @@ Without the SSL_CERT_FILE patch, and without issuerCA, the gateway has **no cust
 
 ---
 
-## 6. Proposed Solution: mto-loki-gateway (Bypass Loki Gateway)
+## 6. RBAC: Loki CR vs MTO Extension Grafana
+
+Two separate RBAC systems operate at different layers. They don't overlap.
+
+### Loki CR RBAC — Infrastructure-Level (SA → Tenant)
+
+Controls which Kubernetes ServiceAccounts can read/write logs to which Loki tenants. Configured in LokiStack CR `spec.tenants.authorization`. Enforced by the Loki gateway's OPA policy.
+
+**Subjects:** Machines (ServiceAccounts), not humans.
+
+```
+ServiceAccount                                              Loki Tenant            Permission
+──────────────────────────────────────────────────────────  ───────────────────    ──────────
+system:serviceaccount:opentelemetry:otel-collector-collector  otel-grafana-demo-1    write
+system:serviceaccount:opentelemetry:otel-collector-collector  otel-grafana-demo-2    write
+system:serviceaccount:otel-monitoring:grafana-instance-sa     otel-grafana-demo-1    read
+system:serviceaccount:otel-monitoring:grafana-instance-sa     otel-grafana-demo-2    read
+system:serviceaccount:poc-grafana:grafana-instance-sa         otel-poc               read
+```
+
+From the live LokiStack CR:
+
+```yaml
+authorization:
+  roles:
+    - name: writer-all-tenants
+      permissions: [write]
+      resources: [logs]
+      tenants: [otel-grafana-demo-1, otel-grafana-demo-2]
+    - name: reader-all-tenants
+      permissions: [read]
+      resources: [logs]
+      tenants: [otel-grafana-demo-1, otel-grafana-demo-2]
+  roleBindings:
+    - name: bind-collector-as-writer
+      roles: [writer-all-tenants]
+      subjects:
+        - kind: user
+          name: "system:serviceaccount:opentelemetry:opentelemetry-collector-collector"
+    - name: bind-grafana-as-reader
+      roles: [reader-all-tenants]
+      subjects:
+        - kind: user
+          name: "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+```
+
+Note: Subjects use `kind: "user"` with `system:serviceaccount:<ns>:<name>` format because the SA token's `sub` claim is the SA's full identity string.
+
+### MTO Extension Grafana RBAC — User-Level (IdP Group → Grafana Org Role)
+
+Controls which human users see which Grafana organizations and with what role. Configured in `Grafana` CR `spec.tenantRoleMapping`. Enforced by Grafana SSO (`org_mapping` + `role_attribute_path`).
+
+**Subjects:** Humans (via IdP group claims), not machines.
+
+```
+IdP Group                        Grafana Org (= Tenant)     Grafana Role
+──────────────────────────────  ──────────────────────────  ────────────
+tenant-tenant-a-owners           tenant-a (org 2)            GrafanaAdmin
+tenant-tenant-a-editors          tenant-a (org 2)            Editor
+tenant-tenant-a-viewers          tenant-a (org 2)            Viewer
+```
+
+MTO extension generates two Grafana SSO settings:
+
+1. **`org_mapping`** — maps IdP groups to Grafana org IDs and roles:
+   ```
+   tenant-tenant-a-owners:2:GrafanaAdmin, tenant-tenant-a-editors:2:Editor, ...
+   ```
+
+2. **`role_attribute_path`** — JMESPath expression that evaluates the user's group claims:
+   ```
+   contains(join(' ', groups), 'tenant-tenant-a-owners') && 'admin' || ...
+   ```
+
+### How They Connect
+
+```
+                      Loki CR RBAC                      MTO Extension RBAC
+                      ────────────                      ──────────────────
+What it controls:     SA → Loki tenant access            User → Grafana org role
+Who it gates:         Machines (ServiceAccounts)          Humans (IdP users)
+Enforces at:          Loki API level (log read/write)     Grafana UI level (dashboard access)
+Source of truth:      LokiStack CR authorization           Tenant CR + IdP groups
+Role granularity:     read / write                        viewer / editor / admin / grafanaadmin
+Configured in:        LokiStack CR spec.tenants            Grafana CR spec.tenantRoleMapping
+```
+
+### End-to-End Flow
+
+```
+Human user
+  |
+  | 1. Logs into Grafana via SSO (Dex/Keycloak)
+  |    IdP returns groups: ["tenant-tenant-a-editors"]
+  |    MTO Extension maps: group → org 2 → Editor role
+  v
+Grafana (org: tenant-a, role: Editor)
+  |
+  | 2. User opens Loki datasource (configured by MTO Extension)
+  |    Datasource URL has tenant in path + X-Scope-OrgID header
+  |    Auth: Bearer token from Grafana SA (not user's token)
+  v
+Loki Gateway / mto-loki-gateway
+  |
+  | 3. Validates SA token (system:serviceaccount:otel-monitoring:grafana-instance-sa)
+  |    Checks Loki CR RBAC: this SA has "read" on tenant otel-grafana-demo-1
+  v
+Loki Backend
+  |
+  | 4. Returns logs for X-Scope-OrgID: otel-grafana-demo-1
+  v
+User sees logs in Grafana dashboard
+```
+
+Both RBAC layers are needed:
+- **Loki CR RBAC** ensures only authorized SAs can access the Loki API
+- **MTO Extension RBAC** ensures only authorized users see the right tenant data in Grafana
+
+---
+
+## 7. CR Verification (Verified Against API Types)
+
+The LokiStack CR was verified against the [Go types in grafana/loki](https://github.com/grafana/loki/blob/main/operator/api/loki/v1/lokistack_types.go) and the [API docs](https://github.com/grafana/loki/blob/main/operator/docs/operator/api.md).
+
+### Authentication — Correct
+
+| Field | Expected (API) | Actual (Live CR) | Status |
+|-------|----------------|-------------------|--------|
+| `mode` | `ModeType` (static/dynamic/openshift-logging/openshift-network) | `static` | Correct |
+| `tenantName` | `string` (mandatory) | Set per tenant | Correct |
+| `tenantId` | `string` (mandatory) | Auto-set to match tenantName | Correct |
+| `oidc.issuerURL` | `string` (mandatory) | `https://kubernetes.default.svc` | Correct |
+| `oidc.secret.name` | `string` (mandatory) | `loki-oidc-secret` | Correct |
+| `oidc.issuerCA.caName` | `string` (mandatory) | `loki-manual-ca` | Correct |
+| `oidc.issuerCA.caKey` | `string` (optional, defaults to `service-ca.crt`) | `ca-bundle.crt` | Correct |
+| `oidc.usernameClaim` | `string` (optional) | `sub` | Correct |
+| `oidc.groupClaim` | `string` (optional) | `groups` | Correct |
+| `oidc.redirectURL` | `string` (optional) | Per-tenant callback URL | Correct |
+
+### Authorization — Correct
+
+| Field | Expected (API) | Actual (Live CR) | Status |
+|-------|----------------|-------------------|--------|
+| `roles[].name` | `string` (mandatory) | Set | Correct |
+| `roles[].permissions` | `[]PermissionType` (read/write) | Set | Correct |
+| `roles[].resources` | `[]string` (mandatory) | `["logs"]` | Correct |
+| `roles[].tenants` | `[]string` (mandatory) | Set per role | Correct |
+| `roleBindings[].subjects[].kind` | `SubjectKind` (user/group) | `user` | Correct |
+| `roleBindings[].subjects[].name` | `string` | `system:serviceaccount:<ns>:<name>` | Correct |
+
+### How the Operator Processes the CR
+
+Verified from the live gateway pod:
+
+1. Operator reads `issuerCA.caName` ConfigMap and mounts it at `/var/run/tenants-ca/<tenant-name>/`
+2. Operator generates `tenants.yaml` with `issuerCAPath: /var/run/tenants-ca/<tenant>/ca-bundle.crt`
+3. The `issuerCAPath` field in the OIDC secret is **ignored** when `issuerCA` is set in the CRD — the operator overrides it with the ConfigMap mount path
+4. The `clientID` from the OIDC secret (`https://kubernetes.default.svc`) is used as the OIDC client ID
+
+### Why No CR Change Can Fix the Issue
+
+The ConfigMap `loki-manual-ca` already has **both CAs**. The operator correctly mounts it into the gateway pod. The CR is configured correctly per the API spec.
+
+The bug is in the gateway code (`observatorium/api`):
+
+```go
+block, _ := pem.Decode(config.IssuerRawCA)  // reads ONLY first PEM block
+```
+
+| Approach | Works? | Why |
+|----------|--------|-----|
+| Swap CA order in ConfigMap (put ExternalRootCA first) | No | Discovery to `kubernetes.default.svc` fails instead |
+| Change `issuerURL` to external API URL | No | Token `iss` claim and discovery `issuer` both say `https://kubernetes.default.svc` — mismatch |
+| Remove `issuerCA`, use system CAs | No | Container system trust has 148 public CAs — neither internal CA is included |
+| Change cluster `serviceAccountIssuer` | **Yes** | See Alternative Approach below |
+
+### Alternative Approach
+
+The `serviceAccountIssuer` change is the recommended fix — see Section 8 for full details.
+
+---
+
+## 8. Recommended Fix: Change serviceAccountIssuer (Cluster-Wide)
+
+### Why This Works
+
+The root cause is that `pem.Decode` loads only one CA, but two CAs are needed because `issuerURL` and `jwks_uri` point to different hosts. If we make them point to the **same host**, only one CA is needed.
+
+The `jwks_uri` is hardcoded by the kube-apiserver to `https://api.ocpinfra01.example.com:6443`. We can't change it. But we CAN change `issuerURL` to match — if we also change the cluster's `serviceAccountIssuer` so that token `iss` claims and discovery `issuer` match.
+
+### Before (Broken)
+
+```
+issuerURL: https://kubernetes.default.svc
+                    │
+                    ▼
+    ┌─ Discovery ─────────────────────────────────────────┐
+    │ GET https://kubernetes.default.svc/.well-known/...  │
+    │ TLS cert signed by: service-network-signer          │
+    │ Needs CA #1 in pool ✓ (first PEM block, loaded)     │
+    └─────────────────────────────────────────────────────┘
+                    │
+                    ▼ response contains:
+              jwks_uri: https://api.ocpinfra01.example.com:6443/openid/v1/jwks
+                    │
+                    ▼
+    ┌─ JWKS fetch ────────────────────────────────────────────┐
+    │ GET https://api.ocpinfra01.example.com:6443/openid/...  │
+    │ TLS cert signed by: ExternalRootCA                      │
+    │ Needs CA #2 in pool ✗ (second PEM block, IGNORED)       │
+    └─────────────────────────────────────────────────────────┘
+                    │
+                    ▼
+            x509: certificate signed by unknown authority
+```
+
+Two hosts, two CAs, `pem.Decode` loads only one. Broken.
+
+### After (Fixed)
+
+```
+issuerURL: https://api.ocpinfra01.example.com:6443
+                    │
+                    ▼
+    ┌─ Discovery ─────────────────────────────────────────────────┐
+    │ GET https://api.ocpinfra01.example.com:6443/.well-known/... │
+    │ TLS cert signed by: ExternalRootCA                          │
+    │ Needs CA #1 in pool ✓ (first PEM block, loaded)             │
+    └─────────────────────────────────────────────────────────────┘
+                    │
+                    ▼ response contains:
+              jwks_uri: https://api.ocpinfra01.example.com:6443/openid/v1/jwks
+                    │
+                    ▼
+    ┌─ JWKS fetch ────────────────────────────────────────────────┐
+    │ GET https://api.ocpinfra01.example.com:6443/openid/v1/jwks  │
+    │ TLS cert signed by: ExternalRootCA                           │
+    │ Same CA #1 in pool ✓ (already loaded)                        │
+    └─────────────────────────────────────────────────────────────┘
+                    │
+                    ▼
+            Token validated successfully ✓
+```
+
+One host, one CA, `pem.Decode` loads it. Fixed.
+
+### What Changes (3 Things)
+
+#### 1. Cluster Authentication CR
+
+```bash
+oc patch authentication.config.openshift.io cluster --type=merge \
+  -p '{"spec":{"serviceAccountIssuer":"https://api.ocpinfra01.example.com:6443"}}'
+```
+
+```yaml
+# Before
+apiVersion: config.openshift.io/v1
+kind: Authentication
+metadata:
+  name: cluster
+spec:
+  serviceAccountIssuer: ""    # defaults to https://kubernetes.default.svc
+
+# After
+spec:
+  serviceAccountIssuer: "https://api.ocpinfra01.example.com:6443"
+```
+
+**What happens:**
+- kube-apiserver rolling restart (~5 min, OpenShift handles automatically)
+- New SA tokens get `iss: https://api.ocpinfra01.example.com:6443`
+- Old tokens with `iss: https://kubernetes.default.svc` **stay valid** (kube-apiserver accepts both during transition)
+- Discovery at the external URL now returns `issuer: https://api.ocpinfra01.example.com:6443`
+
+#### 2. LokiStack CR — issuerURL + issuerCA
+
+```yaml
+# Before
+authentication:
+  - tenantName: otel-grafana-demo-1
+    oidc:
+      issuerURL: https://kubernetes.default.svc
+      issuerCA:
+        caName: loki-manual-ca           # contains 2 CAs (only 1st loaded)
+        caKey: ca-bundle.crt
+
+# After
+authentication:
+  - tenantName: otel-grafana-demo-1
+    oidc:
+      issuerURL: https://api.ocpinfra01.example.com:6443
+      issuerCA:
+        caName: loki-external-ca         # contains only ExternalRootCA (1 CA)
+        caKey: ca-bundle.crt
+```
+
+Same change for `otel-grafana-demo-2`.
+
+**What happens:**
+- Loki operator regenerates gateway `tenants.yaml` with new issuerURL
+- Gateway fetches discovery from external API URL (same host as jwks_uri)
+- Only ExternalRootCA needed → `pem.Decode` reads it → both endpoints work
+
+#### 3. Loki OIDC Secret — clientID
+
+```yaml
+# Before
+stringData:
+  clientID: "https://kubernetes.default.svc"
+  clientSecret: ""
+
+# After
+stringData:
+  clientID: "https://api.ocpinfra01.example.com:6443"
+  clientSecret: ""
+```
+
+**What happens:**
+- Gateway uses the new clientID when validating tokens
+- Matches the new `iss` claim in SA tokens
+
+### What Does NOT Change
+
+| Thing | Why |
+|-------|-----|
+| Tenants (`otel-grafana-demo-1`, `otel-grafana-demo-2`) | Unchanged |
+| Authorization (roles, roleBindings) | Unchanged |
+| SA names in roleBindings | Unchanged — `sub` claim is still `system:serviceaccount:ns:name` |
+| GrafanaDatasource CRs | Unchanged — still point to Loki gateway |
+| OTel Collector config | Unchanged — still pushes to Loki gateway |
+| MTO Extension Grafana | Unchanged — operates on Grafana orgs, not Loki auth |
+| OpenShift OAuth / LDAP | Unchanged — uses LDAP, not SA tokens |
+| ArgoCD / Dex | Unchanged — uses OpenShift OAuth |
+| Webhooks (82 validating, 18 mutating) | Unchanged — use TokenReview API |
+| Istio, Ceph CSI, Sigstore | Unchanged — use custom token audiences + TokenReview |
+
+### Verification After Apply
+
+The token validation chain should be:
+
+```
+1. SA token iss claim:  https://api.ocpinfra01.example.com:6443  ✓
+2. Gateway issuerURL:   https://api.ocpinfra01.example.com:6443  ✓  (matches iss)
+3. Discovery issuer:    https://api.ocpinfra01.example.com:6443  ✓  (matches issuerURL)
+4. Discovery fetch:     https://api.ocpinfra01.example.com:6443  →  ExternalRootCA  ✓
+5. JWKS fetch:          https://api.ocpinfra01.example.com:6443  →  ExternalRootCA  ✓
+6. Token signature:     verified against JWKS keys               ✓
+7. sub claim:           system:serviceaccount:otel-monitoring:grafana-instance-sa
+8. RBAC check:          bind-grafana-as-reader → read on tenant  ✓
+```
+
+### Impact Analysis (Verified on Cluster)
+
+Only **LokiStack** uses external OIDC validation against `https://kubernetes.default.svc` on this cluster. Everything else uses TokenReview API (internal validation that works regardless of issuer) or doesn't validate SA tokens at all.
+
+| Consumer | Validation Method | Affected? |
+|----------|-------------------|-----------|
+| LokiStack gateway | External OIDC (fetches .well-known) | **Yes — must update** |
+| OpenShift OAuth | LDAP (no SA tokens) | No |
+| ArgoCD | OpenShift OAuth delegation | No |
+| Dex | Own connectors (LDAP/OIDC) | No |
+| 82 Validating webhooks | TokenReview API | No |
+| 18 Mutating webhooks | TokenReview API | No |
+| 13 API Services | TokenReview API | No |
+| Istio (`istio-ca` audience) | TokenReview API | No |
+| Ceph CSI (`ceph-csi-kms` audience) | TokenReview API | No |
+| Sigstore | TokenReview API | No |
+
+### Risks
+
+- **Cluster-wide change** — requires cluster admin approval
+- **kube-apiserver restart** — ~5 min rolling restart, handled automatically by OpenShift
+- **Token transition** — old tokens stay valid, pods gradually get new tokens as they restart
+- **Rollback** — set `serviceAccountIssuer` back to `""` to revert (another apiserver restart)
+
+### Summary
+
+| | Before | After |
+|-|--------|-------|
+| Changes | 0 | 3 (Authentication CR, LokiStack CR, OIDC Secret) |
+| New components | 0 | 0 |
+| CAs needed | 2 (broken) | 1 (works) |
+| Clients affected | N/A | None (Grafana, Collector unchanged) |
+| Risk | N/A | Low (only LokiStack uses external OIDC) |
+
+---
+
+## 9. Fallback Solution: mto-loki-gateway (Bypass Loki Gateway)
 
 ### What It Is
 
@@ -535,31 +923,58 @@ Why bypassing works:
 ### Architecture
 
 ```
-                    ┌──────────────────────────────┐
-                    │       mto-loki-gateway        │
-                    │                                │
-  Grafana ──────────►  1. Extract Bearer token       │
-  (reads)           │  2. Validate JWT (both CAs)    │
-                    │  3. Extract sub claim           │
-  OTel Collector ───►  4. Check tenant RBAC           │
-  (writes)          │  5. Route request               │
-                    │                                │
-                    └─────────┬──────────┬───────────┘
-                              │          │
-                     reads    │          │  writes
-                              ▼          ▼
-                    ┌──────────┐  ┌──────────────┐
-                    │  query-  │  │ distributor   │
-                    │ frontend │  │              │
-                    │ :3100    │  │  :3100       │
-                    └────┬─────┘  └──────┬───────┘
-                         │               │
-                         ▼               ▼
-                    ┌────────────────────────┐
-                    │    Loki Storage         │
-                    │  (tenant-isolated by    │
-                    │   X-Scope-OrgID)        │
-                    └────────────────────────┘
+  ┌─────────────────────────────────────────────────────────────────────────────┐
+  │                          RBAC Layer 1: MTO Extension                        │
+  │  User logs in via SSO → IdP groups → mapped to Grafana org + role           │
+  │  (tenant-tenant-a-editors → org otel-grafana-demo-1 → Editor)               │
+  └───────────────────────────────────┬─────────────────────────────────────────┘
+                                      │ User sees dashboard in Grafana org
+                                      ▼
+  ┌───────────────┐          ┌───────────────────┐
+  │   Grafana     │          │  OTel Collector    │
+  │ (reads logs)  │          │  (writes logs)     │
+  │               │          │                    │
+  │ SA: grafana-  │          │ SA: otel-collector │
+  │ instance-sa   │          │ -collector         │
+  └───────┬───────┘          └────────┬───────────┘
+          │ Bearer <sa-token>         │ Bearer <sa-token>
+          │ X-Scope-OrgID: tenant     │ X-Scope-OrgID: tenant
+          ▼                           ▼
+  ┌──────────────────────────────────────────────────────────────────┐
+  │                       mto-loki-gateway                           │
+  │                                                                  │
+  │  1. Validate Bearer token via Kubernetes OIDC                    │
+  │     (uses AppendCertsFromPEM — loads ALL CAs from PEM bundle)    │
+  │  2. Extract sub claim (SA identity)                              │
+  │  3. Check SA against allowlist                                   │
+  │  4. Strip /api/logs/v1/<tenant> path prefix                      │
+  │  5. Route: /loki/api/v1/push → distributor, else → query-frontend│
+  │  6. Set X-Scope-OrgID header, forward with mTLS client cert      │
+  │                                                                  │
+  │  TLS In:  OpenShift service-serving cert (trusted by clients)    │
+  │  TLS Out: loki-gateway-client-http cert (mTLS to Loki backends)  │
+  │  OIDC CA: loki-combined-ca (service-network-signer + ExternalRootCA) │
+  └──────────┬────────────────────────────────┬──────────────────────┘
+             │                                │
+  ┌──────────────────────────────────────────────────────────────────┐
+  │                    RBAC Layer 2: SA Allowlist                     │
+  │  Is SA in allowlist? Yes → forward. No → 403.                    │
+  │  (replaces Loki CR RBAC since gateway bypasses Loki gateway)     │
+  └──────────┬────────────────────────────────┬──────────────────────┘
+             │ reads (mTLS)                   │ writes (mTLS)
+             ▼                                ▼
+  ┌────────────────────┐          ┌──────────────────────┐
+  │  query-frontend    │          │  distributor          │
+  │  :3100 (HTTPS)     │          │  :3100 (HTTPS)        │
+  │  RequireClientCert │          │  RequireClientCert    │
+  └────────┬───────────┘          └──────────┬────────────┘
+           │                                 │
+           ▼                                 ▼
+  ┌──────────────────────────────────────────────────────────────────┐
+  │                    Loki Storage                                   │
+  │  Tenant-isolated by X-Scope-OrgID header                         │
+  │  otel-grafana-demo-1 and otel-grafana-demo-2 are separate stores │
+  └──────────────────────────────────────────────────────────────────┘
 
   Loki Gateway (Observatorium API) still exists but is NOT in the request path.
   LokiStack CR stays in static mode. Tenants, roles, roleBindings unchanged.
@@ -710,7 +1125,7 @@ OpenShift creates `mto-loki-gateway-tls` secret automatically with a cert valid 
 | **mto-loki-gateway Deployment** | Gateway pod with volume mounts for client cert, CA bundles |
 | **mto-loki-gateway Service** | ClusterIP with service-serving-signer annotation |
 | **mto-loki-gateway ConfigMap** | SA allowlist, backend URLs, cert paths |
-| **Combined OIDC CA ConfigMap** | PEM with both `service-network-signer` and `CSNCA10-CA` for OIDC validation |
+| **Combined OIDC CA ConfigMap** | PEM with both `service-network-signer` and `ExternalRootCA` for OIDC validation |
 
 #### Summary of All Changes
 
@@ -758,20 +1173,11 @@ Routing rule: `/loki/api/v1/push` goes to distributor, everything else goes to q
 
 ### Authorization in mto-loki-gateway
 
-The gateway does NOT need per-tenant RBAC. Tenant authorization is already handled by other layers:
+The gateway does NOT need per-tenant RBAC. Tenant authorization is already handled at other layers (see Section 6 for the full RBAC comparison):
 
-```
-Layer 1 - Grafana (who sees what):
-  User logs in via SSO -> assigned to org otel-grafana-demo-1 with role Viewer/Editor/Admin
-  User can only see datasources in their org
-
-Layer 2 - mto-extension-grafana (which tenant each org queries):
-  Creates per-org Loki datasources with correct tenant in URL and X-Scope-OrgID header
-  org otel-grafana-demo-1 -> X-Scope-OrgID: otel-grafana-demo-1
-
-Layer 3 - Loki (storage-level isolation):
-  Data is stored and queried per X-Scope-OrgID, tenants can't see each other's logs
-```
+- **MTO Extension RBAC (Layer 1):** Controls which human users see which Grafana org (= tenant). Maps IdP groups to Grafana org roles via `spec.tenantRoleMapping`.
+- **Grafana Datasource Config (Layer 2):** MTO extension creates per-org Loki datasources with the correct tenant in URL and `X-Scope-OrgID` header.
+- **Loki Storage Isolation (Layer 3):** Loki stores and queries data per `X-Scope-OrgID`. Tenants can't see each other's logs.
 
 The Bearer token sent to Loki is always the **Grafana ServiceAccount** token, not the user's token. mto-loki-gateway sees `sub: system:serviceaccount:otel-monitoring:grafana-instance-sa` for every request regardless of which user made it. Per-tenant SA mapping would just list the same SA under every tenant — redundant.
 
@@ -921,7 +1327,7 @@ Note: internal Loki services use **https** (port 3100 with TLS), not http.
 | **mto-loki-gateway Deployment** | New | Gateway pod with 3 volume mounts (client cert, CA bundle, OIDC CAs) |
 | **mto-loki-gateway Service** | New | ClusterIP service exposing port 8080 |
 | **mto-loki-gateway ConfigMap** | New | Tenant-to-SA mappings, backend URLs, cert paths |
-| **Combined CA ConfigMap** | New | PEM with both `service-network-signer` and `CSNCA10-CA` for OIDC |
+| **Combined CA ConfigMap** | New | PEM with both `service-network-signer` and `ExternalRootCA` for OIDC |
 
 ### Files to Create
 
@@ -954,3 +1360,7 @@ Note: internal Loki services use **https** (port 3100 with TLS), not http.
 - [Loki Issue #7081 - no org id](https://github.com/grafana/loki/issues/7081)
 - [Loki Issue #2652 - readiness probe with auth](https://github.com/grafana/loki/issues/2652)
 - [Forwarding Logs to LokiStack](https://loki-operator.dev/docs/forwarding_logs_to_gateway.md/)
+- [Loki Operator API Types - lokistack_types.go](https://github.com/grafana/loki/blob/main/operator/api/loki/v1/lokistack_types.go)
+- [ViaQ/loki-operator PR #77 - Add lokistack-gateway configuration (static mode)](https://github.com/ViaQ/loki-operator/pull/77)
+- [ViaQ/loki-operator PR #65 - Add lokistack-gateway deployment](https://github.com/ViaQ/loki-operator/pull/65)
+- [OpenShift Authentication Config - serviceAccountIssuer](https://docs.openshift.com/container-platform/4.14/authentication/bound-service-account-tokens.html)

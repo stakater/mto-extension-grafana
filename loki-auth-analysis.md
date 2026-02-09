@@ -490,51 +490,156 @@ Without the SSL_CERT_FILE patch, and without issuerCA, the gateway has **no cust
 
 ---
 
-## 5. Proposed Solution: mto-loki-gateway
+## 5. Solutions Tried So Far
+
+| # | Approach | Result | Why |
+|---|----------|--------|-----|
+| 1 | **Dex as OIDC provider** | Not viable | Dex puts issuer and JWKS on same host (fixes CA problem), but has no client credentials grant. OTel Collectors can't get a Dex token — they're services, not users. Breaks log writes. |
+| 2 | **CA injection via SSL_CERT_FILE** | Failed | Removed `issuerCA`/`issuerCAPath`, created ConfigMap with both CAs, patched gateway deployment with `SSL_CERT_FILE`. Go's `AppendCertsFromPEM` loads all PEM blocks. **Loki Operator reverted the deployment patch within seconds.** |
+| 3 | **MutatingWebhookConfiguration** | Rejected | Intercepts Pod creation (not Deployment), so operator can't revert. But deploying webhook + TLS certs + RBAC just to inject one env var is over-engineered. |
+| 4 | **Reverse proxy before gateway** | Not viable | Can't control `jwks_uri` in OIDC discovery — hardcoded by kube-apiserver. Rewriting `issuerURL` causes token `iss` claim mismatch. |
+| 5 | **ArgoCD post-sync hook / CronJob** | Rejected | Race condition with operator reconciliation. Fragile. |
+| 6 | **Forward through Loki gateway** | Not viable | Even if mto-loki-gateway validates the token first, Loki gateway still does its own OIDC validation and fails with the same CA issue. No way to tell it "trust upstream". |
+| 7 | **Switch to openshift-logging mode** | Rejected | Loki gateway trusts upstream proxy (solves CA issue), but forces fixed tenants (`application`, `infrastructure`, `audit`). Loses custom tenants (`otel-grafana-demo-1`, `otel-grafana-demo-2`) and custom RBAC roleBindings. |
+
+---
+
+## 6. Proposed Solution: mto-loki-gateway (Bypass Loki Gateway)
 
 ### What It Is
 
-A standalone Go reverse proxy that sits between clients (Grafana, OTel Collectors) and the Loki gateway. It handles OIDC token validation with proper multi-CA support, then forwards authenticated requests to Loki.
+A standalone Go reverse proxy that bypasses the Loki gateway entirely. It handles OIDC token validation with multi-CA support and forwards authenticated requests directly to Loki's internal services (query-frontend for reads, distributor for writes).
 
-### What Problem It Solves
+### Why Bypass Loki Gateway
 
-The core issue: Loki's Observatorium gateway uses `pem.Decode` (reads only the first PEM block) to load CAs, and the Loki Operator reverts any deployment patches. We can't fix the gateway's code and we can't patch its deployment.
+The Loki gateway (Observatorium API) does two things: OIDC auth and request routing. Its OIDC auth is broken for our setup (single CA). We can't fix it, can't patch it, can't disable it.
 
-mto-loki-gateway solves this by:
+But the internal Loki services behind the gateway **don't do OIDC**. They trust any request that reaches them and use the `X-Scope-OrgID` header for tenant isolation. If we handle auth ourselves and talk directly to these services, the CA problem disappears.
 
-1. **Multi-CA OIDC validation** - Uses `x509.AppendCertsFromPEM` to load ALL certificates from a combined CA bundle. Both `service-network-signer` and `CSNCA10-CA` are in the trust pool.
-2. **No dependency on Loki Operator** - Runs as its own Deployment, not managed by the Loki Operator, so no reconciliation reverts.
-3. **Per-tenant authorization** - Validates that the requesting service account has access to the tenant specified in `X-Scope-OrgID`.
-4. **Works for both reads and writes** - Grafana (reads) and OTel Collectors (writes) both use SA tokens, both go through the same gateway.
+```
+Why forwarding to Loki gateway doesn't work:
+
+  Client -> mto-loki-gateway -> Loki Gateway -> Loki Backend
+                 |                    |
+           validates token     ALSO validates token
+           (works, both CAs)   (fails, single CA bug)
+
+Why bypassing works:
+
+  Client -> mto-loki-gateway -> Loki internal services (no OIDC)
+                 |                    |
+           validates token     trusts X-Scope-OrgID header
+           (works, both CAs)   no token validation
+```
 
 ### Architecture
 
 ```
-Current (broken):
-  Grafana/Collector -> Loki Gateway (OIDC with 1 CA) -> Loki Backend
-                            |
-                     pem.Decode reads only first CA
-                     JWKS fetch fails
+                    ┌──────────────────────────────┐
+                    │       mto-loki-gateway        │
+                    │                                │
+  Grafana ──────────►  1. Extract Bearer token       │
+  (reads)           │  2. Validate JWT (both CAs)    │
+                    │  3. Extract sub claim           │
+  OTel Collector ───►  4. Check tenant RBAC           │
+  (writes)          │  5. Route request               │
+                    │                                │
+                    └─────────┬──────────┬───────────┘
+                              │          │
+                     reads    │          │  writes
+                              ▼          ▼
+                    ┌──────────┐  ┌──────────────┐
+                    │  query-  │  │ distributor   │
+                    │ frontend │  │              │
+                    │ :3100    │  │  :3100       │
+                    └────┬─────┘  └──────┬───────┘
+                         │               │
+                         ▼               ▼
+                    ┌────────────────────────┐
+                    │    Loki Storage         │
+                    │  (tenant-isolated by    │
+                    │   X-Scope-OrgID)        │
+                    └────────────────────────┘
 
-Proposed:
-  Grafana/Collector -> mto-loki-gateway -> Loki Gateway -> Loki Backend
-                            |                   |
-                     Validates SA token    openshift-logging mode
-                     with BOTH CAs         (trusts upstream auth)
-                     Enforces tenant RBAC
+  Loki Gateway (Observatorium API) still exists but is NOT in the request path.
+  LokiStack CR stays in static mode. Tenants, roles, roleBindings unchanged.
 ```
 
-### How It Works
+### Request Flow
 
-1. Client sends request with `Authorization: Bearer <SA_TOKEN>` and `X-Scope-OrgID: <tenant>`
-2. mto-loki-gateway validates the JWT token against Kubernetes OIDC discovery
-   - Loads ALL CAs from combined PEM file using `AppendCertsFromPEM`
-   - Connects to `https://kubernetes.default.svc` (service-network-signer CA)
-   - Fetches JWKS from `https://api.ocpinfra01.csni.se:6443` (CSNCA10-CA)
-   - Both succeed because both CAs are in the pool
-3. Extracts `sub` claim (e.g., `system:serviceaccount:otel-monitoring:grafana-instance-sa`)
-4. Checks tenant authorization - is this SA allowed to access this tenant?
-5. Forwards request to Loki backend with appropriate headers
+**Read request (Grafana querying logs):**
+
+```
+1. Grafana sends:
+   GET https://mto-loki-gateway:8080/api/logs/v1/otel-grafana-demo-1/loki/api/v1/query_range?query=...
+   Authorization: Bearer <sa-token>
+   X-Scope-OrgID: otel-grafana-demo-1
+
+2. mto-loki-gateway:
+   - Validates Bearer token against Kubernetes OIDC (both CAs loaded)
+   - Extracts sub: system:serviceaccount:otel-monitoring:grafana-instance-sa
+   - Checks: is this SA allowed to read from otel-grafana-demo-1? -> yes
+   - Strips path prefix: /api/logs/v1/otel-grafana-demo-1
+   - Forwards to: http://loki-query-frontend-http.loki-instance.svc:3100/loki/api/v1/query_range?query=...
+   - Sets header: X-Scope-OrgID: otel-grafana-demo-1
+
+3. query-frontend processes the query, returns results
+```
+
+**Write request (OTel Collector pushing logs):**
+
+```
+1. Collector sends:
+   POST https://mto-loki-gateway:8080/api/logs/v1/otel-grafana-demo-1/loki/api/v1/push
+   Authorization: Bearer <sa-token>
+   X-Scope-OrgID: otel-grafana-demo-1
+
+2. mto-loki-gateway:
+   - Validates Bearer token (same flow)
+   - Checks: is this SA allowed to write to otel-grafana-demo-1? -> yes
+   - Strips path prefix: /api/logs/v1/otel-grafana-demo-1
+   - Forwards to: http://loki-distributor-http.loki-instance.svc:3100/loki/api/v1/push
+   - Sets header: X-Scope-OrgID: otel-grafana-demo-1
+
+3. distributor ingests the logs under tenant otel-grafana-demo-1
+```
+
+### What Changes in LokiStack CR
+
+**Nothing is removed.** The LokiStack CR stays in `static` mode with all existing tenants, roles, and roleBindings. The Loki gateway still runs — it's just not in the request path anymore.
+
+```yaml
+# lokistack.yaml - NO CHANGES needed
+spec:
+  tenants:
+    mode: static                    # stays static
+    authentication:                 # stays as-is
+      - tenantId: otel-grafana-demo-1
+        tenantName: otel-grafana-demo-1
+        oidc:
+          issuerURL: https://kubernetes.default.svc
+          issuerCA:                  # stays (Loki gateway still uses it, just not in our path)
+            caName: loki-manual-ca
+            caKey: ca-bundle.crt
+          usernameClaim: sub
+          groupClaim: groups
+          secret:
+            name: loki-oidc-secret
+    authorization:                  # stays as-is
+      roles: [...]
+      roleBindings: [...]
+```
+
+### What Changes Outside LokiStack
+
+| Where | What | Change |
+|-------|------|--------|
+| **GrafanaDatasource CR** | `url` field | Change from `https://loki-gateway-http.loki-instance.svc:8080/api/logs/v1/...` to `https://mto-loki-gateway.loki-instance.svc:8080/api/logs/v1/...` |
+| **OTel Collector config** | Loki exporter endpoint | Change from Loki gateway URL to mto-loki-gateway URL |
+| **mto-loki-gateway ConfigMap** | New | Tenant-to-SA mappings, CA file paths, Loki backend service URLs |
+| **mto-loki-gateway Deployment** | New | The gateway pod itself |
+| **mto-loki-gateway Service** | New | ClusterIP service exposing port 8080 |
+| **CA ConfigMap** | New | Combined PEM with both `service-network-signer` and `CSNCA10-CA` |
 
 ### Key Implementation Detail
 
@@ -551,27 +656,40 @@ transport := &http.Transport{
 }
 ```
 
-### LokiStack Mode Change
+### URL Rewriting
 
-LokiStack switches from `static` mode to `openshift-logging` mode. In openshift-logging mode, the Loki gateway delegates authentication to the upstream proxy (mto-loki-gateway) instead of doing its own OIDC validation. This eliminates the dual-CA problem at the Loki layer entirely.
+The gateway strips the tenant path prefix and routes to the correct internal service:
 
-### What It Adds Beyond the CA Fix
+```
+Incoming:  /api/logs/v1/<tenant>/loki/api/v1/query_range  (read)
+Outgoing:  /loki/api/v1/query_range  -> loki-query-frontend-http:3100
 
-| Feature | Description |
-|---------|-------------|
-| Multi-CA OIDC | Loads all CAs from PEM bundle, fixes the root cause |
-| Tenant RBAC | Validates SA identity against tenant access rules |
-| Metrics | Prometheus metrics for auth failures, latency, per-tenant traffic |
-| Health checks | Liveness/readiness probes for Kubernetes |
-| Decoupled from Loki Operator | Own Deployment, own lifecycle, no reconciliation conflicts |
+Incoming:  /api/logs/v1/<tenant>/loki/api/v1/push          (write)
+Outgoing:  /loki/api/v1/push          -> loki-distributor-http:3100
 
-### Deployment
+Incoming:  /api/logs/v1/<tenant>/loki/api/v1/tail           (read/websocket)
+Outgoing:  /loki/api/v1/tail           -> loki-query-frontend-http:3100
+```
 
-- Standalone Deployment in the Loki namespace
-- ConfigMap-based configuration (CA paths, Loki backend URL, tenant mappings)
-- Helm chart at `helm/mto-loki-gateway/`
-- Separate container image built from `gateway.Dockerfile`
-- Grafana datasources updated to point at mto-loki-gateway instead of Loki gateway directly
+Routing rule: `/loki/api/v1/push` goes to distributor, everything else goes to query-frontend.
+
+### Tenant RBAC in mto-loki-gateway
+
+The gateway loads tenant access rules from a ConfigMap:
+
+```yaml
+tenants:
+  otel-grafana-demo-1:
+    readers:
+      - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+    writers:
+      - "system:serviceaccount:otel-monitoring:otel-collector-sa"
+  otel-grafana-demo-2:
+    readers:
+      - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+    writers:
+      - "system:serviceaccount:otel-monitoring:otel-collector-sa"
+```
 
 ### Files to Create
 
@@ -581,7 +699,7 @@ LokiStack switches from `static` mode to `openshift-logging` mode. In openshift-
 | `internal/gateway/config.go` | Configuration loading |
 | `internal/gateway/auth.go` | OIDC token validation with multi-CA |
 | `internal/gateway/authz.go` | Per-tenant authorization |
-| `internal/gateway/proxy.go` | Reverse proxy to Loki backend |
+| `internal/gateway/proxy.go` | Reverse proxy with URL rewriting |
 | `internal/gateway/handler.go` | HTTP handler combining auth + proxy |
 | `internal/gateway/metrics.go` | Prometheus metrics |
 | `gateway.Dockerfile` | Container image |

@@ -1349,7 +1349,7 @@ Note: internal Loki services use **https** (port 3100 with TLS), not http.
 
 ### What It Is
 
-A config-driven reverse proxy that authenticates requests via OIDC, validates tenant access, and forwards to any multi-tenant backend. Unlike the Loki-specific gateway in Section 9, this design is **backend-agnostic** — the same binary handles Loki, Tempo, Mimir, or any service that uses a tenant header for isolation. New backends are added via configuration, not code.
+A config-driven reverse proxy that authenticates requests via OIDC, validates tenant access, and forwards to any multi-tenant backend that uses HTTP path-based routing. Unlike the Loki-specific gateway in Section 9, this design is **backend-agnostic** — the same binary handles Loki, Mimir, or any service that uses a tenant header and serves reads/writes on the same HTTP port. New backends are added via configuration, not code. Tempo reads also work, but Tempo writes use protocol-specific ports that require separate handling (see Tempo Write Path Limitation below).
 
 ### Input / Output
 
@@ -1361,7 +1361,7 @@ Input (from client):
 
 Output (to backend):
   - mTLS client certificate (backend-specific)
-  - Tenant header (e.g., X-Scope-OrgID for Loki, X-Scope-OrgID for Tempo)
+  - Tenant header (X-Scope-OrgID — used by Loki, Mimir, and Tempo)
   - Stripped URL path (tenant prefix removed)
   - Original payload forwarded unchanged
 ```
@@ -1436,11 +1436,30 @@ backends:
       clientKey: "/var/run/tls/loki/tls.key"
       caCert: "/var/run/ca/loki/service-ca.crt"
 
-  tempo:
+  # Mimir: reads and writes both use HTTP on port 8080, path-based routing works.
+  # Service names depend on Helm release name. Pattern: {release}-mimir-{component}.
+  # With fullnameOverride: "mimir", names simplify to mimir-distributor, mimir-query-frontend.
+  mimir:
+    pathPrefix: "/api/metrics/v1"
+    routes:
+      - match: "/api/v1/push"
+        upstream: "https://mimir-distributor.mimir-instance.svc:8080"
+      - match: "/otlp/v1/metrics"
+        upstream: "https://mimir-distributor.mimir-instance.svc:8080"
+      - match: "/"
+        upstream: "https://mimir-query-frontend.mimir-instance.svc:8080"
+    tls:
+      clientCert: "/var/run/tls/mimir/tls.crt"
+      clientKey: "/var/run/tls/mimir/tls.key"
+      caCert: "/var/run/ca/mimir/service-ca.crt"
+
+  # Tempo reads: query-frontend serves all read APIs on port 3200.
+  # Tempo writes: NOT routable here — see "Tempo Write Path Limitation" below.
+  # Tempo's distributor uses protocol-specific receiver ports (4318 for OTLP HTTP,
+  # 14268 for Jaeger, 9411 for Zipkin), not the Tempo API port.
+  tempo-reads:
     pathPrefix: "/api/traces/v1"
     routes:
-      - match: "/tempo/api/push"
-        upstream: "https://tempo-distributor.tempo-instance.svc:3200"
       - match: "/"
         upstream: "https://tempo-query-frontend.tempo-instance.svc:3200"
     tls:
@@ -1478,27 +1497,60 @@ backends:
       caCert: "/var/run/ca/loki/service-ca.crt"
 ```
 
-**Add Tempo later** — append to config, restart gateway:
+**Add Mimir later** — append to config, restart gateway:
 
 ```yaml
 backends:
   loki:
     # ... same as above ...
 
-  tempo:
-    pathPrefix: "/api/traces/v1"
+  mimir:
+    pathPrefix: "/api/metrics/v1"
     routes:
-      - match: "/tempo/api/push"
-        upstream: "https://tempo-distributor.tempo-instance.svc:3200"
+      - match: "/api/v1/push"
+        upstream: "https://mimir-distributor.mimir-instance.svc:8080"
+      - match: "/otlp/v1/metrics"
+        upstream: "https://mimir-distributor.mimir-instance.svc:8080"
       - match: "/"
-        upstream: "https://tempo-query-frontend.tempo-instance.svc:3200"
+        upstream: "https://mimir-query-frontend.mimir-instance.svc:8080"
     tls:
-      clientCert: "/var/run/tls/tempo/tls.crt"
-      clientKey: "/var/run/tls/tempo/tls.key"
-      caCert: "/var/run/ca/tempo/service-ca.crt"
+      clientCert: "/var/run/tls/mimir/tls.crt"
+      clientKey: "/var/run/tls/mimir/tls.key"
+      caCert: "/var/run/ca/mimir/service-ca.crt"
 ```
 
-Same binary, same image, same deployment. The gateway doesn't know or care that one backend stores logs and the other stores traces.
+Same binary, same image, same deployment. Both Loki and Mimir use `X-Scope-OrgID` for tenant isolation, path-based routing between distributor (writes) and query-frontend (reads), and the same port for both read and write APIs. The gateway doesn't know or care what each backend does with the request.
+
+### Tempo Write Path Limitation
+
+Tempo **reads** work through the gateway — the query-frontend serves all read APIs (`/api/traces/<traceID>`, `/api/search`, etc.) on a single HTTP port (3200), same as Loki and Mimir.
+
+Tempo **writes** do NOT fit this model. Unlike Loki and Mimir where writes go to a single HTTP endpoint on the same port as reads, Tempo's distributor uses **protocol-specific receiver ports** inherited from the OpenTelemetry Collector:
+
+| Protocol | Port | Path | Notes |
+|----------|------|------|-------|
+| OTLP HTTP | 4318 | `/v1/traces` | Most common for OTel Collectors |
+| OTLP gRPC | 4317 | N/A (gRPC) | Not HTTP — can't route by path |
+| Jaeger Thrift HTTP | 14268 | `/api/traces` | Legacy Jaeger clients |
+| Jaeger gRPC | 14250 | N/A (gRPC) | Legacy Jaeger clients |
+| Zipkin | 9411 | `/api/v2/spans` | Legacy Zipkin clients |
+
+These are **separate ports on the distributor**, not URL paths on the Tempo API port (3200). The gateway's path-based routing can't distinguish between these — it would need to listen on multiple ports and forward to the corresponding distributor port.
+
+**Practical impact:** For Tempo writes, clients would either:
+- Talk directly to the Tempo distributor (bypassing the gateway for writes)
+- Use a separate gateway listener per ingest protocol
+
+Tempo reads through the gateway work fine with the standard config pattern.
+
+### Backend Compatibility Summary
+
+| Backend | Tenant Header | Reads via Gateway | Writes via Gateway | Write Endpoint | Read Endpoint | Notes |
+|---------|--------------|-------------------|-------------------|----------------|---------------|-------|
+| **Loki** | `X-Scope-OrgID` | Yes | Yes | `/loki/api/v1/push` → distributor :3100 | `/loki/api/v1/query_range` etc. → query-frontend :3100 | Verified on cluster |
+| **Mimir** | `X-Scope-OrgID` | Yes | Yes | `/api/v1/push` → distributor :8080 | `/prometheus/api/v1/query_range` etc. → query-frontend :8080 | Service names depend on Helm release |
+| **Tempo reads** | `X-Scope-OrgID` | Yes | N/A | N/A | `/api/traces/<traceID>`, `/api/search` → query-frontend :3200 | |
+| **Tempo writes** | `X-Scope-OrgID` | N/A | **No** | OTLP HTTP :4318, Jaeger :14268, Zipkin :9411 | N/A | Uses protocol-specific receiver ports, not path-based routing |
 
 ### Dynamic Tenant Discovery
 

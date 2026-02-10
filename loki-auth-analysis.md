@@ -1345,6 +1345,249 @@ Note: internal Loki services use **https** (port 3100 with TLS), not http.
 
 ---
 
+## 10. Generic Multi-Tenant Gateway Design (mto-gateway)
+
+### What It Is
+
+A config-driven reverse proxy that authenticates requests via OIDC, validates tenant access, and forwards to any multi-tenant backend. Unlike the Loki-specific gateway in Section 9, this design is **backend-agnostic** — the same binary handles Loki, Tempo, Mimir, or any service that uses a tenant header for isolation. New backends are added via configuration, not code.
+
+### Input / Output
+
+```
+Input (from client):
+  - Bearer token (Kubernetes SA projected token)
+  - Tenant identifier in URL path (e.g., /api/logs/v1/<tenant>/...)
+  - Backend-specific payload (log query, trace push, etc.)
+
+Output (to backend):
+  - mTLS client certificate (backend-specific)
+  - Tenant header (e.g., X-Scope-OrgID for Loki, X-Scope-OrgID for Tempo)
+  - Stripped URL path (tenant prefix removed)
+  - Original payload forwarded unchanged
+```
+
+### Request Flow
+
+```
+  Client (Grafana / OTel Collector)
+    │
+    │  Authorization: Bearer <sa-token>
+    │  GET /api/logs/v1/tenant-a/loki/api/v1/query_range
+    │
+    ▼
+┌─────────────────────────────────────────────────────┐
+│                    mto-gateway                       │
+│                                                     │
+│  1. Extract tenant from URL path                    │
+│     URL: /api/logs/v1/<tenant>/...                  │
+│     Extracted: tenant-a                             │
+│                                                     │
+│  2. OIDC authentication                             │
+│     Validate Bearer token against Kubernetes OIDC   │
+│     Uses AppendCertsFromPEM (loads ALL CAs)         │
+│     Extract sub claim → SA identity                 │
+│                                                     │
+│  3. Validate tenant                                 │
+│     Is "tenant-a" a known tenant?                   │
+│     Query TenantStore (watches MTO Tenant CRs)      │
+│                                                     │
+│  4. Match route                                     │
+│     URL matches backend "loki" routes               │
+│     /loki/api/v1/push → distributor                 │
+│     everything else → query-frontend                │
+│                                                     │
+│  5. Forward request                                 │
+│     Strip tenant prefix from path                   │
+│     Set tenant header (X-Scope-OrgID: tenant-a)     │
+│     Forward with mTLS client cert for this backend  │
+└──────────────────────┬──────────────────────────────┘
+                       │
+                       │  mTLS + X-Scope-OrgID: tenant-a
+                       │  /loki/api/v1/query_range
+                       ▼
+               Backend (Loki query-frontend)
+```
+
+### Config-Driven Design
+
+The gateway reads a single YAML config file. All behavior — tenant header names, URL prefixes, backend addresses, routing rules, TLS settings — comes from config. No backend-specific code exists in the gateway.
+
+```yaml
+# mto-gateway-config.yaml
+
+# Header name used to pass tenant identity to backends
+tenantHeader: "X-Scope-OrgID"
+
+# Optional prefix added to tenant name before setting the header
+# e.g., tenant "team-a" becomes "mto-team-a" in the header
+tenantPrefix: ""
+
+# Named backends with their own routes and TLS settings
+backends:
+  loki:
+    pathPrefix: "/api/logs/v1"
+    routes:
+      - match: "/loki/api/v1/push"
+        upstream: "https://loki-distributor-http.loki-instance.svc:3100"
+      - match: "/"
+        upstream: "https://loki-query-frontend-http.loki-instance.svc:3100"
+    tls:
+      clientCert: "/var/run/tls/loki/tls.crt"
+      clientKey: "/var/run/tls/loki/tls.key"
+      caCert: "/var/run/ca/loki/service-ca.crt"
+
+  tempo:
+    pathPrefix: "/api/traces/v1"
+    routes:
+      - match: "/tempo/api/push"
+        upstream: "https://tempo-distributor.tempo-instance.svc:3200"
+      - match: "/"
+        upstream: "https://tempo-query-frontend.tempo-instance.svc:3200"
+    tls:
+      clientCert: "/var/run/tls/tempo/tls.crt"
+      clientKey: "/var/run/tls/tempo/tls.key"
+      caCert: "/var/run/ca/tempo/service-ca.crt"
+
+# OIDC settings for token validation
+oidc:
+  issuerURL: "https://kubernetes.default.svc"
+  caPath: "/var/run/ca/oidc/ca-bundle.crt"
+
+# SA allowlist
+allowedServiceAccounts:
+  - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+  - "system:serviceaccount:opentelemetry:opentelemetry-collector"
+```
+
+### Example: Adding a Backend with Zero Code Changes
+
+**Loki only** (current need):
+
+```yaml
+backends:
+  loki:
+    pathPrefix: "/api/logs/v1"
+    routes:
+      - match: "/loki/api/v1/push"
+        upstream: "https://loki-distributor-http.loki-instance.svc:3100"
+      - match: "/"
+        upstream: "https://loki-query-frontend-http.loki-instance.svc:3100"
+    tls:
+      clientCert: "/var/run/tls/loki/tls.crt"
+      clientKey: "/var/run/tls/loki/tls.key"
+      caCert: "/var/run/ca/loki/service-ca.crt"
+```
+
+**Add Tempo later** — append to config, restart gateway:
+
+```yaml
+backends:
+  loki:
+    # ... same as above ...
+
+  tempo:
+    pathPrefix: "/api/traces/v1"
+    routes:
+      - match: "/tempo/api/push"
+        upstream: "https://tempo-distributor.tempo-instance.svc:3200"
+      - match: "/"
+        upstream: "https://tempo-query-frontend.tempo-instance.svc:3200"
+    tls:
+      clientCert: "/var/run/tls/tempo/tls.crt"
+      clientKey: "/var/run/tls/tempo/tls.key"
+      caCert: "/var/run/ca/tempo/service-ca.crt"
+```
+
+Same binary, same image, same deployment. The gateway doesn't know or care that one backend stores logs and the other stores traces.
+
+### Dynamic Tenant Discovery
+
+Instead of a static tenant list in config, the gateway watches MTO Tenant CRs in the cluster and builds a live set of valid tenants.
+
+```
+┌─────────────────────────────────────┐
+│           TenantStore               │
+│                                     │
+│  Polls Kubernetes API every 30s     │
+│  (or watches with informer)         │
+│                                     │
+│  Lists: tenantoperator.stakater.com │
+│         /v1beta3 Tenant CRs         │
+│                                     │
+│  Builds: Set{"tenant-a", "tenant-b"}│
+│                                     │
+│  Exposes: IsValid(name) bool        │
+└─────────────────────────────────────┘
+```
+
+When a request arrives with tenant `tenant-a`, the gateway calls `TenantStore.IsValid("tenant-a")`. If no Tenant CR with that name exists, the request is rejected with 403.
+
+This means:
+- **New tenant created** → gateway picks it up on next poll, no restart needed
+- **Tenant deleted** → gateway stops accepting requests for it
+- **No manual tenant lists** to maintain in config
+
+### Components
+
+```
+cmd/gateway/
+  main.go              Load config, start TenantStore, start HTTP server
+
+internal/gateway/
+  config.go            Parse YAML config, validate backend/route definitions
+  proxy.go             Build per-backend reverse proxies with mTLS transports
+  handler.go           HTTP handler: extract tenant → auth → validate → route → forward
+  auth.go              OIDC token validation with multi-CA support
+  tenantstore.go       Watch/poll Tenant CRs, expose IsValid(name) bool
+```
+
+**config.go** — Reads the YAML config, returns typed structs for backends, routes, TLS paths, OIDC settings.
+
+**proxy.go** — For each backend in config, creates an `httputil.ReverseProxy` with a dedicated `http.Transport` configured with that backend's mTLS client cert and CA. Routes within a backend are matched in order (first match wins).
+
+**handler.go** — The main `ServeHTTP` entrypoint. Extracts tenant from URL, calls auth, calls tenant store, finds matching backend by path prefix, delegates to the backend's proxy.
+
+**auth.go** — Validates Bearer tokens via OIDC discovery. Loads all CAs from the configured PEM file using `AppendCertsFromPEM`. Checks the token's `sub` claim against the SA allowlist.
+
+**tenantstore.go** — Maintains an in-memory set of valid tenant names. Periodically lists Tenant CRs from the Kubernetes API using a typed or dynamic client. Thread-safe reads via `sync.RWMutex`.
+
+### TenantValidator Interface
+
+Tenant validation is pluggable. The gateway depends on an interface, not on the Kubernetes-specific implementation.
+
+```go
+// TenantValidator checks whether a tenant name is valid.
+type TenantValidator interface {
+    IsValid(tenant string) bool
+}
+```
+
+Implementations:
+
+| Implementation | Source | Use case |
+|----------------|--------|----------|
+| `KubeTenantStore` | Watches MTO Tenant CRs | Production — tenants from cluster |
+| `StaticTenantList` | Reads from config YAML | Testing or non-MTO setups |
+| `AllowAll` | Returns true | Development / debugging |
+
+The handler receives a `TenantValidator` at construction. In production, it's a `KubeTenantStore`. In tests, it's a `StaticTenantList` or `AllowAll`.
+
+```go
+type Handler struct {
+    auth      *OIDCAuthenticator
+    tenants   TenantValidator
+    backends  map[string]*BackendProxy
+    allowedSA map[string]bool
+}
+```
+
+This separation means:
+- Unit tests don't need a Kubernetes cluster
+- The gateway can run standalone with a static tenant list
+- Alternative tenant sources (e.g., a database, an API) can be added without changing the handler
+
+---
+
 ## Sources
 
 - [Observatorium API - main.go](https://github.com/observatorium/api/blob/main/main.go)

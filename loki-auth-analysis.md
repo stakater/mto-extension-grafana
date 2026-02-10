@@ -1472,10 +1472,12 @@ oidc:
   issuerURL: "https://kubernetes.default.svc"
   caPath: "/var/run/ca/oidc/ca-bundle.crt"
 
-# SA allowlist
-allowedServiceAccounts:
-  - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
-  - "system:serviceaccount:opentelemetry:opentelemetry-collector"
+# Authorization (see "Authorization Model" section for rbac mode)
+authorization:
+  mode: allowlist
+  allowedServiceAccounts:
+    - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+    - "system:serviceaccount:opentelemetry:opentelemetry-collector"
 ```
 
 ### Example: Adding a Backend with Zero Code Changes
@@ -1552,6 +1554,112 @@ Tempo reads through the gateway work fine with the standard config pattern.
 | **Tempo reads** | `X-Scope-OrgID` | Yes | N/A | N/A | `/api/traces/<traceID>`, `/api/search` → query-frontend :3200 | |
 | **Tempo writes** | `X-Scope-OrgID` | N/A | **No** | OTLP HTTP :4318, Jaeger :14268, Zipkin :9411 | N/A | Uses protocol-specific receiver ports, not path-based routing |
 
+### Authorization Model
+
+#### Why There's No Per-Tenant RBAC Today
+
+The gateway currently uses a flat SA allowlist — any allowed SA can access any tenant. This is not an oversight. It reflects how the system actually works:
+
+```
+Grafana (reads):
+  Every request uses the SAME ServiceAccount: grafana-instance-sa
+  The SA doesn't change based on which tenant the user is viewing.
+  Grafana sends Bearer <grafana-sa-token> + X-Scope-OrgID: <tenant>
+  for ALL tenants.
+
+  Per-tenant SA mapping would be:
+    grafana-instance-sa → [tenant-a, tenant-b, tenant-c, ...]  (= all tenants)
+  This is just an allowlist with extra steps.
+
+OTel Collector (writes):
+  Every request uses the SAME ServiceAccount: otel-collector
+  The collector writes to ALL tenants from a single pipeline.
+
+  Per-tenant SA mapping would be:
+    otel-collector → [tenant-a, tenant-b, tenant-c, ...]  (= all tenants)
+  Same thing — an allowlist.
+```
+
+Tenant isolation happens at other layers, not at the gateway:
+
+| Layer | What It Does | Where |
+|-------|-------------|-------|
+| **MTO Extension RBAC** | Maps IdP groups → Grafana orgs. User in `tenant-a-editors` group only sees org `tenant-a`. | Grafana SSO config |
+| **Grafana Datasource Config** | MTO extension creates per-org datasources with the correct tenant in URL and `X-Scope-OrgID`. | GrafanaDatasource CRs |
+| **Backend Storage Isolation** | Loki/Mimir/Tempo store and query data per `X-Scope-OrgID`. Tenants can't see each other's data. | Backend internal |
+
+The gateway sits between Grafana/Collector and the backend. It sees the same SA for every request. The tenant in the request is already determined by the layers above.
+
+#### Optional Per-Tenant RBAC
+
+If the deployment model changes (e.g., different SAs per tenant, third-party clients with limited tenant access), the gateway supports optional per-tenant RBAC via config:
+
+```yaml
+# Default mode: flat allowlist (no per-tenant restrictions)
+authorization:
+  mode: allowlist
+  allowedServiceAccounts:
+    - "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+    - "system:serviceaccount:opentelemetry:opentelemetry-collector"
+
+# Optional mode: per-tenant RBAC
+# authorization:
+#   mode: rbac
+#   rules:
+#     - sa: "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+#       tenants: ["*"]           # all tenants
+#       permissions: [read]
+#     - sa: "system:serviceaccount:opentelemetry:opentelemetry-collector"
+#       tenants: ["*"]           # all tenants
+#       permissions: [write]
+#     - sa: "system:serviceaccount:team-a:team-a-grafana-sa"
+#       tenants: ["tenant-a"]    # only tenant-a
+#       permissions: [read]
+```
+
+In `rbac` mode, the gateway checks three things per request:
+1. Is this SA in the rules at all? (authentication)
+2. Does this SA have access to the requested tenant? (tenant authorization)
+3. Does this SA have the right permission — read or write — for this request? (operation authorization)
+
+Write vs. read is determined by the matched route: if the route points to a distributor, it's a write. Everything else is a read.
+
+#### Authorizer Interface
+
+Authorization is pluggable, same pattern as `TenantValidator`:
+
+```go
+// Authorizer checks whether a subject can perform an action on a tenant.
+type Authorizer interface {
+    Authorize(sa string, tenant string, action Action) bool
+}
+
+type Action string
+
+const (
+    ActionRead  Action = "read"
+    ActionWrite Action = "write"
+)
+```
+
+Implementations:
+
+| Implementation | Config Mode | Behavior |
+|----------------|------------|----------|
+| `AllowlistAuthorizer` | `allowlist` | SA in list → allow all tenants, all actions |
+| `RBACAuthorizer` | `rbac` | SA must match a rule for this tenant + action |
+
+```go
+type Handler struct {
+    auth       *OIDCAuthenticator
+    tenants    TenantValidator
+    authorizer Authorizer
+    backends   map[string]*BackendProxy
+}
+```
+
+The handler calls `authorizer.Authorize(sa, tenant, action)` after authentication and tenant validation. In `allowlist` mode this is just a set lookup. In `rbac` mode it evaluates the rules.
+
 ### Dynamic Tenant Discovery
 
 Instead of a static tenant list in config, the gateway watches MTO Tenant CRs in the cluster and builds a live set of valid tenants.
@@ -1588,8 +1696,9 @@ cmd/gateway/
 internal/gateway/
   config.go            Parse YAML config, validate backend/route definitions
   proxy.go             Build per-backend reverse proxies with mTLS transports
-  handler.go           HTTP handler: extract tenant → auth → validate → route → forward
+  handler.go           HTTP handler: extract tenant → auth → authorize → route → forward
   auth.go              OIDC token validation with multi-CA support
+  authz.go             Authorizer interface + allowlist/RBAC implementations
   tenantstore.go       Watch/poll Tenant CRs, expose IsValid(name) bool
 ```
 
@@ -1599,7 +1708,7 @@ internal/gateway/
 
 **handler.go** — The main `ServeHTTP` entrypoint. Extracts tenant from URL, calls auth, calls tenant store, finds matching backend by path prefix, delegates to the backend's proxy.
 
-**auth.go** — Validates Bearer tokens via OIDC discovery. Loads all CAs from the configured PEM file using `AppendCertsFromPEM`. Checks the token's `sub` claim against the SA allowlist.
+**auth.go** — Validates Bearer tokens via OIDC discovery. Loads all CAs from the configured PEM file using `AppendCertsFromPEM`. Returns the token's `sub` claim (SA identity).
 
 **tenantstore.go** — Maintains an in-memory set of valid tenant names. Periodically lists Tenant CRs from the Kubernetes API using a typed or dynamic client. Thread-safe reads via `sync.RWMutex`.
 
@@ -1623,15 +1732,6 @@ Implementations:
 | `AllowAll` | Returns true | Development / debugging |
 
 The handler receives a `TenantValidator` at construction. In production, it's a `KubeTenantStore`. In tests, it's a `StaticTenantList` or `AllowAll`.
-
-```go
-type Handler struct {
-    auth      *OIDCAuthenticator
-    tenants   TenantValidator
-    backends  map[string]*BackendProxy
-    allowedSA map[string]bool
-}
-```
 
 This separation means:
 - Unit tests don't need a Kubernetes cluster

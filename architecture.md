@@ -84,6 +84,16 @@ The querier physically cannot return another tenant's data because it only opens
                           │  │ from URL │  │               │            │
                           │  └────┬─────┘  └───────────────┘            │
                           │       │                                      │
+                          │  ┌────▼──────────────────────┐              │
+                          │  │   Tenant Authorizer        │              │
+                          │  │                            │              │
+                          │  │  Can this SA access this   │              │
+                          │  │  tenant?                   │              │
+                          │  │  - Static config mapping   │              │
+                          │  │  - OR SubjectAccessReview  │              │
+                          │  │  Denied? → 403             │              │
+                          │  └────┬───────────────────────┘              │
+                          │       │                                      │
                           │       │ sets X-Scope-OrgID = {tenant}        │
                           │       │ strips Authorization header          │
                           │       │                                      │
@@ -102,14 +112,14 @@ The querier physically cannot return another tenant's data because it only opens
 
 #### 1. Handler — Entry point and router
 
-*Why*: Loki has no concept of URL-based tenant routing. Someone needs to look at the incoming URL, figure out which tenant the request is for, and coordinate auth + forwarding in the right order.
+*Why*: Loki has no concept of URL-based tenant routing. Someone needs to look at the incoming URL, figure out which tenant the request is for, and coordinate auth + authorization + forwarding in the right order.
 
 - Extracts tenant from URL path `/api/logs/v1/{tenant}/...`
 - Serves health endpoints (`/healthz`, `/readyz`) without authentication
 - Rejects requests with no tenant in the path (400)
-- Coordinates: authenticate first, then forward
+- Coordinates the pipeline: authenticate → authorize tenant → forward
 
-#### 2. Authenticator — Identity and access control
+#### 2. Authenticator — Identity verification
 
 *Why*: Loki accepts any request with an `X-Scope-OrgID` header with no authentication whatsoever. Without this component, any pod with network access to Loki can read or write any tenant's logs.
 
@@ -117,7 +127,71 @@ The querier physically cannot return another tenant's data because it only opens
 - **Service account allowlist**: Checks the token's subject (e.g., `system:serviceaccount:ns:sa`) against a configured list
 - Uses a custom TLS transport supporting multi-CA PEM bundles
 
-#### 3. Proxy — Tenant-scoped forwarding with mTLS
+#### 3. Tenant Authorizer — Tenant-namespace access control
+
+*Why*: Authentication alone only confirms *who* the caller is. Without this component, any allowed service account can access *any* tenant's logs by changing the URL path. This component ensures a SA can only access tenants it has been explicitly granted permission for — the same isolation the built-in Red Hat gateway provides via SubjectAccessReview.
+
+Two approaches:
+
+**Option A — Static config mapping:**
+
+```yaml
+tenantAccess:
+  "system:serviceaccount:otel-monitoring:grafana-instance-sa":
+    - "team-a"
+    - "team-b"
+    - "application"
+  "system:serviceaccount:opentelemetry:opentelemetry-collector":
+    - "otel-grafana-demo-1"
+    - "otel-grafana-demo-2"
+```
+
+After authentication, the authorizer checks:
+
+```
+authenticated subject = "system:serviceaccount:otel-monitoring:grafana-instance-sa"
+requested tenant      = "team-b"  → in permitted list? → yes → forward
+requested tenant      = "team-c"  → in permitted list? → no  → 403
+```
+
+- Simple, no external dependency
+- Requires config update when tenants change
+
+**Option B — SubjectAccessReview (Kubernetes RBAC):**
+
+For every request, call the Kubernetes API:
+
+```
+POST /apis/authorization.k8s.io/v1/subjectaccessreviews
+{
+  "spec": {
+    "user": "system:serviceaccount:otel-monitoring:grafana-sa",
+    "resourceAttributes": {
+      "namespace": "team-a",
+      "verb": "get",
+      "resource": "pods",
+      "subresource": "logs"
+    }
+  }
+}
+```
+
+- Dynamic — honors RBAC changes immediately without gateway restart
+- Full parity with the built-in Red Hat gateway's security model
+- Adds latency (~1-5ms per request, mitigated with caching)
+- Requires the gateway's own SA to have permission to create SubjectAccessReviews
+
+**Comparison:**
+
+| | Static Config | SubjectAccessReview |
+|---|---|---|
+| Complexity | Low | Medium |
+| Reacts to RBAC changes | No (needs restart) | Yes (immediate) |
+| External dependency | None | Kubernetes API |
+| Latency | None | ~1-5ms (cacheable) |
+| Parity with built-in gateway | Partial | Full |
+
+#### 4. Proxy — Tenant-scoped forwarding with mTLS
 
 *Why*: Loki's distributor (writes) and query-frontend (reads) are separate services. Clients should not need to know which backend handles which request. The original Bearer token and tenant prefix in the URL are meaningless to Loki — something needs to translate the client-facing API into what Loki expects (`X-Scope-OrgID` header + native Loki paths).
 
@@ -130,7 +204,7 @@ Routing:
 - `/loki/api/v1/push` → **Distributor**
 - Everything else → **Query Frontend**
 
-#### 4. TLS — Two separate trust domains
+#### 5. TLS — Two separate trust domains
 
 *Why*: The gateway talks to two completely different systems (Kubernetes OIDC and Loki backends) signed by different CAs. The OIDC side needs to trust multiple CAs in one PEM bundle (the bug upstream Loki gateway gets wrong with `pem.Decode`), while the Loki side needs mutual TLS with client certificates to prove the gateway's identity.
 
@@ -163,8 +237,6 @@ Routing:
 ---
 
 ## Additional Considerations
-
-**Tenant-level authorization**: Mapping between service accounts and which tenants they can access. Without this, any allowed SA can read/write any tenant's logs.
 
 **Rate limiting**: Per-tenant ingestion rate limits to prevent one tenant from overwhelming shared Loki resources. Per-SA request rate limits to prevent abuse.
 

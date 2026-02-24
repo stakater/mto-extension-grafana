@@ -113,7 +113,7 @@ Open `http://localhost:3000` (user: `admin`)
 | **MTO Extension Controller** | Watches `Tenant` and `Grafana` CRs, creates Grafana orgs per tenant, syncs dashboards/datasources |
 | **Grafana Operator** | Manages Grafana instance lifecycle |
 | **Grafana** | Visualization platform with org-based tenant isolation |
-| **Dex** | OIDC provider federating to upstream IdP |
+| **Dex** | OIDC provider federating to upstream IDP |
 | **Keycloak** | Identity provider for users/groups |
 
 ### Reconciliation flow
@@ -206,13 +206,13 @@ kubectl get events -n mto-extension-grafana-system --sort-by='.lastTimestamp'
 
 ### Overview
 
-The extension maps users to tenant-specific Grafana organizations based on IdP group membership.
+The extension maps users to tenant-specific Grafana organizations based on IDP group membership.
 
 **Authentication flow:**
 
 ```text
 ┌──────────┐      ┌─────┐      ┌─────────┐      ┌───────────────────┐
-│   IdP    │ ───► │ Dex │ ───► │ Grafana │ ───► │ MTO Extension     │
+│   IDP    │ ───► │ Dex │ ───► │ Grafana │ ───► │ MTO Extension     │
 │(Keycloak)│      │     │      │         │      │ (org/role mapper) │
 └──────────┘      └─────┘      └─────────┘      └───────────────────┘
      │                              │                    │
@@ -225,7 +225,7 @@ The extension maps users to tenant-specific Grafana organizations based on IdP g
 **How it works:**
 
 - The extension does not perform authentication - it configures Grafana's OAuth
-- IdP (e.g., Keycloak) must issue tokens with a `groups` claim
+- IDP (e.g., Keycloak) must issue tokens with a `groups` claim
 - The extension's `tenantRoleMapping` maps groups like `tenant-myapp-owners` to Grafana org roles
 
 ### SSO modes
@@ -240,7 +240,7 @@ Configure SSO via `spec.sso.mode` in the Grafana CR:
 
 ### Group-to-role mapping
 
-The extension maps IdP groups to Grafana organization roles using two Grafana SSO settings:
+The extension maps IDP groups to Grafana organization roles using two Grafana SSO settings:
 
 | Setting | Purpose |
 |---------|---------|
@@ -250,8 +250,8 @@ The extension maps IdP groups to Grafana organization roles using two Grafana SS
 **How roles are assigned:**
 
 1. `orgMapping` handles per-tenant role assignment (owner→Admin, editor→Editor, viewer→Viewer)
-2. `roleAttributePath` only detects cluster admins (returns `grafanaadmin` or `None`)
-3. Users get roles from `orgMapping` for each organization they belong to
+1. `roleAttributePath` only detects cluster admins (returns `grafanaadmin` or `None`)
+1. Users get roles from `orgMapping` for each organization they belong to
 
 Default patterns use the format `tenant-{{ .Tenant }}-{{ .Role }}s`:
 
@@ -341,7 +341,7 @@ The extension is configured via `Grafana` CR (`grafanas.telemetry.tenantoperator
 | `spec.scaffolding.mode` | enum | `OnAnnotation` | `OnAnnotation`, `Always`, `Never`, `OnLabel` |
 | `spec.sso.mode` | enum | `secret` | `secret`, `inline`, or `disabled` |
 
-#### SSO IdP configuration (`spec.sso.idp`)
+#### SSO IDP configuration (`spec.sso.idp`)
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -363,7 +363,7 @@ Each role (`admin`, `owner`, `editor`, `viewer`) has two fields:
 
 | Field | Description |
 |-------|-------------|
-| `pattern` | Pattern to match against IdP group claims (supports `{{ .Tenant }}` and `{{ .Role }}` templates) |
+| `pattern` | Pattern to match against IDP group claims (supports `{{ .Tenant }}` and `{{ .Role }}` templates) |
 | `grafanaRole` | Grafana role to assign: `grafanaadmin`, `admin`, `editor`, `viewer`, `none` |
 
 **Defaults:**
@@ -593,8 +593,8 @@ tenant-myapp-viewers:2:Viewer
 If a user gets the same role in all orgs instead of per-org roles:
 
 1. Check that `roleAttributePath` doesn't include tenant patterns
-2. Verify `orgMapping` has correct `group:orgID:role` entries
-3. Check controller logs for SSO configuration errors
+1. Verify `orgMapping` has correct `group:orgID:role` entries
+1. Check controller logs for SSO configuration errors
 
 ```sh
 kubectl logs -n mto-extension-grafana-system \
@@ -631,7 +631,7 @@ kubectl exec -n <grafana-namespace> <grafana-pod> -- \
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
-| User can't login | `fallback: deny` and no matching groups | Add user to correct IdP groups or change fallback |
+| User can't login | `fallback: deny` and no matching groups | Add user to correct IDP groups or change fallback |
 | User is Admin everywhere | Tenant patterns in `roleAttributePath` | Upgrade to latest version (fixed in 0.0.3+) |
 | Dashboards not syncing | Missing annotations | Add `mto.grafana/tenant` annotation to dashboard |
-| SSO not working | Wrong issuer/callback URLs | Verify `authUrl`, `tokenUrl` match Dex/IdP config |
+| SSO not working | Wrong issuer/callback URLs | Verify `authUrl`, `tokenUrl` match Dex/IDP config |

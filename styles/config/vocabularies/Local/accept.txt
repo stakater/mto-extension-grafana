@@ -3,4 +3,5 @@
 JMESPath
 [Mm]yapp
 [Oo]rg[s]?
+orgMapping
 [Rr]ollout

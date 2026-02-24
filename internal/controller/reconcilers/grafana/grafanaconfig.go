@@ -167,11 +167,15 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 			log.V(1).Error(nil, "'[auth.generic_auth].autoAssignOrgRole' setting is known to disturb the behavior of the configuration set by the operator", "current_value", val)
 		}
 
+		// Convert boolean strings to actual booleans so the Grafana API
+		// receives JSON booleans (false) instead of JSON strings ("false").
+		settingValue := toSettingValue(v)
+
 		if !ok || trimStr(val) == "" {
-			ssoSettings.Settings[k] = v
+			ssoSettings.Settings[k] = settingValue
 		} else if val != v && !slices.Contains(no_enforce, k) {
 			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
-			ssoSettings.Settings[k] = v
+			ssoSettings.Settings[k] = settingValue
 		}
 	}
 

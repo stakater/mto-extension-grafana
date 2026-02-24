@@ -1,0 +1,6 @@
+[Dd]ex
+[Ee]num
+JMESPath
+[Mm]yapp
+[Oo]rg[s]?
+[Rr]ollout

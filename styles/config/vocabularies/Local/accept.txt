@@ -1,0 +1,7 @@
+[Dd]ex
+[Ee]num
+JMESPath
+[Mm]yapp
+[Oo]rg[s]?
+orgMapping
+[Rr]ollout

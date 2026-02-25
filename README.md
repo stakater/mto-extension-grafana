@@ -2,254 +2,636 @@
 # Tenant Operator Grafana Extension
 <!-- vale on -->
 
-This repository provides the `Grafana` extension for the Tenant Operator, plus
-local tooling and test manifests for running the controller and validating
-multi-tenant behavior.
+This repository provides the `Grafana` extension for the Tenant Operator, enabling
+multi-tenant Grafana organizations with SSO integration.
 
 <!-- vale off -->
 ## Table of contents
 
-    - [Prerequisites](#prerequisites)
-    - [Build and deploy locally](#build-and-deploy-locally)
-    - [Log in to Grafana](#log-in-to-grafana)
-    - [Local testing with Dex, DCO, and upstream Keycloak](#local-testing-with-dex-dco-and-upstream-keycloak)
-    - [E2E tests with Dex, DCO, and upstream Keycloak](#e2e-tests-with-dex-dco-and-upstream-keycloak)
-    - [Make deploy details](#make-deploy-details)
-    - [Keycloak setup](#keycloak-setup)
-      - [Expectations and customization](#expectations-and-customization)
-      - [External Keycloak console](#external-keycloak-console)
-      - [Keycloak requirements](#keycloak-requirements)
-      - [Group name mapping](#group-name-mapping)
-    - [Useful repository locations](#useful-repository-locations)
-    - [Common make targets](#common-make-targets)
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [Development](#development)
+    - [Code changes](#code-changes)
+    - [Running locally](#running-locally)
+    - [Testing](#testing)
+    - [Debugging](#debugging)
+- [SSO configuration](#sso-configuration)
+    - [Overview](#overview)
+    - [SSO modes](#sso-modes)
+    - [Group-to-role mapping](#group-to-role-mapping)
+    - [Testing SSO locally](#testing-sso-locally)
+- [Reference](#reference)
+    - [CRD specification](#crd-specification)
+    - [Example configurations](#example-configurations)
+    - [Make targets](#make-targets)
+    - [Repository structure](#repository-structure)
+- [Troubleshooting](#troubleshooting)
+    - [SSO issues](#sso-issues)
+    - [Controller issues](#controller-issues)
+    - [Common issues](#common-issues)
 <!-- vale on -->
 
-## Prerequisites
+---
 
-`make` does not install system tools. You need these installed on your machine:
+## Quick start
 
-    - `go` (used to bootstrap tools into `./bin`)
-    - `docker` (builds images and runs Kind)
-    - `kubectl` (applies manifests and inspects the cluster)
-    - `make` (runs the repository automation targets)
+### Prerequisites
 
-These are bootstrapped into `./bin` by the `Makefile` when needed:
+- `go`, `docker`, `kubectl`, `make`
+- `helm` (optional)
 
-- `kind` (downloaded via Go and used for the local cluster)
-- `kustomize` (downloaded via Go for manifest generation)
+### Setup
 
-Optional but helpful:
+```sh
+# 1. Set GHCR credentials (token needs read:packages scope)
+export GHCR_USERNAME=<your-github-username>
+export GHCR_TOKEN=<your-github-token>
 
-- `helm` (for debugging charts under `helm/`)
+# 2. Build and deploy to Kind
+make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
+make deploy-core IMG=ghcr.io/stakater/mto-extension-grafana:dev
 
-### GHCR credentials
+# 3. Apply sample resources
+kubectl apply -f test/manifests/grafana-extension.yaml
+kubectl apply -f test/manifests/tenant.yaml
+kubectl apply -f test/manifests/datasource-loki.yaml
+kubectl apply -f test/manifests/dashboard-loki.yaml
+```
 
-1. Create a GHCR token with `read:packages` (and `write:packages` if you plan to
-   push). This is needed to pull images from GHCR.
-1. Export these environment variables (used by `make deploy*` and the
-   `make deploy` details section below):
-
-   ```sh
-   export GHCR_USERNAME=<YOUR_USERNAME>
-   export GHCR_TOKEN=ghp_xxxxx
-   ```
-
-## Build and deploy locally
-
-1. Build the controller image locally:
-
-   ```sh
-   make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
-   ```
-
-   What it does:
-     - Builds the controller image locally.
-     - Tags it as `ghcr.io/stakater/mto-extension-grafana:dev`.
-1. Deploy the core stack to Kind:
-
-   ```sh
-   make deploy-core IMG="ghcr.io/stakater/mto-extension-grafana:dev"
-   ```
-
-   What it does:
-     - Installs custom resource definitions and core dependencies.
-     - Creates the GHCR pull secret in the cluster.
-     - Loads the local image into Kind.
-     - Deploys the controller and a `Grafana` instance.
-1. Apply sample manifests:
-
-   ```sh
-   kubectl apply -f test/manifests/grafana-extension.yaml
-   kubectl apply -f test/manifests/tenant.yaml
-   kubectl apply -f test/manifests/datasource-loki.yaml
-   kubectl apply -f test/manifests/dashboard-loki.yaml
-   ```
-
-<!-- vale off -->
-## Log in to Grafana
-<!-- vale on -->
+### Access Grafana
 
 ```sh
 kubectl port-forward svc/grafana-service -n telemetry 3000:3000
 ```
 
 ```sh
-export GRAFANA_PASSWORD=$(
-  kubectl get secret grafana-admin-credentials -n telemetry \
-    -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -D
-)
+# Get admin password
+kubectl get secret grafana-admin-credentials -n telemetry \
+  -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -d
 ```
 
-Login URL: `http://localhost:3000/login`  
-Username: `admin`  
-Password: `$GRAFANA_PASSWORD`
+Open `http://localhost:3000` (user: `admin`)
 
-<!-- vale off -->
-## Local testing with Dex, DCO, and upstream Keycloak
-<!-- vale on -->
+---
 
-Use this section to validate SSO and tenant mapping locally.
+## Architecture
 
-1. Deploy the demo stack (installs `Dex`, DCO, and `Grafana`). See
-   [Make deploy details](#make-deploy-details).
+```text
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              Kubernetes Cluster                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌─────────────────┐       ┌──────────────────┐       ┌──────────────────┐  │
+│  │   Tenant CRs    │       │  Grafana CR (MTO │       │ GrafanaDashboard │  │
+│  │ (tenant-a, b..) │       │    Extension)    │       │ GrafanaDataSource│  │
+│  └────────┬────────┘       └────────┬─────────┘       └────────┬─────────┘  │
+│           │                         │                          │            │
+│           └─────────────┬───────────┴──────────────────────────┘            │
+│                         ▼                                                   │
+│           ┌─────────────────────────────┐                                   │
+│           │  MTO Extension Controller   │                                   │
+│           └─────────────┬───────────────┘                                   │
+│                         │                                                   │
+│           ┌─────────────┼───────────────┐                                   │
+│           ▼             ▼               ▼                                   │
+│  ┌────────────┐  ┌────────────┐  ┌─────────────┐                            │
+│  │ Create Org │  │   Sync     │  │  Configure  │                            │
+│  │ per Tenant │  │ Dashboards │  │  SSO (Dex)  │                            │
+│  └────────────┘  │ DataSources│  └──────┬──────┘                            │
+│                  └────────────┘         │                                   │
+│                                         ▼                                   │
+│                               ┌──────────────────┐                          │
+│                               │     Grafana      │◄── Users via Dex/Keycloak│
+│                               └──────────────────┘                          │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Components
+
+| Component | Description |
+|-----------|-------------|
+| **MTO Extension Controller** | Watches `Tenant` and `Grafana` CRs, creates Grafana orgs per tenant, syncs dashboards/datasources |
+| **Grafana Operator** | Manages Grafana instance lifecycle |
+| **Grafana** | Visualization platform with org-based tenant isolation |
+| **Dex** | OIDC provider federating to upstream IDP |
+| **Keycloak** | Identity provider for users/groups |
+
+### Reconciliation flow
+
+1. `Tenant` CR created (e.g., `tenant-a`)
+1. Controller creates corresponding Grafana organization
+1. `GrafanaDashboard`/`GrafanaDataSource` CRs with matching annotations sync to tenant org
+1. Users logging in via SSO map to organizations based on group membership
+
+---
+
+## Development
+
+### Code changes
+
+```sh
+# 1. Edit code in internal/controller/ or internal/client/
+
+# 2. Regenerate manifests (if API types changed)
+make manifests generate
+
+# 3. Lint and format
+make fmt vet lint
+
+# 4. Run unit tests
+make test
+
+# 5. Rebuild and redeploy
+make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
+make deploy-core IMG=ghcr.io/stakater/mto-extension-grafana:dev
+```
+
+### Running locally
+
+Run the controller on your machine (faster iteration):
+
+```sh
+make install-dependencies install
+make run
+```
+
+### Testing
+
+#### Unit tests
+
+```sh
+make test                    # Standard output
+make test VERBOSE=1          # Verbose
+make test VERY_VERBOSE=1     # Very verbose (ginkgo -vv)
+make test LABEL="unit"       # Filter by label
+```
+
+#### E2E tests
+
+```sh
+# Deploy full stack with SSO
+make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
+make deploy IMG=ghcr.io/stakater/mto-extension-grafana:dev
+
+# Run E2E tests
+make test-e2e
+```
+
+See [test/e2e/README.md](test/e2e/README.md) for E2E coverage details.
+
+### Debugging
+
+```sh
+# Controller logs
+kubectl logs -n mto-extension-grafana-system \
+  deploy/mto-extension-grafana-controller-manager -f
+
+# Extension CR status
+kubectl get grafana -A
+kubectl describe grafana <name> -n mto-extension-grafana-system
+
+# Tenant resources
+kubectl get tenants -A
+
+# Grafana Operator resources
+kubectl get grafanas,grafanadashboards,grafanadatasources -A
+
+# Events
+kubectl get events -n mto-extension-grafana-system --sort-by='.lastTimestamp'
+```
+
+---
+
+## SSO configuration
+
+### Overview
+
+The extension maps users to tenant-specific Grafana organizations based on IDP group membership.
+
+**Authentication flow:**
+
+```text
+┌──────────┐      ┌─────┐      ┌─────────┐      ┌───────────────────┐
+│   IDP    │ ───► │ Dex │ ───► │ Grafana │ ───► │ MTO Extension     │
+│(Keycloak)│      │     │      │         │      │ (org/role mapper) │
+└──────────┘      └─────┘      └─────────┘      └───────────────────┘
+     │                              │                    │
+     │                              │                    │
+     ▼                              ▼                    ▼
+  users & groups             OIDC login with       maps groups to
+  with `groups` claim        `groups` claim        tenant orgs & roles
+```
+
+**How it works:**
+
+- The extension does not perform authentication - it configures Grafana's OAuth
+- IDP (e.g., Keycloak) must issue tokens with a `groups` claim
+- The extension's `tenantRoleMapping` maps groups like `tenant-myapp-owners` to Grafana org roles
+
+### SSO modes
+
+Configure SSO via `spec.sso.mode` in the Grafana CR:
+
+| Mode | Use case |
+|------|----------|
+| `disabled` | No SSO - use Grafana's built-in auth only |
+| `inline` | SSO config defined directly in the CR (good for development) |
+| `secret` | SSO config stored in a Kubernetes Secret (recommended for production) |
+
+### Group-to-role mapping
+
+The extension maps IDP groups to Grafana organization roles using two Grafana SSO settings:
+
+| Setting | Purpose |
+|---------|---------|
+| `orgMapping` | Maps groups to specific orgs with roles: `group:orgID:role` |
+| `roleAttributePath` | JMESPath for cluster-admin detection only |
+
+**How roles are assigned:**
+
+1. `orgMapping` handles per-tenant role assignment (owner→Admin, editor→Editor, viewer→Viewer)
+1. `roleAttributePath` only detects cluster admins (returns `grafanaadmin` or `None`)
+1. Users get roles from `orgMapping` for each organization they belong to
+
+Default patterns use the format `tenant-{{ .Tenant }}-{{ .Role }}s`:
+
+| Tenant Role | Default Pattern | Grafana Role |
+|-------------|-----------------|--------------|
+| `owner` | `tenant-{tenant}-owners` | Admin |
+| `editor` | `tenant-{tenant}-editors` | Editor |
+| `viewer` | `tenant-{tenant}-viewers` | Viewer |
+
+**Example:** For tenant `myapp`, a user in group `tenant-myapp-editors` gets **Editor** role in the **myapp** organization.
+
+**Cluster admins** are mapped using the `admin` role with pattern `clusteradmin || cluster-admin` (assigns GrafanaAdmin server-wide privileges).
+
+#### Role hierarchy
+
+```text
+GrafanaAdmin  (server-wide admin, access to all orgs)
+     │
+   Admin      (org-level, full control within org)
+     │
+   Editor     (org-level, can edit dashboards/alerts)
+     │
+   Viewer     (org-level, read-only access)
+     │
+   None       (no access, login denied if fallback=deny)
+```
+
+#### Multi-org role assignment
+
+Users can have different roles in different organizations based on their group membership:
+
+```text
+User with groups: [tenant-app1-owners, tenant-app2-editors]
+  → app1 org: Admin (from tenant-app1-owners)
+  → app2 org: Editor (from tenant-app2-editors)
+```
+
+### Testing SSO locally
+
+The demo stack includes a pre-configured Dex instance connected to an external Keycloak.
+
+1. Deploy with SSO enabled:
 
    ```sh
    make deploy
    ```
 
-1. Ensure `Keycloak` is reachable and configured with the required OIDC client
-   and group mappings (see [the setup section](#keycloak-setup)).
-1. Port-forward `Grafana` and `Dex`:
+1. Port-forward services:
 
    ```sh
    kubectl port-forward -n telemetry svc/grafana-service 3000:3000
    kubectl port-forward -n dex svc/dex 5556:5556
    ```
 
-1. Apply test data:
+1. Create test tenants:
 
    ```sh
-   kubectl apply -f test/manifests/datasource-loki.yaml
-   kubectl apply -f test/manifests/dashboard-loki.yaml
    kubectl apply -f test/manifests/tenant-a.yaml
    kubectl apply -f test/manifests/tenant-b.yaml
    ```
 
-Expected results:
+1. Open `http://localhost:3000` and click "Sign in with Dex"
 
-- You can log in to `Grafana` via `Dex` (auth backed by `Keycloak`).
-- `Grafana` organizations are auto-created per tenant.
-- The sample dashboards and data sources are visible in the correct organizations.
+**Keycloak configuration:**
 
-<!-- vale off -->
-## E2E tests with Dex, DCO, and upstream Keycloak
-<!-- vale on -->
+The demo uses an external Keycloak instance configured in `test/dex/dex-keycloak-connector.yaml`. To use a different Keycloak:
 
-Run the full demo stack plus tests:
+1. Update the secret config in `test/dex/keycloak-connector-secret.yaml` with your Keycloak details
+1. Base64 encode and update the `config` field in `test/dex/dex-keycloak-connector.yaml`
+1. Redeploy with `make deploy`
 
-1. Build the controller image locally:
+---
 
-   ```sh
-   make docker-build IMG=ghcr.io/stakater/mto-extension-grafana:dev
-   ```
+## Reference
 
-1. Deploy the full demo stack:
+### CRD specification
 
-   ```sh
-   make deploy IMG="ghcr.io/stakater/mto-extension-grafana:dev"
-   ```
+The extension is configured via `Grafana` CR (`grafanas.telemetry.tenantoperator.stakater.com`).
 
-   See [Make deploy details](#make-deploy-details) for what this installs.
-1. Run the E2E tests:
+#### Core fields
 
-   ```sh
-   make test-e2e
-   ```
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `spec.server.name` | string | required | Grafana instance name |
+| `spec.server.namespace` | string | required | Grafana instance namespace |
+| `spec.deletionPolicy` | enum | `Delete` | `Delete` or `Orphan` |
+| `spec.scaffolding.mode` | enum | `OnAnnotation` | `OnAnnotation`, `Always`, `Never`, `OnLabel` |
+| `spec.sso.mode` | enum | `secret` | `secret`, `inline`, or `disabled` |
 
-See [E2E suite coverage](test/e2e/README.md) for what the E2E suite covers and its assumptions.
+#### SSO IDP configuration (`spec.sso.idp`)
 
-Notes:
+| Field | Default | Description |
+|-------|---------|-------------|
+| `issuer` | required | OIDC provider URL |
+| `clientId` | required | OAuth2 client ID |
+| `clientSecret` | required | OAuth2 client secret |
+| `redirectUri` | required | Grafana callback URL |
+| `scope` | `openid email profile groups offline_access` | OAuth2 scopes |
+| `authUrl` | `{{ issuer }}/dex/auth` | Authorization endpoint |
+| `tokenUrl` | `{{ issuer }}/dex/token` | Token endpoint |
+| `apiUrl` | `{{ issuer }}/dex/api` | UserInfo endpoint |
+| `loginAttributePath` | `preferred_username` | JMESPath for username |
+| `orgAttributeName` | `groups` | Claim for org mapping |
+| `roleAttributeName` | `groups` | Claim for role mapping |
 
-- The GHCR token must have permission to pull images.
-- `Keycloak` requirements: see [the setup section](#keycloak-setup).
+#### Tenant role mapping (`spec.tenantRoleMapping`)
 
-## Make deploy details
+Each role (`admin`, `owner`, `editor`, `viewer`) has two fields:
 
-`make deploy` installs:
+| Field | Description |
+|-------|-------------|
+| `pattern` | Pattern to match against IDP group claims (supports `{{ .Tenant }}` and `{{ .Role }}` templates) |
+| `grafanaRole` | Grafana role to assign: `grafanaadmin`, `admin`, `editor`, `viewer`, `none` |
 
-- `Grafana` Extension custom resource definitions and controller.
-- The Tenant custom resource definition, Prometheus Operator, cert-manager, `Grafana` Operator, and a
-  `Grafana` instance.
-- A GHCR pull secret and the controller image (loaded into Kind).
-- `Dex` + DCO and demo manifests used by the tests.
+**Defaults:**
 
-<!-- vale off -->
-## Keycloak setup
-<!-- vale on -->
+| Role | Default Pattern | Default Grafana Role |
+|------|-----------------|----------------------|
+| `admin` | `clusteradmin \|\| cluster-admin` | `grafanaadmin` |
+| `owner` | `tenant-{{ .Tenant }}-{{ .Role }}s` | `admin` |
+| `editor` | `tenant-{{ .Tenant }}-{{ .Role }}s` | `editor` |
+| `viewer` | `tenant-{{ .Tenant }}-{{ .Role }}s` | `viewer` |
 
-### Expectations and customization
+**Additional fields:**
 
-`Dex` uses `Keycloak` as the upstream OIDC provider. `Grafana` talks to `Dex`, and `Dex`
-talks to `Keycloak`. `Keycloak` is expected to provide:
+| Field | Default | Description |
+|-------|---------|-------------|
+| `tieBreakStrategy` | `highest` | When user matches multiple roles: `highest`, `lowest`, `deny` |
+| `fallback` | `deny` | When no role matches: `deny`, `allow`, `viewer`, `editor`, `admin` |
 
-- A realm with an OIDC confidential client for `Dex`.
-- Valid redirect URLs (for local port-forward, this includes
-  `http://localhost:5556/callback`).
-- Users with email + group membership so `Grafana` organization mapping can work.
+### Example configurations
 
-If you use a different `Keycloak` instance or realm, update:
+#### Minimal (SSO disabled)
 
-- The connector secret in `test/dex/dex-keycloak-connector.yaml` (base64
-  `config` contains `issuer`, `clientID`, `clientSecret`, `redirectURIs`,
-  `logoutURL`, and `scopes`).
-- Any references to the external `Keycloak` console URL below.
-- Group/role mapping in `Keycloak` to ensure the `groups` claim is present in the
-  ID token (see requirements below).
+```yaml
+apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
+kind: Grafana
+metadata:
+  name: grafana-extension
+  namespace: mto-extension-grafana-system
+spec:
+  server:
+    name: grafana
+    namespace: telemetry
+  sso:
+    mode: disabled
+  scaffolding:
+    mode: OnAnnotation
+  deletionPolicy: Delete
+```
 
-<!-- vale off -->
-### External Keycloak console
-<!-- vale on -->
+#### With inline SSO
 
-`https://mto-demo-keycloak.apps.xy1462m7s.stakater.cloud/admin/master/console/#/mto/users`
+```yaml
+apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
+kind: Grafana
+metadata:
+  name: mto-extension-grafana
+  namespace: mto-extension-grafana-system
+spec:
+  server:
+    name: grafana
+    namespace: telemetry
+  sso:
+    mode: inline
+    idp:
+      issuer: http://dex.dex.svc.cluster.local:5556
+      clientId: grafana-client
+      clientSecret: <your-secret>
+      redirectUri: http://localhost:3000/login/generic_oauth
+      authUrl: http://localhost:5556/auth
+      tokenUrl: http://dex.dex.svc.cluster.local:5556/token
+      apiUrl: http://dex.dex.svc.cluster.local:5556/userinfo
+      loginAttributePath: preferred_username
+      orgAttributeName: groups
+      roleAttributeName: groups
+  tenantRoleMapping:
+    admin:
+      grafanaRole: grafanaadmin
+      pattern: clusteradmin || cluster-admin
+    owner:
+      grafanaRole: admin
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    editor:
+      grafanaRole: editor
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    viewer:
+      grafanaRole: viewer
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    tieBreakStrategy: highest
+    fallback: deny
+  scaffolding:
+    mode: OnAnnotation
+  deletionPolicy: Delete
+```
 
-Ask for credentials.
+#### With secret reference
 
-<!-- vale off -->
-### Keycloak requirements
-<!-- vale on -->
+```yaml
+apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
+kind: Grafana
+metadata:
+  name: mto-extension-grafana
+  namespace: mto-extension-grafana-system
+spec:
+  server:
+    name: grafana
+    namespace: telemetry
+  sso:
+    mode: secret
+    secretRef:
+      name: grafana-sso-credentials
+  tenantRoleMapping:
+    admin:
+      grafanaRole: grafanaadmin
+      pattern: clusteradmin || cluster-admin
+    owner:
+      grafanaRole: admin
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    editor:
+      grafanaRole: editor
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    viewer:
+      grafanaRole: viewer
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    tieBreakStrategy: highest
+    fallback: deny
+  scaffolding:
+    mode: OnAnnotation
+  deletionPolicy: Delete
+```
 
-Besides the basic OIDC confidential client setup (client ID, secret, redirect
-URLs, and standard scopes like roles/groups/profile/email), the critical
-requirement is adding a Group Membership protocol mapper named "Group" that
-maps user groups to the "groups" claim in JWT tokens (with full path disabled
-and multi-valued enabled). This enables tenant-based organization mapping in
-`Grafana`. Optionally add an email mapper for user info, and session-based mappers
-(Client IP/ID/Host) for logging.
+### Make targets
 
-### Group name mapping
+| Target | Description |
+|--------|-------------|
+| `make docker-build` | Build controller image |
+| `make deploy-core` | Deploy minimal stack (dependencies + controller) |
+| `make deploy` | Deploy full stack with SSO (core + Dex + DCO) |
+| `make test` | Run unit tests |
+| `make test-e2e` | Run E2E tests |
+| `make run` | Run controller locally |
+| `make manifests` | Generate CRDs and RBAC |
+| `make fmt vet lint` | Format and lint code |
 
-`Grafana` organization mapping depends on group names matching `tenantRoleMapping`
-patterns. The default patterns are:
+#### Deploy phases
 
-- `tenant-{{ .Tenant }}-owners`
-- `tenant-{{ .Tenant }}-editors`
-- `tenant-{{ .Tenant }}-viewers`
+`make deploy` runs two phases: `deploy-core` then `deploy-demo`.
 
-For example, tenant `tenant-a` expects groups like `tenant-tenant-a-owners`,
-`tenant-tenant-a-editors`, and `tenant-tenant-a-viewers`.
+##### Phase 1: deploy-core
 
-## Useful repository locations
+This phase sets up the Kind cluster, dependencies, and controller:
 
-- `cmd/`: controller entrypoint
-- `internal/controller/`: reconciliation logic
-- `internal/client/`: `Grafana` API client
-- `config/`: custom resource definitions, RBAC, and `Kustomize` setup
-- `test/`: E2E scaffolding, manifests, and fixtures
+1. **Cluster** - Creates or updates a Kind cluster via `make cluster`
+1. **Load image** - If `IMG` exists locally, loads it into Kind; otherwise pulls from registry
+1. **Pull secret** - Creates `saap-dockerconfigjson` secret for GHCR access
+1. **Dependencies** - Installs in order:
+   - Tenant CRD (`hack/e2e/tenant-crd.yaml`)
+   - Prometheus Operator (bundle YAML)
+   - cert-manager (bundle YAML)
+   - Grafana Operator (Helm)
+   - Grafana instance in `telemetry` namespace (`test/manifests/grafana.yaml`)
+1. **Extension CRDs** - Applies CRDs from `config/crd` and waits for establishment
+1. **Controller** - Builds and applies manifests from `config/default`, waits for rollout
 
-## Common make targets
+##### Phase 2: deploy-demo
 
-- `make docker-build`: builds the controller image locally
-- `make deploy-core`: deploys minimal stack to Kind (core dependencies + controller)
-- `make deploy`: deploys full demo stack (see
-  [Make deploy details](#make-deploy-details))
-- `make test-e2e`: runs the end-to-end tests
+This phase adds SSO and the demo instance for E2E tests:
+
+1. **DCO pull secret** - Creates GHCR pull secret in `dex` namespace
+1. **Dex** - Installs via Helm (`helm/dex/values.yaml`) into `dex` namespace
+1. **DCO** - Installs Dex Config Operator from `ghcr.io/stakater/charts/dex-config-operator`
+1. **Demo manifests** - Applies Dex-Keycloak connector, Dex-Grafana client, Dex config, and demo instance (`test/manifests/grafana-ext-inline-demo.yaml`)
+1. **Wait** - Waits for Grafana extension and deployment to be ready
+
+**Result:** A Kind cluster with Prometheus Operator, cert-manager, Grafana Operator, Grafana instance, Dex, DCO, and the MTO extension controller.
+
+### Repository structure
+
+```text
+api/v1alpha1/           # CRD Go types
+cmd/                    # Controller entrypoint
+internal/
+  controller/           # Reconciliation logic
+  client/               # Grafana API client
+  utils/                # Shared utilities
+config/
+  crd/                  # Custom Resource Definitions
+  rbac/                 # RBAC manifests
+  default/              # Kustomize deployment base
+  manager/              # Controller manager config
+test/
+  manifests/            # Sample CRs for testing
+  e2e/                  # E2E test suite
+  dex/                  # Dex configuration
+helm/                   # Helm value files for dependencies
+```
+
+---
+
+## Troubleshooting
+
+### SSO issues
+
+#### Check current SSO settings
+
+```sh
+# Get Grafana pod
+kubectl get pods -n <grafana-namespace> -l app.kubernetes.io/name=grafana
+
+# Check SSO settings via API
+kubectl exec -n <grafana-namespace> <grafana-pod> -- \
+  wget -q -O - --header="Authorization: Basic $(echo -n admin:<password> | base64)" \
+  http://localhost:3000/api/v1/sso-settings/generic_oauth
+```
+
+#### Verify roleAttributePath
+
+Should only contain cluster-admin patterns:
+
+```text
+contains(join(' ', groups), 'clusteradmin') && 'grafanaadmin' || 'None'
+```
+
+Should NOT contain tenant-specific patterns (those are handled by orgMapping).
+
+#### Verify orgMapping
+
+Should contain entries for each tenant:
+
+```text
+tenant-myapp-owners:2:Admin,
+tenant-myapp-editors:2:Editor,
+tenant-myapp-viewers:2:Viewer
+```
+
+#### User gets wrong role
+
+If a user gets the same role in all orgs instead of per-org roles:
+
+1. Check that `roleAttributePath` doesn't include tenant patterns
+1. Verify `orgMapping` has correct `group:orgID:role` entries
+1. Check controller logs for SSO configuration errors
+
+```sh
+kubectl logs -n mto-extension-grafana-system \
+  deploy/mto-extension-grafana-controller-manager | grep -i sso
+```
+
+### Controller issues
+
+#### Extension not reconciling
+
+```sh
+# Check extension status
+kubectl get grafana -A
+kubectl describe grafana <name> -n mto-extension-grafana-system
+
+# Check for errors
+kubectl logs -n mto-extension-grafana-system \
+  deploy/mto-extension-grafana-controller-manager --tail=100 | grep -i error
+```
+
+#### Tenant orgs not created
+
+```sh
+# Verify tenants exist
+kubectl get tenants -A
+
+# Check Grafana orgs via API
+kubectl exec -n <grafana-namespace> <grafana-pod> -- \
+  wget -q -O - --header="Authorization: Basic $(echo -n admin:<password> | base64)" \
+  http://localhost:3000/api/orgs
+```
+
+### Common issues
+
+| Issue | Cause | Solution |
+|-------|-------|----------|
+| User can't login | `fallback: deny` and no matching groups | Add user to correct IDP groups or change fallback |
+| User is Admin everywhere | Tenant patterns in `roleAttributePath` | Upgrade to latest version (fixed in 0.0.3+) |
+| Dashboards not syncing | Missing annotations | Add `mto.grafana/tenant` annotation to dashboard |
+| SSO not working | Wrong issuer/callback URLs | Verify `authUrl`, `tokenUrl` match Dex/IDP config |

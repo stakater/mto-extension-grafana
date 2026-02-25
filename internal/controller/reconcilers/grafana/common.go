@@ -19,6 +19,7 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -269,6 +270,15 @@ func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectM
 
 func trimStr(val string) string {
 	return strings.TrimFunc(val, unicode.IsSpace)
+}
+
+// toSettingValue converts boolean strings ("true"/"false") to actual booleans
+// so the Grafana API receives proper JSON booleans instead of strings.
+func toSettingValue(v string) any {
+	if b, err := strconv.ParseBool(v); err == nil {
+		return b
+	}
+	return v
 }
 
 func trimBytes(val []byte) string {

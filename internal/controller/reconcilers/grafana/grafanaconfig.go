@@ -28,7 +28,7 @@ const strOrgMappingFormat = "%s:%s:%s,"
 const useRefreshToken = "true"
 const autoLogin = "true"
 const allowAssignGrafanaAdmin = "true"
-const roleAttributeStrict = "true"
+const roleAttributeStrict = "false"
 
 type GrafanaConfigReconciler struct {
 	client    client.Client
@@ -167,11 +167,15 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 			log.V(1).Error(nil, "'[auth.generic_auth].autoAssignOrgRole' setting is known to disturb the behavior of the configuration set by the operator", "current_value", val)
 		}
 
+		// Convert boolean strings to actual booleans so the Grafana API
+		// receives JSON booleans (false) instead of JSON strings ("false").
+		settingValue := toSettingValue(v)
+
 		if !ok || trimStr(val) == "" {
-			ssoSettings.Settings[k] = v
+			ssoSettings.Settings[k] = settingValue
 		} else if val != v && !slices.Contains(no_enforce, k) {
 			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
-			ssoSettings.Settings[k] = v
+			ssoSettings.Settings[k] = settingValue
 		}
 	}
 
@@ -287,10 +291,15 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 
 // buildRoleAttributePath builds the role_attribute_path for Grafana SSO settings.
 //
-// IMPORTANT: This function only handles cluster-admin patterns, NOT tenant-specific roles.
-// Tenant roles (owner/editor/viewer) are handled by orgMapping which specifies role per org.
-// Using roleAttributePath for tenant roles causes issues because Grafana takes the HIGHEST
-// of roleAttributePath and orgMapping roles, which breaks per-org role assignment.
+// This function only handles cluster-admin patterns, NOT tenant-specific roles.
+// Tenant roles (owner/editor/viewer) are handled exclusively by orgMapping,
+// which assigns the correct role per org. Including tenant roles here would
+// cause Grafana to take the HIGHEST of roleAttributePath and orgMapping,
+// breaking per-org role assignment.
+//
+// roleAttributeStrict is set to false so that tenant users whose
+// roleAttributePath evaluates to the fallback (e.g. 'None') are not blocked
+// from logging in — orgMapping still assigns their per-org roles.
 func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 	ctx context.Context,
 	ext *extv1alpha1.Grafana,
@@ -357,7 +366,6 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 	var exprs []string
 
 	// Only cluster-wide admin patterns (no tenant templating).
-	// Tenant roles are handled by orgMapping which specifies role per org.
 	adminEntry := ext.Spec.TenantRoleMapping.Admin
 	exprs = append(exprs, looper(adminEntry.Pattern, adminEntry.GrafanaRole)...)
 

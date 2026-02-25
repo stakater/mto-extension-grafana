@@ -169,7 +169,6 @@ var _ = BeforeSuite(func() {
 		go drain(stdout)
 		go drain(stderr)
 
-		go func() { _ = cmd.Wait() }()
 		return nil
 	}
 

@@ -168,7 +168,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(result).To(ContainSubstring("cluster-admin"))
 			Expect(result).To(ContainSubstring("grafanaadmin"))
 
-			By("NOT including tenant patterns")
+			By("NOT including tenant patterns — tenant roles are handled by orgMapping only")
 			Expect(result).NotTo(ContainSubstring("owners"))
 			Expect(result).NotTo(ContainSubstring("editors"))
 			Expect(result).NotTo(ContainSubstring("viewers"))
@@ -278,7 +278,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Entry("viewer fallback returns Viewer", extv1alpha1.FallbackStrategyViewer, "Viewer"),
 		)
 
-		It("should return only fallback when no admin pattern is set", func() {
+		It("should return only fallback when no admin pattern is set and no tenants", func() {
 			ext := &extv1alpha1.Grafana{
 				Spec: extv1alpha1.GrafanaSpec{
 					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
@@ -299,6 +299,13 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			result := r.buildRoleAttributePath(context.TODO(), ext, vars)
 
 			Expect(result).To(Equal("'None'"))
+		})
+
+		It("should set roleAttributeStrict to false", func() {
+			By("verifying the constant is false so tenant users are not blocked by roleAttributePath fallback")
+			Expect(roleAttributeStrict).To(Equal("false"),
+				"roleAttributeStrict must be false; tenant users get 'None' from roleAttributePath "+
+					"but orgMapping assigns their per-org roles — strict=true would block them")
 		})
 	})
 })

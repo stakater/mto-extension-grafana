@@ -150,7 +150,6 @@ func startPortForward(namespace, resource string, localPort, remotePort int) (*p
 	pf.drainWg.Add(2)
 	go drain(stdout)
 	go drain(stderr)
-	go func() { _ = cmd.Wait() }()
 
 	return pf, nil
 }
@@ -402,18 +401,93 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 		roleAttributeRaw, ok := settings.Settings["roleAttributePath"]
 		Expect(ok).To(BeTrue(), "roleAttributePath must be present in SSO settings")
 		roleAttributePath := fmt.Sprintf("%v", roleAttributeRaw)
+
+		By("verifying cluster-admin patterns are present in roleAttributePath")
 		Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'clusteradmin') && 'grafanaadmin'"))
 		Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'cluster-admin') && 'grafanaadmin'"))
-		Expect(roleAttributePath).To(ContainSubstring(
-			fmt.Sprintf("contains(join(' ', groups), 'tenant-%s-owners') && 'admin'", tenantName),
-		))
-		Expect(roleAttributePath).To(ContainSubstring(
-			fmt.Sprintf("contains(join(' ', groups), 'tenant-%s-editors') && 'editor'", tenantName),
-		))
-		Expect(roleAttributePath).To(ContainSubstring(
-			fmt.Sprintf("contains(join(' ', groups), 'tenant-%s-viewers') && 'viewer'", tenantName),
-		))
+
+		By("verifying tenant patterns are NOT in roleAttributePath — tenant roles handled by orgMapping only")
+		Expect(roleAttributePath).NotTo(ContainSubstring("owners"))
+		Expect(roleAttributePath).NotTo(ContainSubstring("editors"))
+		Expect(roleAttributePath).NotTo(ContainSubstring("viewers"))
+		Expect(roleAttributePath).NotTo(ContainSubstring(fmt.Sprintf("tenant-%s", tenantName)))
+
 		Expect(roleAttributePath).To(ContainSubstring("'None'"))
+
+		By("verifying roleAttributeStrict is false so tenant users are not blocked")
+		strictRaw, ok := settings.Settings["roleAttributeStrict"]
+		Expect(ok).To(BeTrue(), "roleAttributeStrict must be present in SSO settings")
+		Expect(fmt.Sprintf("%v", strictRaw)).To(Equal("false"),
+			"roleAttributeStrict must be false; tenant users get 'None' from roleAttributePath "+
+				"but orgMapping assigns their per-org roles")
+	})
+
+	It("includes all tenants in orgMapping and excludes tenant roles from roleAttributePath", func() {
+		const tenantBFile = "test/manifests/tenant-b.yaml"
+		const tenantBName = "tenant-b"
+
+		By("applying tenant-b manifest")
+		applyManifest(tenantBFile)
+		DeferCleanup(func() {
+			By("deleting tenant-b")
+			_, _ = k8sCli.Delete("tenant", tenantBName).Do()
+		})
+
+		By("waiting for the Grafana org for tenant-b to be created")
+		var orgBID int64
+		Eventually(func(g Gomega) {
+			ok, id, err := orgByName(ctx, tenantBName)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected org for tenant %q", tenantBName)
+			orgBID = int64(id)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		By("waiting for SSO settings to include both tenants")
+		Eventually(func(g Gomega) {
+			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(settings).NotTo(BeNil())
+			g.Expect(settings.Settings).NotTo(BeNil())
+
+			orgMapping := fmt.Sprintf("%v", settings.Settings["orgMapping"])
+			roleAttributePath := fmt.Sprintf("%v", settings.Settings["roleAttributePath"])
+
+			// tenant-a must be present (orgID from outer scope)
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-owners:%d:Admin", tenantName, orgID),
+			), "orgMapping missing tenant-a owners")
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-editors:%d:Editor", tenantName, orgID),
+			), "orgMapping missing tenant-a editors")
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-viewers:%d:Viewer", tenantName, orgID),
+			), "orgMapping missing tenant-a viewers")
+
+			// tenant-b must be present
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-owners:%d:Admin", tenantBName, orgBID),
+			), "orgMapping missing tenant-b owners")
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-editors:%d:Editor", tenantBName, orgBID),
+			), "orgMapping missing tenant-b editors")
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-viewers:%d:Viewer", tenantBName, orgBID),
+			), "orgMapping missing tenant-b viewers")
+
+			// roleAttributePath must NOT include tenant patterns — tenant roles handled by orgMapping only
+			g.Expect(roleAttributePath).NotTo(ContainSubstring("owners"),
+				"roleAttributePath must not contain tenant owner patterns")
+			g.Expect(roleAttributePath).NotTo(ContainSubstring("editors"),
+				"roleAttributePath must not contain tenant editor patterns")
+			g.Expect(roleAttributePath).NotTo(ContainSubstring("viewers"),
+				"roleAttributePath must not contain tenant viewer patterns")
+
+			// roleAttributePath should only have cluster-admin patterns + fallback
+			g.Expect(roleAttributePath).To(ContainSubstring("clusteradmin"),
+				"roleAttributePath missing cluster-admin pattern")
+			g.Expect(roleAttributePath).To(ContainSubstring("'None'"),
+				"roleAttributePath missing fallback")
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 
 	It("applies Dex-specific SSO endpoints", func() {

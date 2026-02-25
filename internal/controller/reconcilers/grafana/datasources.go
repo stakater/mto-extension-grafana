@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -324,10 +325,16 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 
 	// Adjust Loki base path to include tenant
 	if datasource.Type == datasourceTypeLoki {
-		url := datasource.URL
-		newURL := filepath.Dir(filepath.Dir(url)) + "/" + org.Name + "/"
-		datasource.URL = newURL
-		log.V(1).Info("loki url adjusted for tenant", "old", url, "new", newURL)
+		oldURL := datasource.URL
+		parsedURL, err := url.Parse(oldURL)
+		if err != nil {
+			log.Error(err, "failed to parse loki URL", "url", oldURL)
+			return err
+		}
+		// Strip the last path component (original tenant) and append new tenant
+		parsedURL.Path = path.Dir(parsedURL.Path) + "/" + org.Name + "/"
+		datasource.URL = parsedURL.String()
+		log.V(1).Info("loki url adjusted for tenant", "old", oldURL, "new", datasource.URL)
 	}
 
 	log.Info("tenant mutation applied",

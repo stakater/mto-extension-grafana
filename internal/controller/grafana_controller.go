@@ -236,7 +236,8 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return reqs
 	})
 
-	// predicate that fires ONLY when DatasourceSynchronized flips to True
+	// predicate that fires when a GrafanaDatasource becomes synchronized
+	// OR when an already-synchronized datasource's spec changes (generation bump).
 	hasSyncTrue := func(conds []metav1.Condition) bool {
 		for _, c := range conds {
 			if c.Type == "DatasourceSynchronized" && c.Status == metav1.ConditionTrue {
@@ -256,9 +257,14 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			if !ok1 || !ok2 {
 				return false
 			}
-			return !hasSyncTrue(oldDS.Status.Conditions) && hasSyncTrue(newDS.Status.Conditions)
+			// Initial sync: DatasourceSynchronized flipped to True
+			if !hasSyncTrue(oldDS.Status.Conditions) && hasSyncTrue(newDS.Status.Conditions) {
+				return true
+			}
+			// Spec update on an already-synchronized datasource
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() && hasSyncTrue(newDS.Status.Conditions)
 		},
-		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 

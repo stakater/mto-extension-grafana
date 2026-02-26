@@ -173,6 +173,15 @@ func (m *MockGrafanaClient) GetHealth(ctx context.Context) (*api.GrafanaHealth, 
 	}, nil
 }
 
+// DeleteDatasourceInOrg mocks the DeleteDatasourceInOrg method
+func (m *MockGrafanaClient) DeleteDatasourceInOrg(ctx context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
+	m.CallCount["DeleteDatasourceInOrg"]++
+	if m.ShouldError {
+		return nil, fmt.Errorf("%s", m.ErrorMessage)
+	}
+	return &api.GrafanaDefaultResponse{Message: "Datasource deleted"}, nil
+}
+
 // AssertCallCount asserts that a method was called the expected number of times
 func (m *MockGrafanaClient) AssertCallCount(t *testing.T, method string, expected int) {
 	actual := m.CallCount[method]

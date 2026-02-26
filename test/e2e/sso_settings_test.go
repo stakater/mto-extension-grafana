@@ -245,7 +245,30 @@ func loginViaDex(client *http.Client, grafanaLoginURL, dexBaseURL, username, pas
 
 	action, req, err := parseForm(body, "/auth/")
 	if err != nil {
-		return fmt.Errorf("dex login form not found: %w", err)
+		// Dex shows a connector selection page with <a> links instead of
+		// a <form> when multiple connectors are configured. Follow the
+		// local connector link to reach the actual login form.
+		reLink := regexp.MustCompile(`href="(/auth/local[^"]*)"`)
+		linkMatch := reLink.FindStringSubmatch(body)
+		if len(linkMatch) < 2 {
+			return fmt.Errorf("dex login form not found (finalURL=%s, bodySnippet=%.500s): %w",
+				resp.Request.URL.String(), body, err)
+		}
+		resp, err = client.Get(resolveURL(dexBaseURL, linkMatch[1]))
+		if err != nil {
+			return fmt.Errorf("failed to follow local connector link: %w", err)
+		}
+		bodyBytes, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		body = string(bodyBytes)
+		action, req, err = parseForm(body, "/auth/")
+		if err != nil {
+			return fmt.Errorf("dex login form not found after following local connector (finalURL=%s, bodySnippet=%.500s): %w",
+				resp.Request.URL.String(), body, err)
+		}
 	}
 
 	form := url.Values{}
@@ -571,14 +594,22 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("logging in with admin-named group (should land in Main Org)")
-		adminOrg, err := loginAndFetchOrg("http://localhost:3000", "http://localhost:5556", adminsUser, userPassword)
-		Expect(err).NotTo(HaveOccurred())
+		var adminOrg *grafanaOrg
+		Eventually(func() error {
+			var e error
+			adminOrg, e = loginAndFetchOrg("http://localhost:3000", "http://localhost:5556", adminsUser, userPassword)
+			return e
+		}).WithTimeout(60 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 		Expect(adminOrg).NotTo(BeNil())
 		Expect(adminOrg.Name).To(Equal("Main Org."))
 
 		By("logging in with owners group (should land in tenant org)")
-		ownerOrg, err := loginAndFetchOrg("http://localhost:3000", "http://localhost:5556", ownersUser, userPassword)
-		Expect(err).NotTo(HaveOccurred())
+		var ownerOrg *grafanaOrg
+		Eventually(func() error {
+			var e error
+			ownerOrg, e = loginAndFetchOrg("http://localhost:3000", "http://localhost:5556", ownersUser, userPassword)
+			return e
+		}).WithTimeout(60 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 		Expect(ownerOrg).NotTo(BeNil())
 		Expect(ownerOrg.ID).To(Equal(orgID))
 	})

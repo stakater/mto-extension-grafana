@@ -62,10 +62,6 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		log.Error(err, "failed to list GrafanaDatasource CRs")
 		return metav1.ConditionFalse, err
 	}
-	if len(datasources) == 0 {
-		log.Info("no valid GrafanaDatasource CRs found; nothing to sync")
-		return metav1.ConditionTrue, nil
-	}
 	log.Info("discovered synchronized datasources",
 		"count", len(datasources),
 		"namespace", cr.Spec.Server.Namespace)

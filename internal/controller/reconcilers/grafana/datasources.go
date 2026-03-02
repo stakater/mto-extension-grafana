@@ -152,6 +152,9 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		}
 
 		expected := expectedUIDs[org.OrgID64]
+		if expected == nil {
+			expected = map[string]struct{}{}
+		}
 		for _, ds := range remote {
 			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
 				continue

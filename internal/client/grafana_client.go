@@ -50,6 +50,7 @@ type Client interface {
 	GetDatasource(ctx context.Context, uid string) (*GrafanaDataSource, error)
 	GetAllDatasources(ctx context.Context) ([]*GrafanaDataSource, error)
 	GetAllDatasourcesInOrg(ctx context.Context, orgId int64) ([]*GrafanaDataSource, error)
+	DeleteDatasourceInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDefaultResponse, error)
 	UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDataSourceResponse, error)
 
 	// Dashboards
@@ -466,6 +467,16 @@ func (c *httpClient) GetAllDatasourcesInOrg(ctx context.Context, orgID int64) ([
 		return nil, err
 	}
 	return res, nil
+}
+
+// DELETE /api/datasources/uid/:uid (org-scoped)
+func (c *httpClient) DeleteDatasourceInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.RequestWithOrgID(ctx, httpclient.DELETE, "/api/datasources/uid/"+uid, orgID, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaDataSourceResponse, error) {

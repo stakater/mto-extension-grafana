@@ -62,10 +62,6 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		log.Error(err, "failed to list GrafanaDatasource CRs")
 		return metav1.ConditionFalse, err
 	}
-	if len(datasources) == 0 {
-		log.Info("no valid GrafanaDatasource CRs found; nothing to sync")
-		return metav1.ConditionTrue, nil
-	}
 	log.Info("discovered synchronized datasources",
 		"count", len(datasources),
 		"namespace", cr.Spec.Server.Namespace)
@@ -86,10 +82,15 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 	log.Info("synchronizing datasources per organisation", "orgCount", len(vars.Organisations))
 
-	// Per org, per datasource
+	// Per org, per datasource — track expected UIDs for orphan cleanup
+	expectedUIDs := map[int64]map[string]struct{}{}
 	for _, org := range vars.Organisations {
 		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
 		orgLog.Info("begin tenant datasource sync")
+
+		if expectedUIDs[org.OrgID64] == nil {
+			expectedUIDs[org.OrgID64] = map[string]struct{}{}
+		}
 
 		for _, source := range datasources {
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
@@ -131,11 +132,41 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 				return metav1.ConditionFalse, err
 			}
 
+			expectedUIDs[org.OrgID64][datasource.UID] = struct{}{}
 			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
 		}
 
 		vars.MarkTenantSynced(org.Name, time.Now())
 		orgLog.Info("finished tenant datasource sync")
+	}
+
+	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
+	for _, org := range vars.Organisations {
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+		suffix := "-" + org.Name
+
+		remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
+		if err != nil {
+			orgLog.Error(err, "failed to list datasources for orphan cleanup")
+			continue
+		}
+
+		expected := expectedUIDs[org.OrgID64]
+		if expected == nil {
+			expected = map[string]struct{}{}
+		}
+		for _, ds := range remote {
+			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+				continue
+			}
+			if _, ok := expected[ds.UID]; ok {
+				continue
+			}
+			orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
+			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
+				orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+			}
+		}
 	}
 
 	log.V(1).Info("reconciliation complete")

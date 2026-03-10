@@ -20,9 +20,9 @@ import (
 	"context"
 	"strings"
 
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"

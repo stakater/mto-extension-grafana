@@ -33,7 +33,7 @@ import (
 // dashboardMockClient implements api.Client for dashboard orphan cleanup tests.
 // It embeds a real httpclient.Client to satisfy the interface's unexported-type methods.
 type dashboardMockClient struct {
-	httpclient.Client // satisfies Request/RequestWithHeaders/RequestWithOrgID
+	httpclient.Client                                      // satisfies Request/RequestWithHeaders/RequestWithOrgID
 	searchResults     map[int64][]*api.GrafanaSearchResult // orgID → search hits
 	searchError       map[int64]error                      // orgID → error from SearchInOrg
 	deletedUIDs       map[int64][]string                   // orgID → UIDs passed to DeleteDashboardInOrg

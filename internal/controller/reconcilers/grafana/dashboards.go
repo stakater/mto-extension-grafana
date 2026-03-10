@@ -68,6 +68,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	log.Info("vars", "vars", vars)
 
 	foldersByOrg := make(map[int64]map[string]struct{})
+	expectedUIDs := make(map[int64]map[string]struct{})
 
 	for _, org := range vars.Organisations {
 		if org == nil || org.OrgID64 <= 0 {
@@ -76,6 +77,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		}
 		if _, ok := foldersByOrg[org.OrgID64]; !ok {
 			foldersByOrg[org.OrgID64] = make(map[string]struct{})
+		}
+		if expectedUIDs[org.OrgID64] == nil {
+			expectedUIDs[org.OrgID64] = make(map[string]struct{})
 		}
 
 		for _, source := range dashboards {
@@ -126,6 +130,17 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 				return metav1.ConditionFalse, err
 			}
 
+			// Track expected dashboard UID for orphan cleanup
+			dashUID := source.Spec.CustomUID
+			if dashUID == "" && source.Spec.JSON != "" {
+				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
+					dashUID = parsed.MustKey("uid").MustString()
+				}
+			}
+			if dashUID != "" {
+				expectedUIDs[org.OrgID64][dashUID] = struct{}{}
+			}
+
 			if req == nil {
 				log.Info("dashboard already exists, skipping", "resource", source.Name, "folderUID", folderUID)
 			} else {
@@ -149,8 +164,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		vars.MarkTenantSynced(org.Name, time.Now())
 	}
 
-	// later: apply permissions per org, per folder
-	//todo (erik): are there ever any folders in the list?
+	// Apply permissions per org, per folder
 	for orgID, set := range foldersByOrg {
 		for folderUID := range set {
 			if _, err := r.apiClient.UpdateFolderPermissionsInOrg(ctx, orgID, folderUID, &permissions); err != nil {
@@ -158,6 +172,10 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			}
 		}
 	}
+
+	// Orphan cleanup: remove dashboards in operator-managed folders that no longer match a CR.
+	r.cleanupOrphanDashboards(ctx, vars.Organisations, foldersByOrg, expectedUIDs)
+
 	return metav1.ConditionTrue, nil
 }
 
@@ -175,22 +193,32 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 	}
 
 	dashboards := []*grafanav1beta1.GrafanaDashboard{}
-	for _, ds := range dashboardList.Items {
+	for i := range dashboardList.Items {
+		ds := &dashboardList.Items[i]
 		if !ds.Spec.AllowCrossNamespaceImport {
 			log.V(1).Info("skipping dashboard without AllowCrossNamespaceImport=true", "resource", ds.Name)
 			continue
 		}
-		cond := false
-		for _, condition := range ds.Status.Conditions {
-			if condition.Type != "DashboardSynchronized" || condition.Status != metav1.ConditionTrue {
-				log.V(1).Info("skipping dashboard that is not synchronized", "resource", ds.Name)
-				continue
-			}
-			cond = true
-		}
-		log.V(1).Info("dashboard cond", "cond", cond, "resource", ds.Name, "status", ds.Status)
 
-		dashboards = append(dashboards, &ds)
+		// Must have condition DashboardSynchronized=True
+		hasSyncTrue := false
+		if len(ds.Status.Conditions) == 0 {
+			log.V(1).Info("skipping dashboard: no status conditions", "resource", ds.Name)
+			continue
+		}
+		for _, condition := range ds.Status.Conditions {
+			log.V(2).Info("dashboard condition", "resource", ds.Name, "type", condition.Type, "status", condition.Status)
+			if condition.Type == "DashboardSynchronized" && condition.Status == metav1.ConditionTrue {
+				hasSyncTrue = true
+			}
+		}
+		if !hasSyncTrue {
+			log.V(1).Info("skipping dashboard: not synchronized", "resource", ds.Name)
+			continue
+		}
+
+		log.V(1).Info("eligible dashboard", "resource", ds.Name, "status", ds.Status)
+		dashboards = append(dashboards, ds)
 	}
 	return dashboards, nil
 }
@@ -385,6 +413,55 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 	}
 
 	return nil
+}
+
+// cleanupOrphanDashboards removes dashboards from operator-managed folders that
+// no longer correspond to any GrafanaDashboard CR. It iterates over all orgs so
+// that orgs where every CR was removed still get cleaned up.
+func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs []*extv1alpha1.TenantOrg, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) {
+	log := logf.FromContext(ctx).WithName("cleanupOrphanDashboards")
+
+	for _, org := range orgs {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+
+		folders := foldersByOrg[org.OrgID64]
+		if len(folders) == 0 {
+			continue
+		}
+
+		folderList := make([]string, 0, len(folders))
+		for uid := range folders {
+			folderList = append(folderList, uid)
+		}
+
+		params := api.NewGrafanaSearchParams().
+			WithType(api.GrafanaSearchTypeDashboard).
+			WithFolderUIDs(folderList...).
+			WithLimit(5000)
+
+		hits, err := r.apiClient.SearchInOrg(ctx, org.OrgID64, params)
+		if err != nil {
+			orgLog.Error(err, "failed to search dashboards for orphan cleanup")
+			continue
+		}
+
+		expected := expectedUIDs[org.OrgID64]
+		if expected == nil {
+			expected = map[string]struct{}{}
+		}
+		for _, hit := range hits {
+			if _, ok := expected[hit.UID]; ok {
+				continue
+			}
+			orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
+			if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {
+				orgLog.Error(err, "failed to delete orphaned dashboard", "uid", hit.UID)
+			}
+		}
+	}
 }
 
 func (r *DashboardsReconciler) Exists(ctx context.Context, orgID int64, uid string, title string, folderUID string) (string, error) {

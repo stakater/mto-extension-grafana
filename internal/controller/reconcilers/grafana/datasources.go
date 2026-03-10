@@ -334,10 +334,21 @@ func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSourc
 func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
 	log := logf.FromContext(context.TODO()).WithName("Datasources.changeTenant")
 
+	// Validate base UID before constructing tenant-scoped UID
+	baseUID := source.Spec.Datasource.UID
+	if baseUID == "" {
+		return fmt.Errorf("datasource %s has empty spec.datasource.uid; a non-empty UID is required for tenant-scoped sync", source.Name)
+	}
+
 	// Set OrgID (for completeness; org scoping is done via request header on the HTTP side)
 	oldUID := datasource.UID
 	datasource.OrgID = org.OrgID64
-	datasource.UID = fmt.Sprintf("%s-%s", source.Spec.Datasource.UID, org.Name)
+	datasource.UID = fmt.Sprintf("%s-%s", baseUID, org.Name)
+
+	// Grafana enforces a maximum UID length of 40 characters
+	if len(datasource.UID) > 40 {
+		return fmt.Errorf("constructed datasource UID %q is %d chars (max 40); shorten spec.datasource.uid in %s", datasource.UID, len(datasource.UID), source.Name)
+	}
 
 	headerId, err := r.getTenantHeader(datasource)
 	if err != nil {

@@ -172,9 +172,6 @@ func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *exte
 	return fmt.Errorf("grafana instance %s/%s not found", ext.Spec.Server.Namespace, ext.Spec.Server.Name)
 }
 
-// TODO: Derive or make configurable the admin credentials secret name.
-//   - Prefer spec.server.adminSecretRef.name over hardcoded "grafana-admin-credentials".
-//   - Fallback to <grafana-name>-admin-credentials if unset.
 func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
 	log := logf.FromContext(ctx).WithName("getApiClient")
 
@@ -196,16 +193,17 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 	// Determine base URL: prefer status.AdminURL, else fall back to service URL used by e2e
 	baseURL := strings.TrimSpace(graf.Status.AdminURL)
 	if baseURL == "" {
-		baseURL = fmt.Sprintf("http://grafana-service.%s.svc:3000", ext.Spec.Server.Namespace)
+		baseURL = fmt.Sprintf("http://%s-service.%s.svc:3000", graf.Name, graf.Namespace)
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	if baseURL == "" {
 		return fmt.Errorf("no usable Grafana base URL (empty adminUrl and no fallback)")
 	}
 
-	// Fetch admin credentials from the same namespace as the Grafana instance
-	const adminSecretName = "grafana-admin-credentials"
-	secretKey := types.NamespacedName{Namespace: ext.Spec.Server.Namespace, Name: adminSecretName}
+	// Derive admin credentials secret name from the actual Grafana CR name,
+	// following the grafana-operator convention: <grafana-cr-name>-admin-credentials
+	adminSecretName := fmt.Sprintf("%s-admin-credentials", graf.Name)
+	secretKey := types.NamespacedName{Namespace: graf.Namespace, Name: adminSecretName}
 
 	var credentials corev1.Secret
 	if err := k8sClient.Get(ctx, secretKey, &credentials); err != nil {

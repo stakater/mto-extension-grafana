@@ -132,6 +132,53 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			Expect(apiClient).ShouldNot(BeNil())
 		})
 
+		It("should derive admin secret name from Grafana instance name", func() {
+			ctx := context.Background()
+			By("verifying getApiClient uses <server.name>-admin-credentials convention")
+			// The extension CR has server.name=grafana, so it should look for "grafana-admin-credentials"
+			// which was already installed by the prior test. This confirms the derivation works.
+			Expect(testHelper.GetGlobals().GetK8sWatchClient().Get(ctx, testHelper.GetExtension().GetNamespacedName(), instance)).Should(Succeed())
+			Expect(instance.Spec.Server.Name).To(Equal("grafana"))
+
+			var apiClient api.Client
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(apiClient).ShouldNot(BeNil())
+		})
+
+		It("should fail when derived admin secret does not exist", func() {
+			ctx := context.Background()
+			By("creating a Grafana extension with a non-matching server name")
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Server: extensionv1alpha1.ServerSpec{
+						Name:      "nonexistent",
+						Namespace: testHelper.GetGrafana().GetNamespace(),
+					},
+				},
+			}
+			var apiClient api.Client
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), ext, &apiClient)
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("nonexistent"))
+		})
+
+		It("should fail when server name is empty", func() {
+			ctx := context.Background()
+			By("creating a Grafana extension with an empty server name")
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Server: extensionv1alpha1.ServerSpec{
+						Name:      "",
+						Namespace: testHelper.GetGrafana().GetNamespace(),
+					},
+				},
+			}
+			var apiClient api.Client
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), ext, &apiClient)
+			Expect(err).Should(HaveOccurred())
+		})
+
 		It("should trim correctly", func() {
 			testStrings := map[string]string{
 				"test":        "test",

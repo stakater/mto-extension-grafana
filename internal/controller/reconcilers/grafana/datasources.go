@@ -373,8 +373,7 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 			log.Error(err, "failed to parse loki URL", "url", oldURL)
 			return err
 		}
-		// Strip the last path component (original tenant) and append new tenant
-		parsedURL.Path = path.Dir(parsedURL.Path) + "/" + org.Name + "/"
+		parsedURL.Path = path.Dir(path.Clean(parsedURL.Path)) + "/" + org.Name + "/"
 		datasource.URL = parsedURL.String()
 		log.V(1).Info("loki url adjusted for tenant", "old", oldURL, "new", datasource.URL)
 	}

@@ -19,6 +19,7 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -36,6 +37,7 @@ type dashboardMockClient struct {
 	httpclient.Client                                      // satisfies Request/RequestWithHeaders/RequestWithOrgID
 	searchResults     map[int64][]*api.GrafanaSearchResult // orgID → search hits
 	searchError       map[int64]error                      // orgID → error from SearchInOrg
+	searchErrorOnPage map[int64]int                        // orgID → page number to fail on (0 = don't fail)
 	deletedUIDs       map[int64][]string                   // orgID → UIDs passed to DeleteDashboardInOrg
 	deleteError       map[string]error                     // uid → error from DeleteDashboardInOrg
 	searchCallCount   int
@@ -44,21 +46,48 @@ type dashboardMockClient struct {
 
 func newDashboardMockClient() *dashboardMockClient {
 	return &dashboardMockClient{
-		Client:        httpclient.NewHTTPClient("http://localhost:0", "", ""),
-		searchResults: make(map[int64][]*api.GrafanaSearchResult),
-		searchError:   make(map[int64]error),
-		deletedUIDs:   make(map[int64][]string),
-		deleteError:   make(map[string]error),
+		Client:            httpclient.NewHTTPClient("http://localhost:0", "", ""),
+		searchResults:     make(map[int64][]*api.GrafanaSearchResult),
+		searchError:       make(map[int64]error),
+		searchErrorOnPage: make(map[int64]int),
+		deletedUIDs:       make(map[int64][]string),
+		deleteError:       make(map[string]error),
 	}
 }
 
 // --- api.Client methods used by cleanupOrphanDashboards ---
-func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
 	m.searchCallCount++
 	if err, ok := m.searchError[orgID]; ok {
 		return nil, err
 	}
-	return m.searchResults[orgID], nil
+	all := m.searchResults[orgID]
+
+	// Respect pagination params when set
+	p := params.ToMap()
+	limitStr, hasLimit := p["limit"]
+	pageStr, hasPage := p["page"]
+	if hasLimit && hasPage {
+		limit, _ := strconv.Atoi(limitStr)
+		page, _ := strconv.Atoi(pageStr)
+
+		// Fail on a specific page if configured
+		if failPage, ok := m.searchErrorOnPage[orgID]; ok && failPage == page {
+			return nil, fmt.Errorf("search failed on page %d", page)
+		}
+
+		start := (page - 1) * limit
+		if start >= len(all) {
+			return nil, nil
+		}
+		end := start + limit
+		if end > len(all) {
+			end = len(all)
+		}
+		return all[start:end], nil
+	}
+
+	return all, nil
 }
 
 func (m *dashboardMockClient) DeleteDashboardInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
@@ -406,6 +435,138 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			Expect(mock.searchCallCount).To(Equal(1))
 			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should paginate through all dashboards when results exceed page size", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+			expectedUIDs := map[int64]map[string]struct{}{
+				2: {"dash-keep": {}},
+			}
+
+			// Generate 1500 dashboards (more than one page of 1000)
+			results := make([]*api.GrafanaSearchResult, 1500)
+			results[0] = &api.GrafanaSearchResult{UID: "dash-keep", Title: "Keep", FolderUID: "folder-1"}
+			for i := 1; i < 1500; i++ {
+				results[i] = &api.GrafanaSearchResult{
+					UID:       fmt.Sprintf("orphan-%d", i),
+					Title:     fmt.Sprintf("Orphan %d", i),
+					FolderUID: "folder-1",
+				}
+			}
+			mock.searchResults[2] = results
+
+			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(2)) // page 1 (1000 results) + page 2 (500 results)
+			Expect(mock.deleteCallCount).To(Equal(1499))
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("dash-keep"))
+		})
+
+		It("should fetch a second page when results exactly equal page size", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+			expectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+
+			// Exactly 1000 results — page 1 returns 1000 (full), so page 2 is fetched and returns 0
+			results := make([]*api.GrafanaSearchResult, 1000)
+			for i := 0; i < 1000; i++ {
+				results[i] = &api.GrafanaSearchResult{
+					UID:       fmt.Sprintf("dash-%d", i),
+					Title:     fmt.Sprintf("Dash %d", i),
+					FolderUID: "folder-1",
+				}
+			}
+			mock.searchResults[2] = results
+
+			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(2)) // page 1 (1000) + page 2 (0 → breaks)
+			Expect(mock.deleteCallCount).To(Equal(1000))
+		})
+
+		It("should still delete page-1 orphans when search fails on page 2", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+			expectedUIDs := map[int64]map[string]struct{}{
+				2: {"keep-1": {}},
+			}
+
+			// 1200 results but page 2 will fail
+			results := make([]*api.GrafanaSearchResult, 1200)
+			results[0] = &api.GrafanaSearchResult{UID: "keep-1", Title: "Keep", FolderUID: "folder-1"}
+			for i := 1; i < 1200; i++ {
+				results[i] = &api.GrafanaSearchResult{
+					UID:       fmt.Sprintf("orphan-%d", i),
+					Title:     fmt.Sprintf("Orphan %d", i),
+					FolderUID: "folder-1",
+				}
+			}
+			mock.searchResults[2] = results
+			mock.searchErrorOnPage[2] = 2 // fail on page 2
+
+			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(2))
+			// Only page 1 orphans deleted (999 = 1000 results minus keep-1)
+			Expect(mock.deleteCallCount).To(Equal(999))
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("keep-1"))
+		})
+
+		It("should paginate across 3+ pages with expected UIDs spread across pages", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+
+			// 2500 dashboards across 3 pages, with expected UIDs on each page
+			results := make([]*api.GrafanaSearchResult, 2500)
+			expectedSet := map[string]struct{}{
+				"keep-0":    {}, // page 1
+				"keep-999":  {}, // page 1
+				"keep-1000": {}, // page 2
+				"keep-1500": {}, // page 2
+				"keep-2499": {}, // page 3
+			}
+			for i := 0; i < 2500; i++ {
+				uid := fmt.Sprintf("keep-%d", i)
+				if _, ok := expectedSet[uid]; !ok {
+					uid = fmt.Sprintf("orphan-%d", i)
+				}
+				results[i] = &api.GrafanaSearchResult{
+					UID:       uid,
+					Title:     fmt.Sprintf("Dash %d", i),
+					FolderUID: "folder-1",
+				}
+			}
+			mock.searchResults[2] = results
+			expectedUIDs := map[int64]map[string]struct{}{
+				2: expectedSet,
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(3)) // pages: 1000 + 1000 + 500
+			Expect(mock.deleteCallCount).To(Equal(2500 - len(expectedSet)))
+			for uid := range expectedSet {
+				Expect(mock.deletedUIDs[2]).NotTo(ContainElement(uid))
+			}
 		})
 
 		It("should handle empty search results gracefully", func() {

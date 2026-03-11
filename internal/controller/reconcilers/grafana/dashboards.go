@@ -437,29 +437,40 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 			folderList = append(folderList, uid)
 		}
 
-		params := api.NewGrafanaSearchParams().
-			WithType(api.GrafanaSearchTypeDashboard).
-			WithFolderUIDs(folderList...).
-			WithLimit(5000)
-
-		hits, err := r.apiClient.SearchInOrg(ctx, org.OrgID64, params)
-		if err != nil {
-			orgLog.Error(err, "failed to search dashboards for orphan cleanup")
-			continue
-		}
-
 		expected := expectedUIDs[org.OrgID64]
 		if expected == nil {
 			expected = map[string]struct{}{}
 		}
-		for _, hit := range hits {
-			if _, ok := expected[hit.UID]; ok {
-				continue
+
+		page := 1
+		limit := 1000
+		for {
+			params := api.NewGrafanaSearchParams().
+				WithType(api.GrafanaSearchTypeDashboard).
+				WithFolderUIDs(folderList...).
+				WithLimit(limit).
+				WithPage(page)
+
+			hits, err := r.apiClient.SearchInOrg(ctx, org.OrgID64, params)
+			if err != nil {
+				orgLog.Error(err, "failed to search dashboards for orphan cleanup")
+				break
 			}
-			orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
-			if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {
-				orgLog.Error(err, "failed to delete orphaned dashboard", "uid", hit.UID)
+
+			for _, hit := range hits {
+				if _, ok := expected[hit.UID]; ok {
+					continue
+				}
+				orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
+				if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {
+					orgLog.Error(err, "failed to delete orphaned dashboard", "uid", hit.UID)
+				}
 			}
+
+			if len(hits) < limit {
+				break
+			}
+			page++
 		}
 	}
 }

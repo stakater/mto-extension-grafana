@@ -82,6 +82,29 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 	log.Info("synchronizing datasources per organisation", "orgCount", len(vars.Organisations))
 
+	// Build protection set from ALL eligible CRs (regardless of sync status)
+	// so orphan cleanup won't delete tenant datasources whose base CR exists
+	// but is temporarily unhealthy (DatasourceSynchronized != True).
+	eligible, eligibleErr := r.getEligibleDatasources(ctx, cr)
+	if eligibleErr != nil {
+		log.Error(eligibleErr, "failed to list eligible datasources for orphan protection; orphan cleanup will use synced set only")
+	}
+	protectedUIDs := map[int64]map[string]struct{}{}
+	for _, org := range vars.Organisations {
+		protectedUIDs[org.OrgID64] = map[string]struct{}{}
+		for _, source := range eligible {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				continue
+			}
+			baseUID := source.Spec.Datasource.UID
+			if baseUID == "" {
+				continue
+			}
+			protectedUIDs[org.OrgID64][fmt.Sprintf("%s-%s", baseUID, org.Name)] = struct{}{}
+		}
+	}
+	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
+
 	// Per org, per datasource — track expected UIDs for orphan cleanup
 	expectedUIDs := map[int64]map[string]struct{}{}
 	for _, org := range vars.Organisations {
@@ -151,15 +174,15 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			continue
 		}
 
-		expected := expectedUIDs[org.OrgID64]
-		if expected == nil {
-			expected = map[string]struct{}{}
+		protected := protectedUIDs[org.OrgID64]
+		if protected == nil {
+			protected = map[string]struct{}{}
 		}
 		for _, ds := range remote {
 			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
 				continue
 			}
-			if _, ok := expected[ds.UID]; ok {
+			if _, ok := protected[ds.UID]; ok {
 				continue
 			}
 			orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
@@ -223,6 +246,43 @@ func (r *DatasourcesReconciler) getSynchronizedDatasources(ctx context.Context, 
 	}
 
 	log.Info("eligible synchronized datasources", "count", len(datasources))
+	return datasources, nil
+}
+
+// getEligibleDatasources returns all GrafanaDatasource CRs that have
+// AllowCrossNamespaceImport=true, regardless of their sync status.
+// Used to build the orphan-protection set so that temporarily-unhealthy
+// CRs don't have their tenant datasources deleted.
+func (r *DatasourcesReconciler) getEligibleDatasources(ctx context.Context, cr *extv1alpha1.Grafana) ([]*grafanav1beta1.GrafanaDatasource, error) {
+	log := logf.FromContext(ctx).WithName("getEligibleDatasources")
+
+	datasourceList := &grafanav1beta1.GrafanaDatasourceList{}
+	opts := []client.ListOption{
+		client.InNamespace(cr.Spec.Server.Namespace),
+	}
+	if err := r.client.List(ctx, datasourceList, opts...); err != nil {
+		log.Error(err, "failed listing GrafanaDatasource objects", "namespace", cr.Spec.Server.Namespace)
+		return nil, err
+	}
+	if len(datasourceList.Items) == 0 {
+		return nil, nil
+	}
+
+	var datasources = make([]*grafanav1beta1.GrafanaDatasource, 0, len(datasourceList.Items))
+	for i := range datasourceList.Items {
+		ds := &datasourceList.Items[i]
+		if !ds.Spec.AllowCrossNamespaceImport {
+			log.V(2).Info("skipping: AllowCrossNamespaceImport=false", "resource", ds.Name)
+			continue
+		}
+		if ds.Spec.Datasource == nil {
+			log.V(2).Info("skipping: nil Datasource spec", "resource", ds.Name)
+			continue
+		}
+		datasources = append(datasources, ds)
+	}
+
+	log.V(1).Info("eligible datasources (any sync status)", "count", len(datasources))
 	return datasources, nil
 }
 

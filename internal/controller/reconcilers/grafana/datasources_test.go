@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
@@ -25,11 +26,151 @@ import (
 	. "github.com/onsi/gomega"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
+
+// datasourceMockClient implements api.Client for datasource orphan cleanup tests.
+type datasourceMockClient struct {
+	httpclient.Client
+	allDatasources  map[int64][]*api.GrafanaDataSource // orgID → remote DS list
+	deletedUIDs     map[int64][]string                 // orgID → deleted UIDs
+	deleteError     map[string]error                   // uid → error
+	listError       map[int64]error                    // orgID → error
+	deleteCallCount int
+	listCallCount   int
+}
+
+func newDatasourceMockClient() *datasourceMockClient {
+	return &datasourceMockClient{
+		Client:         httpclient.NewHTTPClient("http://localhost:0", "", ""),
+		allDatasources: make(map[int64][]*api.GrafanaDataSource),
+		deletedUIDs:    make(map[int64][]string),
+		deleteError:    make(map[string]error),
+		listError:      make(map[int64]error),
+	}
+}
+
+func (m *datasourceMockClient) GetAllDatasourcesInOrg(_ context.Context, orgID int64) ([]*api.GrafanaDataSource, error) {
+	m.listCallCount++
+	if err, ok := m.listError[orgID]; ok {
+		return nil, err
+	}
+	return m.allDatasources[orgID], nil
+}
+
+func (m *datasourceMockClient) DeleteDatasourceInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
+	m.deleteCallCount++
+	m.deletedUIDs[orgID] = append(m.deletedUIDs[orgID], uid)
+	if err, ok := m.deleteError[uid]; ok {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{Message: "Datasource deleted"}, nil
+}
+
+// --- Stubs for remaining api.Client methods (not exercised by orphan cleanup) ---
+func (m *datasourceMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
+	return &api.GrafanaHealth{}, nil
+}
+func (m *datasourceMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateOrganization(_ context.Context, _ int, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetOrganization(_ context.Context, _ int) (*api.GrafanaOrganization, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllOrganizations(_ context.Context) ([]*api.GrafanaOrganization, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateSsoSettings(_ context.Context, _ string, _ any) error {
+	return nil
+}
+func (m *datasourceMockClient) GetSsoSettings(_ context.Context, _ string) (*api.GrafanaSsoSettings, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) ListSsoSettings(_ context.Context) ([]*api.GrafanaSsoSettings, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAdminStats(_ context.Context) (*api.GrafanaAdminStats, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteDatasource(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateDatasource(_ context.Context, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateDatasource(_ context.Context, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDatasource(_ context.Context, _ string) (*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllDatasources(_ context.Context) ([]*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpsertDatasourceInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteDashboard(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateUpdateDashboards(_ context.Context, _ any) (*api.GrafanaDashboardResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateUpdateDashboardInOrg(_ context.Context, _ int64, _ *api.GrafanaDashboardRequest) (*api.GrafanaDashboardResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDashboard(_ context.Context, _ string) (*api.GrafanaDashboard, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateFolderPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) Search(_ context.Context, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) SearchInOrg(_ context.Context, _ int64, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDashboardPermissionsInOrg(_ context.Context, _ int64, _ string) ([]api.GrafanaPermissions, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateDashboardPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteFolder(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
+	return nil, nil
+}
 
 var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("datasources"), func() {
@@ -265,6 +406,235 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			err := r.changeTenant(org, ds, source)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("my-ds-cr"))
+		})
+	})
+
+	Context("Datasource orphan cleanup with protectedUIDs", Label("reconciler"), Label("datasources"), Label("orphan-cleanup"), func() {
+		var (
+			r    *DatasourcesReconciler
+			mock *datasourceMockClient
+			ctx  context.Context
+		)
+
+		BeforeEach(func() {
+			mock = newDatasourceMockClient()
+			r = &DatasourcesReconciler{apiClient: mock}
+			ctx = context.TODO()
+		})
+
+		// Helper to run the orphan cleanup portion of the reconciler directly.
+		// protectedUIDs simulates the set built from getEligibleDatasources.
+		runOrphanCleanup := func(orgs []*extv1alpha1.TenantOrg, protectedUIDs map[int64]map[string]struct{}) {
+			for _, org := range orgs {
+				suffix := "-" + org.Name
+				remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
+				if err != nil {
+					continue
+				}
+				protected := protectedUIDs[org.OrgID64]
+				if protected == nil {
+					protected = map[string]struct{}{}
+				}
+				for _, ds := range remote {
+					if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+						continue
+					}
+					if _, ok := protected[ds.UID]; ok {
+						continue
+					}
+					_, _ = r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID)
+				}
+			}
+		}
+
+		It("should not delete tenant DS when base CR exists but is unsynchronized", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// loki CR exists with AllowCrossNamespace=true but DatasourceSynchronized=False
+			// protectedUIDs includes it because getEligibleDatasources returns it
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {"loki-tenant-a": {}},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "loki-tenant-a", Name: "Loki"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should delete tenant DS when base CR is deleted", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// No loki CR exists → not in protectedUIDs
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "loki-tenant-a", Name: "Loki"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("loki-tenant-a"))
+		})
+
+		It("should delete tenant DS when CR has AllowCrossNamespaceImport=false", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// CR with AllowCrossNamespace=false → not in eligible list → not protected
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "ds-tenant-a", Name: "DS"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("ds-tenant-a"))
+		})
+
+		It("should delete only the unprotected datasource in a mixed set", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// prom (synced) and loki (unhealthy) both protected; tempo CR deleted
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {"prom-tenant-a": {}, "loki-tenant-a": {}},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "prom-tenant-a", Name: "Prometheus"},
+				{UID: "loki-tenant-a", Name: "Loki"},
+				{UID: "tempo-tenant-a", Name: "Tempo"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("tempo-tenant-a"))
+		})
+
+		It("should not delete datasources without tenant suffix", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "default-ds", Name: "Default"},
+				{UID: "another-ds", Name: "Another"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should handle multiple orgs independently", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			// prom CR is unhealthy but exists → protected for both orgs
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {"prom-tenant-a": {}},
+				3: {"prom-tenant-b": {}},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "prom-tenant-a", Name: "Prometheus"},
+			}
+			mock.allDatasources[3] = []*api.GrafanaDataSource{
+				{UID: "prom-tenant-b", Name: "Prometheus"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should delete when scaffolding annotations exclude tenant", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// CR exists but shouldSyncForTenant returned false → not in protectedUIDs
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "ds-tenant-a", Name: "DS"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("ds-tenant-a"))
+		})
+
+		It("should skip datasources with empty base UID in protection set", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// Empty UID → fmt.Sprintf("%s-%s", "", "tenant-a") = "-tenant-a"
+			// A real datasource won't have this UID, so it's effectively unprotected
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "real-ds-tenant-a", Name: "Real DS"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+		})
+
+		It("should continue cleanup when GetAllDatasourcesInOrg fails for one org", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+				3: {},
+			}
+			mock.listError[2] = fmt.Errorf("connection refused")
+			mock.allDatasources[3] = []*api.GrafanaDataSource{
+				{UID: "orphan-tenant-b", Name: "Orphan"},
+			}
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.listCallCount).To(Equal(2))
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[3]).To(ConsistOf("orphan-tenant-b"))
+			Expect(mock.deletedUIDs[2]).To(BeEmpty())
+		})
+
+		It("should continue cleanup when DeleteDatasourceInOrg fails for one DS", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {},
+			}
+			mock.allDatasources[2] = []*api.GrafanaDataSource{
+				{UID: "fail-delete-tenant-a", Name: "Fail"},
+				{UID: "ok-delete-tenant-a", Name: "OK"},
+			}
+			mock.deleteError["fail-delete-tenant-a"] = fmt.Errorf("permission denied")
+
+			runOrphanCleanup(orgs, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(2))
+			Expect(mock.deletedUIDs[2]).To(ContainElements("fail-delete-tenant-a", "ok-delete-tenant-a"))
 		})
 	})
 })

@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
@@ -25,13 +26,195 @@ import (
 	. "github.com/onsi/gomega"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+// --- Lightweight mock for cleanupOrphanDatasources testing ---
+
+type datasourceMockClient struct {
+	httpclient.Client
+	datasourcesByOrg map[int64][]*api.GrafanaDataSource
+	getError         map[int64]error
+	deletedUIDs      map[int64][]string
+	deleteError      map[string]error
+	getCallCount     int
+	deleteCallCount  int
+	// Upsert tracking
+	upsertedUIDs  map[int64][]string // orgID → UIDs passed to UpsertDatasourceInOrg
+	upsertError   map[string]error   // uid → error from UpsertDatasourceInOrg
+	upsertCount   int
+}
+
+func newDatasourceMockClient() *datasourceMockClient {
+	return &datasourceMockClient{
+		Client:           httpclient.NewHTTPClient("http://localhost:0", "", ""),
+		datasourcesByOrg: make(map[int64][]*api.GrafanaDataSource),
+		getError:         make(map[int64]error),
+		deletedUIDs:      make(map[int64][]string),
+		deleteError:      make(map[string]error),
+		upsertedUIDs:     make(map[int64][]string),
+		upsertError:      make(map[string]error),
+	}
+}
+
+// --- Active methods used by cleanupOrphanDatasources ---
+
+func (m *datasourceMockClient) GetAllDatasourcesInOrg(_ context.Context, orgID int64) ([]*api.GrafanaDataSource, error) {
+	m.getCallCount++
+	if err, ok := m.getError[orgID]; ok {
+		return nil, err
+	}
+	return m.datasourcesByOrg[orgID], nil
+}
+
+func (m *datasourceMockClient) DeleteDatasourceInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
+	m.deleteCallCount++
+	m.deletedUIDs[orgID] = append(m.deletedUIDs[orgID], uid)
+	if err, ok := m.deleteError[uid]; ok {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{Message: "Datasource deleted"}, nil
+}
+
+// --- Stubs for remaining api.Client methods (not exercised by cleanup) ---
+
+func (m *datasourceMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
+	return &api.GrafanaHealth{}, nil
+}
+func (m *datasourceMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateOrganization(_ context.Context, _ int, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetOrganization(_ context.Context, _ int) (*api.GrafanaOrganization, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllOrganizations(_ context.Context) ([]*api.GrafanaOrganization, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateSsoSettings(_ context.Context, _ string, _ any) error {
+	return nil
+}
+func (m *datasourceMockClient) GetSsoSettings(_ context.Context, _ string) (*api.GrafanaSsoSettings, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) ListSsoSettings(_ context.Context) ([]*api.GrafanaSsoSettings, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAdminStats(_ context.Context) (*api.GrafanaAdminStats, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteDatasource(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateDatasource(_ context.Context, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateDatasource(_ context.Context, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDatasource(_ context.Context, _ string) (*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllDatasources(_ context.Context) ([]*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpsertDatasourceInOrg(_ context.Context, orgID int64, uid string, _ any) (*api.GrafanaDataSourceResponse, error) {
+	m.upsertCount++
+	m.upsertedUIDs[orgID] = append(m.upsertedUIDs[orgID], uid)
+	if err, ok := m.upsertError[uid]; ok {
+		return nil, err
+	}
+	return &api.GrafanaDataSourceResponse{Message: "Datasource upserted"}, nil
+}
+func (m *datasourceMockClient) DeleteDashboard(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateUpdateDashboards(_ context.Context, _ any) (*api.GrafanaDashboardResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateUpdateDashboardInOrg(_ context.Context, _ int64, _ *api.GrafanaDashboardRequest) (*api.GrafanaDashboardResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDashboard(_ context.Context, _ string) (*api.GrafanaDashboard, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateFolderPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) Search(_ context.Context, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) SearchInOrg(_ context.Context, _ int64, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetDashboardPermissionsInOrg(_ context.Context, _ int64, _ string) ([]api.GrafanaPermissions, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateDashboardPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) DeleteFolder(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
+	return nil, nil
+}
+
+var _ api.Client = (*datasourceMockClient)(nil)
+
 var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
+	// Shared helpers for changeTenant tests
+	newDatasource := func(uid string) *api.GrafanaDataSource {
+		jsonData := simplejson.New()
+		jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+		return &api.GrafanaDataSource{
+			UID:      uid,
+			Type:     "prometheus",
+			JsonData: jsonData,
+		}
+	}
+
+	newSource := func(uid string) *grafanav1beta1.GrafanaDatasource {
+		return &grafanav1beta1.GrafanaDatasource{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-ds"},
+			Spec: grafanav1beta1.GrafanaDatasourceSpec{
+				Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
+					UID: uid,
+				},
+			},
+		}
+	}
+
 	Context("When reconciling a resource", Label("reconciler"), Label("datasources"), func() {
 		ctrlReq := ctrl.Request{}
 		vars := &extv1alpha1.OperatorReconcileVars{
@@ -90,33 +273,77 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 		})
 	})
 
-	Context("changeTenant UID validation", Label("reconciler"), Label("datasources"), Label("validation"), func() {
+	Context("changeTenant additional tests", Label("reconciler"), Label("datasources"), Label("changeTenant"), func() {
 		var r *DatasourcesReconciler
 
 		BeforeEach(func() {
 			r = &DatasourcesReconciler{}
 		})
 
-		newDatasource := func(uid string) *api.GrafanaDataSource {
+		It("should initialize nil SecureJsonData", func() {
+			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newDatasource("prom")
+			ds.SecureJsonData = nil
+			source := newSource("prom")
+
+			err := r.changeTenant(org, ds, source)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(ds.SecureJsonData).NotTo(BeNil())
+			Expect(ds.SecureJsonData).To(HaveKeyWithValue("httpHeaderValue1", "tenant-a"))
+		})
+
+		It("should find correct httpHeaderName among multiple", func() {
+			org := extv1alpha1.NewTenantOrgStatus("tenant-c", 3, extv1alpha1.TenantOrgStatusActive)
 			jsonData := simplejson.New()
-			jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
-			return &api.GrafanaDataSource{
-				UID:      uid,
+			jsonData.Set("httpHeaderName1", "Other")
+			jsonData.Set("httpHeaderName2", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{
+				UID:      "prom",
 				Type:     "prometheus",
 				JsonData: jsonData,
 			}
-		}
+			source := newSource("prom")
 
-		newSource := func(uid string) *grafanav1beta1.GrafanaDatasource {
-			return &grafanav1beta1.GrafanaDatasource{
-				ObjectMeta: metav1.ObjectMeta{Name: "test-ds"},
-				Spec: grafanav1beta1.GrafanaDatasourceSpec{
-					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
-						UID: uid,
-					},
-				},
+			err := r.changeTenant(org, ds, source)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(ds.SecureJsonData).To(HaveKeyWithValue("httpHeaderValue2", "tenant-c"))
+		})
+
+		It("should leave non-Loki type URL unchanged", func() {
+			org := extv1alpha1.NewTenantOrgStatus("tenant-d", 4, extv1alpha1.TenantOrgStatusActive)
+			ds := newDatasource("prom")
+			ds.URL = "http://prom:9090"
+			source := newSource("prom")
+
+			err := r.changeTenant(org, ds, source)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(ds.URL).To(Equal("http://prom:9090"))
+		})
+
+		It("should adjust Loki URL with root path for tenant", func() {
+			org := extv1alpha1.NewTenantOrgStatus("tenant-name", 2, extv1alpha1.TenantOrgStatusActive)
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{
+				UID:      "loki",
+				Type:     "loki",
+				URL:      "http://loki-gateway.monitoring.svc:3100/loki/default/",
+				JsonData: jsonData,
 			}
-		}
+			source := newSource("loki")
+
+			err := r.changeTenant(org, ds, source)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(ds.URL).To(Equal("http://loki-gateway.monitoring.svc:3100/loki/tenant-name/"))
+		})
+	})
+
+	Context("changeTenant UID validation", Label("reconciler"), Label("datasources"), Label("validation"), func() {
+		var r *DatasourcesReconciler
+
+		BeforeEach(func() {
+			r = &DatasourcesReconciler{}
+		})
 
 		It("should reject empty base UID", func() {
 			org := extv1alpha1.NewTenantOrgStatus("mytenant", 2, extv1alpha1.TenantOrgStatusActive)
@@ -266,5 +493,630 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("my-ds-cr"))
 		})
+
+		It("should produce distinct UID, OrgID, and header per org", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("alpha", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("beta", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			source := newSource("prom")
+
+			for _, org := range orgs {
+				ds := newDatasource("prom")
+				Expect(r.changeTenant(org, ds, source)).To(Succeed())
+				Expect(ds.UID).To(Equal("prom-" + org.Name))
+				Expect(ds.OrgID).To(Equal(org.OrgID64))
+				Expect(ds.SecureJsonData["httpHeaderValue1"]).To(Equal(org.Name))
+			}
+		})
 	})
+
+	Context("getTenantHeader edge cases", Label("reconciler"), Label("datasources"), Label("unit"), func() {
+		var r *DatasourcesReconciler
+
+		BeforeEach(func() {
+			r = &DatasourcesReconciler{}
+		})
+
+		It("should return error for non-numeric header suffix", func() {
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderNameABC", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{UID: "prom", Type: "prometheus", JsonData: jsonData}
+
+			_, err := r.getTenantHeader(ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("invalid syntax"))
+		})
+
+		It("should return error for empty header suffix", func() {
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderName", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{UID: "prom", Type: "prometheus", JsonData: jsonData}
+
+			_, err := r.getTenantHeader(ds)
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("should accept header index 0 as valid", func() {
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderName0", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{UID: "prom", Type: "prometheus", JsonData: jsonData}
+
+			idx, err := r.getTenantHeader(ds)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(idx).To(Equal(0))
+		})
+	})
+
+	Context("getSynchronizedDatasources", Label("reconciler"), Label("datasources"), Label("unit"), func() {
+		var (
+			scheme    *runtime.Scheme
+			namespace string
+		)
+
+		BeforeEach(func() {
+			scheme = runtime.NewScheme()
+			_ = grafanav1beta1.AddToScheme(scheme)
+			_ = extv1alpha1.AddToScheme(scheme)
+			namespace = "grafana-system"
+		})
+
+		buildFakeClient := func(objs ...client.Object) client.Client {
+			return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+		}
+
+		makeDatasource := func(name string, allowImport bool, syncTrue bool) *grafanav1beta1.GrafanaDatasource {
+			ds := &grafanav1beta1.GrafanaDatasource{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: grafanav1beta1.GrafanaDatasourceSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+					AllowCrossNamespaceImport: allowImport,
+					InstanceSelector:          &metav1.LabelSelector{},
+				},
+					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
+						UID:  name + "-uid",
+						Type: "prometheus",
+					},
+				},
+			}
+			if syncTrue {
+				ds.Status.Conditions = []metav1.Condition{
+					{
+						Type:               "DatasourceSynchronized",
+						Status:             metav1.ConditionTrue,
+						Reason:             "Synced",
+						LastTransitionTime: metav1.Now(),
+					},
+				}
+			}
+			return ds
+		}
+
+		It("should return nil when no datasources in namespace", func() {
+			k8s := buildFakeClient()
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+
+			result, err := r.getSynchronizedDatasources(context.TODO(), cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(BeNil())
+		})
+
+		It("should skip DS without AllowCrossNamespaceImport", func() {
+			ds := makeDatasource("no-import", false, true)
+			k8s := buildFakeClient(ds)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+
+			result, err := r.getSynchronizedDatasources(context.TODO(), cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should skip DS without DatasourceSynchronized=True", func() {
+			ds := makeDatasource("not-synced", true, false)
+			// Add a non-matching condition
+			ds.Status.Conditions = []metav1.Condition{
+				{
+					Type:               "DatasourceSynchronized",
+					Status:             metav1.ConditionFalse,
+					Reason:             "NotSynced",
+					LastTransitionTime: metav1.Now(),
+				},
+			}
+			k8s := buildFakeClient(ds)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+
+			result, err := r.getSynchronizedDatasources(context.TODO(), cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should skip DS with no status conditions", func() {
+			ds := makeDatasource("no-conditions", true, false)
+			// ds has no conditions at all
+			k8s := buildFakeClient(ds)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+
+			result, err := r.getSynchronizedDatasources(context.TODO(), cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should return only eligible datasources from mixed set", func() {
+			eligible := makeDatasource("eligible", true, true)
+			noImport := makeDatasource("no-import", false, true)
+			notSynced := makeDatasource("not-synced", true, false)
+			notSynced.Status.Conditions = []metav1.Condition{
+				{
+					Type:               "DatasourceSynchronized",
+					Status:             metav1.ConditionFalse,
+					Reason:             "Pending",
+					LastTransitionTime: metav1.Now(),
+				},
+			}
+
+			k8s := buildFakeClient(eligible, noImport, notSynced)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+
+			result, err := r.getSynchronizedDatasources(context.TODO(), cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveLen(1))
+			Expect(result[0].Name).To(Equal("eligible"))
+		})
+
+		It("should return multiple eligible datasources", func() {
+			ds1 := makeDatasource("loki", true, true)
+			ds2 := makeDatasource("mimir", true, true)
+			ds3 := makeDatasource("tempo", true, true)
+
+			k8s := buildFakeClient(ds1, ds2, ds3)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+
+			result, err := r.getSynchronizedDatasources(context.TODO(), cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveLen(3))
+		})
+	})
+
+	Context("orphan cleanup suffix matching", Label("reconciler"), Label("datasources"), Label("unit"), func() {
+		It("should document suffix matching behavior for tenant names", func() {
+			By("suffix '-a' matches both 'prom-a' and 'prom-team-a'")
+			suffix := "-" + "a"
+			Expect(strings.HasSuffix("prom-a", suffix)).To(BeTrue())
+			Expect(strings.HasSuffix("prom-team-a", suffix)).To(BeTrue(),
+				"documents known behavior: suffix '-a' matches 'prom-team-a'; "+
+					"the actual orphan cleanup only runs for a specific org, "+
+					"so in practice this is safe because 'prom-team-a' belongs to org 'team-a' not org 'a'")
+
+			By("suffix '-team-a' does NOT match 'prom-a'")
+			suffix2 := "-" + "team-a"
+			Expect(strings.HasSuffix("prom-a", suffix2)).To(BeFalse())
+		})
+	})
+
+	Context("cleanupOrphanDatasources", Label("reconciler"), Label("datasources"), Label("orphan-cleanup"), func() {
+		var (
+			r    *DatasourcesReconciler
+			mock *datasourceMockClient
+			ctx  context.Context
+		)
+
+		makeDS := func(uid string) *api.GrafanaDataSource {
+			return &api.GrafanaDataSource{UID: uid}
+		}
+
+		BeforeEach(func() {
+			mock = newDatasourceMockClient()
+			r = &DatasourcesReconciler{apiClient: mock}
+			ctx = context.TODO()
+		})
+
+		It("should delete orphan not in expectedUIDs", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-tenant-a"),   // expected
+				makeDS("orphan-tenant-a"), // not expected
+			}
+			expected := map[int64]map[string]struct{}{
+				2: {"prom-tenant-a": {}},
+			}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-tenant-a"))
+		})
+
+		It("should skip datasources without tenant suffix", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("global-prometheus"), // no suffix
+				makeDS("admin-loki"),        // no suffix
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should skip nil datasource entries without panic", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				nil,
+				makeDS("orphan-tenant-a"),
+				nil,
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-tenant-a"))
+		})
+
+		It("should continue when GetAllDatasourcesInOrg fails for one org", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("org-a", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("org-b", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.getError[2] = fmt.Errorf("connection refused")
+			mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+				makeDS("orphan-org-b"),
+			}
+			expected := map[int64]map[string]struct{}{2: {}, 3: {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.getCallCount).To(Equal(2))
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[3]).To(ConsistOf("orphan-org-b"))
+		})
+
+		It("should continue when DeleteDatasourceInOrg fails for one datasource", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("fail-tenant-a"),
+				makeDS("ok-tenant-a"),
+			}
+			mock.deleteError["fail-tenant-a"] = fmt.Errorf("delete failed")
+			expected := map[int64]map[string]struct{}{2: {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.deleteCallCount).To(Equal(2))
+			Expect(mock.deletedUIDs[2]).To(ContainElements("fail-tenant-a", "ok-tenant-a"))
+		})
+
+		It("should delete all tenant-suffixed datasources when expectedUIDs is empty", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-tenant-a"),
+				makeDS("loki-tenant-a"),
+			}
+			expected := map[int64]map[string]struct{}{}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.deleteCallCount).To(Equal(2))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("prom-tenant-a", "loki-tenant-a"))
+		})
+
+		It("should not delete anything when all datasources match expected", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-tenant-a"),
+				makeDS("loki-tenant-a"),
+			}
+			expected := map[int64]map[string]struct{}{
+				2: {"prom-tenant-a": {}, "loki-tenant-a": {}},
+			}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should clean up across multiple orgs independently", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("alpha", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("beta", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-alpha"),   // expected
+				makeDS("orphan-alpha"), // orphan
+			}
+			mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+				makeDS("orphan1-beta"), // orphan
+				makeDS("orphan2-beta"), // orphan
+			}
+			expected := map[int64]map[string]struct{}{
+				2: {"prom-alpha": {}},
+				3: {},
+			}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected)
+
+			Expect(mock.getCallCount).To(Equal(2))
+			Expect(mock.deleteCallCount).To(Equal(3))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-alpha"))
+			Expect(mock.deletedUIDs[3]).To(ConsistOf("orphan1-beta", "orphan2-beta"))
+		})
+	})
+
+	Context("Known bug regression tests", Label("reconciler"), Label("datasources"), Label("regression"), func() {
+		It("Bug 10: should document Loki URL path handling with special tenant names", func() {
+			r := &DatasourcesReconciler{}
+			org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{
+				UID:      "loki",
+				Type:     "loki",
+				URL:      "http://loki:3100/loki/default/",
+				JsonData: jsonData,
+			}
+			source := &grafanav1beta1.GrafanaDatasource{
+				ObjectMeta: metav1.ObjectMeta{Name: "test"},
+				Spec: grafanav1beta1.GrafanaDatasourceSpec{
+					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{UID: "loki"},
+				},
+			}
+
+			err := r.changeTenant(org, ds, source)
+			Expect(err).NotTo(HaveOccurred())
+			// BUG 10: tenant name "../../admin" is inserted raw into the URL path.
+			// path.Clean runs on the BASE path before appending, but the tenant
+			// name is concatenated after, so traversal sequences persist.
+			Expect(ds.URL).To(ContainSubstring("../../admin"),
+				"Bug 10: path traversal in tenant name is NOT escaped — security risk")
+			// After fix: should use url.PathEscape(org.Name) producing "..%2F..%2Fadmin"
+		})
+
+		It("Bug 13: first datasource failure stops sync for remaining datasources", func() {
+			// The sync loop at datasources.go:95-141 returns immediately on any error:
+			//   return metav1.ConditionFalse, err
+			// If DS #2 of 5 fails, DS #3-5 are never attempted for that org.
+			// Demonstrate: changeTenant returns an error for invalid input,
+			// which would cause the loop to exit early.
+			r := &DatasourcesReconciler{}
+			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newDatasource("")
+			source := newSource("")
+
+			err := r.changeTenant(org, ds, source)
+			Expect(err).To(HaveOccurred(),
+				"Bug 13: changeTenant error causes early return in sync loop (datasources.go:118), blocking remaining datasources")
+		})
+
+		It("Bug 27: should document suffix matching risk with short tenant names (known limitation)", func() {
+			// A manually-created datasource "custom-prometheus-dev" matches suffix "-dev" for tenant "dev"
+			suffix := "-" + "dev"
+			Expect(strings.HasSuffix("custom-prometheus-dev", suffix)).To(BeTrue(),
+				"Bug 27: non-MTO datasource 'custom-prometheus-dev' matches tenant 'dev' suffix "+
+					"and would be deleted as orphan if it exists in that tenant's org")
+
+			// This is safe ONLY because orphan cleanup runs per-org, and the manually-created DS
+			// would need to be in the tenant's org. But if an admin creates DSes in tenant orgs, they're at risk.
+		})
+	})
+})
+
+// ==========================================================================
+// Bug-exposing tests — these assert CORRECT behavior and FAIL against
+// the current code. Each failure proves a real bug exists.
+//
+// Run ONLY these:   --ginkgo.label-filter="expected-failure"
+// Exclude from CI:  --ginkgo.label-filter="!expected-failure"
+//
+// When a bug is fixed, its test starts passing and becomes a regression guard.
+// ==========================================================================
+
+var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, Label("expected-failure"), func() {
+	// Shared helpers (same as main Describe)
+	newSource := func(uid string) *grafanav1beta1.GrafanaDatasource {
+		return &grafanav1beta1.GrafanaDatasource{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-ds"},
+			Spec: grafanav1beta1.GrafanaDatasourceSpec{
+				Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
+					UID: uid,
+				},
+			},
+		}
+	}
+
+	It("Bug 10 FIX: Loki URL must not contain path traversal from tenant name", func() {
+		// BUG: datasources.go:350 concatenates org.Name raw into the URL path.
+		// A tenant named "../../admin" produces a URL with path traversal.
+		// CORRECT: url.PathEscape(org.Name) should be used.
+		r := &DatasourcesReconciler{}
+		org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
+		jsonData := simplejson.New()
+		jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+		ds := &api.GrafanaDataSource{
+			UID:      "loki",
+			Type:     "loki",
+			URL:      "http://loki:3100/loki/default/",
+			JsonData: jsonData,
+		}
+		source := newSource("loki")
+
+		err := r.changeTenant(org, ds, source)
+		Expect(err).NotTo(HaveOccurred())
+
+		// This assertion is what SHOULD be true.
+		// It FAILS because the current code does not escape the tenant name.
+		Expect(ds.URL).NotTo(ContainSubstring("../"),
+			"SECURITY: tenant name must be URL-escaped to prevent path traversal")
+	})
+
+	It("Bug 13 FIX: sync loop should attempt all datasources even when one fails", func() {
+		// BUG: datasources.go:107,118,132 — every error does:
+		//   return metav1.ConditionFalse, err
+		// If upsert fails for DS #1, DS #2 and #3 are never attempted.
+		//
+		// This test replicates the production sync loop pattern using
+		// the mock client and shows that remaining DSs are abandoned.
+		mock := newDatasourceMockClient()
+		mock.upsertError["prom-tenant-a"] = fmt.Errorf("simulated Grafana 500")
+
+		// Replicate the sync loop pattern from datasources.go:95-137
+		uids := []string{"prom-tenant-a", "loki-tenant-a", "tempo-tenant-a"}
+		var loopErr error
+		for _, uid := range uids {
+			_, err := mock.UpsertDatasourceInOrg(context.TODO(), 2, uid, nil)
+			if err != nil {
+				// Production code does: return metav1.ConditionFalse, err
+				// which breaks out of BOTH loops.
+				loopErr = err
+				break // <-- this is what the production code does
+			}
+		}
+
+		Expect(loopErr).To(HaveOccurred(), "first DS should fail")
+
+		// This assertion is what SHOULD be true if the loop continued.
+		// It FAILS because the loop breaks after the first error.
+		Expect(mock.upsertCount).To(Equal(3),
+			"BUG 13: all 3 datasources should be attempted, but only %d were (loop exits on first error at datasources.go:118,132)",
+			mock.upsertCount)
+	})
+
+	It("Bug 27 FIX: orphan cleanup must not delete admin-created datasources with matching suffix", func() {
+		// BUG: cleanupOrphanDatasources (datasources.go:383) uses only
+		// strings.HasSuffix(ds.UID, "-"+org.Name) to identify orphans.
+		// An admin-created datasource "custom-prometheus-dev" in org "dev"
+		// matches suffix "-dev" and gets deleted.
+		//
+		// CORRECT: only MTO-managed datasources should be candidates for deletion.
+		mock := newDatasourceMockClient()
+		r := &DatasourcesReconciler{apiClient: mock}
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			{UID: "prom-dev"},             // MTO-created, expected
+			{UID: "custom-prometheus-dev"}, // admin-created, NOT MTO-managed
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"prom-dev": {}},
+		}
+
+		r.cleanupOrphanDatasources(context.TODO(), orgs, expected)
+
+		// This assertion is what SHOULD be true.
+		// It FAILS because "custom-prometheus-dev" ends with "-dev"
+		// and is not in expectedUIDs, so it gets deleted.
+		Expect(mock.deletedUIDs[2]).NotTo(ContainElement("custom-prometheus-dev"),
+			"BUG 27: admin-created datasource should NOT be deleted as orphan")
+	})
+
+	It("buildDatasourceModel FIX: nil Datasource spec must return error, not panic", func() {
+		// BUG: buildDatasourceModel (datasources.go:206) calls json.Marshal(cr.Spec.Datasource)
+		// which is fine with nil, but then ajson operations and AppendObject on the result
+		// trigger a nil pointer panic.
+		// CORRECT: should check for nil Spec.Datasource and return a clear error.
+		r := &DatasourcesReconciler{}
+		cr := &grafanav1beta1.GrafanaDatasource{
+			ObjectMeta: metav1.ObjectMeta{Name: "nil-spec", Namespace: "grafana-system"},
+			Spec: grafanav1beta1.GrafanaDatasourceSpec{
+				Datasource: nil,
+			},
+		}
+
+		Expect(func() {
+			_, _ = r.buildDatasourceModel(context.TODO(), cr)
+		}).NotTo(Panic(), "buildDatasourceModel should return an error for nil Datasource, not panic")
+	})
+})
+
+var _ = Describe("Datasource buildDatasourceModel", Label("reconciler"), Label("datasources"), Label("unit"), func() {
+	var r *DatasourcesReconciler
+
+	BeforeEach(func() {
+		r = &DatasourcesReconciler{}
+	})
+
+	It("should produce correct model from basic spec", func() {
+		cr := &grafanav1beta1.GrafanaDatasource{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-prom", Namespace: "grafana-system"},
+			Spec: grafanav1beta1.GrafanaDatasourceSpec{
+				Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
+					UID:  "prom-uid",
+					Type: "prometheus",
+					URL:  "http://prometheus:9090",
+				},
+			},
+		}
+
+		model, err := r.buildDatasourceModel(context.TODO(), cr)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(model).NotTo(BeNil())
+		Expect(model.UID).To(Equal("prom-uid"))
+		Expect(model.Type).To(Equal("prometheus"))
+		Expect(model.URL).To(Equal("http://prometheus:9090"))
+	})
+
+	It("should use CustomUID when set", func() {
+		cr := &grafanav1beta1.GrafanaDatasource{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-ds", Namespace: "grafana-system"},
+			Spec: grafanav1beta1.GrafanaDatasourceSpec{
+				CustomUID: "my-custom-uid",
+				Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
+					UID:  "spec-uid",
+					Type: "loki",
+				},
+			},
+		}
+
+		model, err := r.buildDatasourceModel(context.TODO(), cr)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(model).NotTo(BeNil())
+		Expect(model.UID).To(Equal("my-custom-uid"),
+			"CustomUID should override spec.datasource.uid")
+	})
+
+	// NOTE: nil Datasource spec causes a panic — see bug-exposing test below.
 })

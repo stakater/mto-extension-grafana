@@ -141,33 +141,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
-	for _, org := range vars.Organisations {
-		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
-		suffix := "-" + org.Name
-
-		remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
-		if err != nil {
-			orgLog.Error(err, "failed to list datasources for orphan cleanup")
-			continue
-		}
-
-		expected := expectedUIDs[org.OrgID64]
-		if expected == nil {
-			expected = map[string]struct{}{}
-		}
-		for _, ds := range remote {
-			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
-				continue
-			}
-			if _, ok := expected[ds.UID]; ok {
-				continue
-			}
-			orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
-			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
-				orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
-			}
-		}
-	}
+	r.cleanupOrphanDatasources(ctx, vars.Organisations, expectedUIDs)
 
 	log.V(1).Info("reconciliation complete")
 	return metav1.ConditionTrue, nil
@@ -386,4 +360,36 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 		"url", datasource.URL)
 
 	return nil
+}
+
+func (r *DatasourcesReconciler) cleanupOrphanDatasources(ctx context.Context, orgs []*extv1alpha1.TenantOrg, expectedUIDs map[int64]map[string]struct{}) {
+	log := logf.FromContext(ctx).WithName("cleanupOrphanDatasources")
+
+	for _, org := range orgs {
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+		suffix := "-" + org.Name
+
+		remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
+		if err != nil {
+			orgLog.Error(err, "failed to list datasources for orphan cleanup")
+			continue
+		}
+
+		expected := expectedUIDs[org.OrgID64]
+		if expected == nil {
+			expected = map[string]struct{}{}
+		}
+		for _, ds := range remote {
+			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+				continue
+			}
+			if _, ok := expected[ds.UID]; ok {
+				continue
+			}
+			orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
+			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
+				orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+			}
+		}
+	}
 }

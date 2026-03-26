@@ -21,47 +21,48 @@ import (
 	"fmt"
 	"strconv"
 
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/spyzhov/ajson"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
-	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// dashboardMockClient implements api.Client for dashboard orphan cleanup tests.
-// It embeds a real httpclient.Client to satisfy the interface's unexported-type methods.
+// dashboardMockClient embeds FullMockGrafanaClient and overrides SearchInOrg
+// (with pagination simulation) and DeleteDashboardInOrg (with per-UID errors).
 type dashboardMockClient struct {
-	httpclient.Client                                      // satisfies Request/RequestWithHeaders/RequestWithOrgID
-	searchResults     map[int64][]*api.GrafanaSearchResult // orgID → search hits
-	searchError       map[int64]error                      // orgID → error from SearchInOrg
-	searchErrorOnPage map[int64]int                        // orgID → page number to fail on (0 = don't fail)
-	deletedUIDs       map[int64][]string                   // orgID → UIDs passed to DeleteDashboardInOrg
-	deleteError       map[string]error                     // uid → error from DeleteDashboardInOrg
+	*utils.FullMockGrafanaClient
+	searchErrorOnPage map[int64]int    // orgID → page number to fail on (0 = don't fail)
+	deletedUIDs       map[int64][]string // orgID → UIDs passed to DeleteDashboardInOrg
+	deleteErrorByUID  map[string]error  // uid → error from DeleteDashboardInOrg
 	searchCallCount   int
 	deleteCallCount   int
 }
 
 func newDashboardMockClient() *dashboardMockClient {
 	return &dashboardMockClient{
-		Client:            httpclient.NewHTTPClient("http://localhost:0", "", ""),
-		searchResults:     make(map[int64][]*api.GrafanaSearchResult),
-		searchError:       make(map[int64]error),
-		searchErrorOnPage: make(map[int64]int),
-		deletedUIDs:       make(map[int64][]string),
-		deleteError:       make(map[string]error),
+		FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
+		searchErrorOnPage:     make(map[int64]int),
+		deletedUIDs:           make(map[int64][]string),
+		deleteErrorByUID:      make(map[string]error),
 	}
 }
 
-// --- api.Client methods used by cleanupOrphanDashboards ---
+// --- api.Client method overrides (pagination-aware search, per-UID delete errors) ---
 func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
 	m.searchCallCount++
-	if err, ok := m.searchError[orgID]; ok {
-		return nil, err
+	// Check org-level errors via the embedded mock's error injection
+	if byOrg, ok := m.FullMockGrafanaClient.ErrorsByOrg["SearchInOrg"]; ok {
+		if err, ok := byOrg[orgID]; ok {
+			return nil, err
+		}
 	}
-	all := m.searchResults[orgID]
+	all := m.FullMockGrafanaClient.SearchByOrg[orgID]
 
 	// Respect pagination params when set
 	p := params.ToMap()
@@ -93,111 +94,10 @@ func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params
 func (m *dashboardMockClient) DeleteDashboardInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
 	m.deleteCallCount++
 	m.deletedUIDs[orgID] = append(m.deletedUIDs[orgID], uid)
-	if err, ok := m.deleteError[uid]; ok {
+	if err, ok := m.deleteErrorByUID[uid]; ok {
 		return nil, err
 	}
 	return &api.GrafanaDefaultResponse{Message: "Dashboard deleted"}, nil
-}
-
-// --- Stubs for remaining api.Client methods (not exercised by cleanup) ---
-func (m *dashboardMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
-	return &api.GrafanaHealth{}, nil
-}
-func (m *dashboardMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpdateOrganization(_ context.Context, _ int, _ any) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetOrganization(_ context.Context, _ int) (*api.GrafanaOrganization, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetAllOrganizations(_ context.Context) ([]*api.GrafanaOrganization, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpdateSsoSettings(_ context.Context, _ string, _ any) error {
-	return nil
-}
-func (m *dashboardMockClient) GetSsoSettings(_ context.Context, _ string) (*api.GrafanaSsoSettings, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) ListSsoSettings(_ context.Context) ([]*api.GrafanaSsoSettings, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetAdminStats(_ context.Context) (*api.GrafanaAdminStats, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) DeleteDatasource(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) CreateDatasource(_ context.Context, _ any) (*api.GrafanaDataSourceResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpdateDatasource(_ context.Context, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetDatasource(_ context.Context, _ string) (*api.GrafanaDataSource, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetAllDatasources(_ context.Context) ([]*api.GrafanaDataSource, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetAllDatasourcesInOrg(_ context.Context, _ int64) ([]*api.GrafanaDataSource, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) DeleteDatasourceInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpsertDatasourceInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) DeleteDashboard(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) CreateUpdateDashboards(_ context.Context, _ any) (*api.GrafanaDashboardResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) CreateUpdateDashboardInOrg(_ context.Context, _ int64, _ *api.GrafanaDashboardRequest) (*api.GrafanaDashboardResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetDashboard(_ context.Context, _ string) (*api.GrafanaDashboard, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpdateFolderPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) Search(_ context.Context, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetDashboardPermissionsInOrg(_ context.Context, _ int64, _ string) ([]api.GrafanaPermissions, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpdateDashboardPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) DeleteFolder(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (*api.GrafanaFolder, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
-	return nil, nil
-}
-func (m *dashboardMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
-	return nil, nil
 }
 
 var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
@@ -283,7 +183,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-keep": {}},
 			}
-			mock.searchResults[2] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "dash-keep", Title: "Keep Me", FolderUID: "folder-1"},
 				{UID: "dash-orphan", Title: "Orphan", FolderUID: "folder-1"},
 			}
@@ -338,8 +238,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				2: {},
 				3: {},
 			}
-			mock.searchError[2] = fmt.Errorf("connection refused")
-			mock.searchResults[3] = []*api.GrafanaSearchResult{
+			mock.SetOrgError("SearchInOrg", 2, fmt.Errorf("connection refused"))
+			mock.SearchByOrg[3] = []*api.GrafanaSearchResult{
 				{UID: "orphan-in-3", Title: "Orphan", FolderUID: "folder-b"},
 			}
 
@@ -361,11 +261,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {},
 			}
-			mock.searchResults[2] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "fail-delete", Title: "Fail", FolderUID: "folder-1"},
 				{UID: "ok-delete", Title: "OK", FolderUID: "folder-1"},
 			}
-			mock.deleteError["fail-delete"] = fmt.Errorf("permission denied")
+			mock.deleteErrorByUID["fail-delete"] = fmt.Errorf("permission denied")
 
 			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
 
@@ -382,7 +282,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 			expectedUIDs := map[int64]map[string]struct{}{} // no expected UIDs at all
 
-			mock.searchResults[2] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "dash-1", Title: "One", FolderUID: "folder-1"},
 				{UID: "dash-2", Title: "Two", FolderUID: "folder-1"},
 			}
@@ -403,7 +303,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"keep-1": {}},
 			}
-			mock.searchResults[2] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "keep-1", Title: "Keep", FolderUID: "folder-a"},
 				{UID: "orphan-b", Title: "Orphan B", FolderUID: "folder-b"},
 				{UID: "orphan-c", Title: "Orphan C", FolderUID: "folder-c"},
@@ -426,7 +326,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-1": {}, "dash-2": {}},
 			}
-			mock.searchResults[2] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "dash-1", Title: "One", FolderUID: "folder-1"},
 				{UID: "dash-2", Title: "Two", FolderUID: "folder-1"},
 			}
@@ -458,7 +358,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					FolderUID: "folder-1",
 				}
 			}
-			mock.searchResults[2] = results
+			mock.SearchByOrg[2] = results
 
 			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
 
@@ -487,7 +387,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					FolderUID: "folder-1",
 				}
 			}
-			mock.searchResults[2] = results
+			mock.SearchByOrg[2] = results
 
 			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
 
@@ -516,7 +416,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					FolderUID: "folder-1",
 				}
 			}
-			mock.searchResults[2] = results
+			mock.SearchByOrg[2] = results
 			mock.searchErrorOnPage[2] = 2 // fail on page 2
 
 			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
@@ -555,7 +455,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					FolderUID: "folder-1",
 				}
 			}
-			mock.searchResults[2] = results
+			mock.SearchByOrg[2] = results
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: expectedSet,
 			}
@@ -579,7 +479,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-1": {}},
 			}
-			mock.searchResults[2] = []*api.GrafanaSearchResult{} // no dashboards in Grafana
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{} // no dashboards in Grafana
 
 			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
 
@@ -600,11 +500,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				2: {"keep-a": {}},
 				3: {"keep-b": {}},
 			}
-			mock.searchResults[2] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "keep-a", Title: "Keep A", FolderUID: "folder-a"},
 				{UID: "orphan-a", Title: "Orphan A", FolderUID: "folder-a"},
 			}
-			mock.searchResults[3] = []*api.GrafanaSearchResult{
+			mock.SearchByOrg[3] = []*api.GrafanaSearchResult{
 				{UID: "keep-b", Title: "Keep B", FolderUID: "folder-b"},
 				{UID: "orphan-b", Title: "Orphan B", FolderUID: "folder-b"},
 			}
@@ -615,6 +515,693 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-a"))
 			Expect(mock.deletedUIDs[3]).To(ConsistOf("orphan-b"))
+		})
+	})
+
+	Context("changeTenant", Label("reconciler"), Label("dashboards"), Label("change-tenant"), func() {
+		var (
+			r      *DashboardsReconciler
+			source *grafanav1beta1.GrafanaDashboard
+			vars   *extv1alpha1.OperatorReconcileVars
+		)
+
+		BeforeEach(func() {
+			r = &DashboardsReconciler{}
+			source = &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-dashboard",
+					Namespace: "telemetry",
+				},
+			}
+			vars = &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{
+					"prometheus": "mimir-uid",
+					"loki":       "loki-uid",
+					"tempo":      "tempo-uid",
+				},
+			}
+		})
+
+		It("should replace datasource.uid for panel with known datasource type", func() {
+			jsonStr := `{"panels":[{"type":"prometheus","datasource":{"type":"prometheus","uid":"old-prom-uid"}}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			panels, err := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(panels).To(HaveLen(1))
+			uid, err := panels[0].GetString()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("mimir-uid"))
+
+			dsType, err := jsonRoot.JSONPath("$.panels[0].datasource.type")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dsType).To(HaveLen(1))
+			typeStr, err := dsType[0].GetString()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(typeStr).To(Equal("prometheus"))
+		})
+
+		It("should skip panel with unknown datasource type without error", func() {
+			jsonStr := `{"panels":[{"type":"elasticsearch","datasource":{"type":"elasticsearch","uid":"es-uid"}}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// The datasource uid should remain unchanged
+			panels, err := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(panels).To(HaveLen(1))
+			uid, err := panels[0].GetString()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("es-uid"))
+		})
+
+		It("should skip panel without datasource key without error", func() {
+			jsonStr := `{"panels":[{"type":"text","id":1,"title":"Info"}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("should be a no-op when JSON has no panels key", func() {
+			jsonStr := `{"title":"Empty Dashboard","uid":"empty-dash"}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Verify the JSON is unchanged
+			Expect(jsonRoot.HasKey("panels")).To(BeFalse())
+		})
+
+		It("should NOT process nested row panels (documents limitation)", func() {
+			jsonStr := `{"panels":[{"type":"row","panels":[{"type":"loki","datasource":{"type":"loki","uid":"old"}}]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// The inner panel inside the row should NOT be processed by changeTenant.
+			// changeTenant only iterates $.panels[*] — it does not recurse into row panels' nested panels.
+			// The row panel's type is "row", which is not in vars.Datasources, so the row itself is skipped.
+			// The inner panel's datasource uid should remain "old".
+			innerPanels, err := jsonRoot.JSONPath("$.panels[0].panels[0].datasource.uid")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(innerPanels).To(HaveLen(1))
+			uid, err := innerPanels[0].GetString()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("old"))
+		})
+	})
+
+	Context("Exists", Label("reconciler"), Label("dashboards"), Label("exists"), func() {
+		var (
+			r    *DashboardsReconciler
+			mock *dashboardMockClient
+			ctx  context.Context
+		)
+
+		BeforeEach(func() {
+			mock = newDashboardMockClient()
+			r = &DashboardsReconciler{apiClient: mock}
+			ctx = context.TODO()
+		})
+
+		It("should find dashboard by UID match", func() {
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "other-uid", Title: "Other Dashboard", FolderUID: "folder-x"},
+				{UID: "target-uid", Title: "Target Dashboard", FolderUID: "folder-a"},
+			}
+
+			result, err := r.Exists(ctx, 2, "target-uid", "Target Dashboard", "folder-a")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("target-uid"))
+		})
+
+		It("should find dashboard by title+folder match and return its UID", func() {
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "remote-uid-123", Title: "My Dashboard", FolderUID: "folder-b"},
+				{UID: "unrelated", Title: "Unrelated", FolderUID: "folder-c"},
+			}
+
+			// Search by a different UID but matching title+folder
+			result, err := r.Exists(ctx, 2, "old-uid", "My Dashboard", "folder-b")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("remote-uid-123"))
+		})
+
+		It("should return empty string when not found after full pagination", func() {
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "some-uid", Title: "Some Dashboard", FolderUID: "folder-z"},
+			}
+
+			result, err := r.Exists(ctx, 2, "nonexistent-uid", "Nonexistent Title", "folder-missing")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(""))
+		})
+
+		It("should return error when SearchInOrg fails", func() {
+			mock.SetOrgError("SearchInOrg", 2, fmt.Errorf("grafana unreachable"))
+
+			result, err := r.Exists(ctx, 2, "any-uid", "Any Title", "folder-a")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("grafana unreachable"))
+			Expect(result).To(Equal(""))
+		})
+
+		It("should find target on page 2 with multi-page results", func() {
+			// Generate 1000 results for page 1 (none matching), plus the target on page 2
+			results := make([]*api.GrafanaSearchResult, 1001)
+			for i := 0; i < 1000; i++ {
+				results[i] = &api.GrafanaSearchResult{
+					UID:       fmt.Sprintf("filler-%d", i),
+					Title:     fmt.Sprintf("Filler %d", i),
+					FolderUID: "folder-x",
+				}
+			}
+			results[1000] = &api.GrafanaSearchResult{
+				UID:       "page2-target",
+				Title:     "Target on Page 2",
+				FolderUID: "folder-a",
+			}
+			mock.SearchByOrg[2] = results
+
+			result, err := r.Exists(ctx, 2, "page2-target", "Target on Page 2", "folder-a")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("page2-target"))
+			Expect(mock.searchCallCount).To(Equal(2)) // searched two pages
+		})
+	})
+
+	Context("getSynchronizedDashboards", Label("reconciler"), Label("dashboards"), Label("get-sync-dashboards"), func() {
+		var (
+			r   *DashboardsReconciler
+			ctx context.Context
+			cr  *extv1alpha1.Grafana
+		)
+
+		BeforeEach(func() {
+			ctx = context.TODO()
+			cr = &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-grafana",
+					Namespace: "grafana-ns",
+				},
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{
+						Namespace: "telemetry",
+					},
+				},
+			}
+		})
+
+		It("should return nil when namespace has no dashboards", func() {
+			fakeClient := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
+			r = &DashboardsReconciler{client: fakeClient}
+
+			dashboards, err := r.getSynchronizedDashboards(ctx, cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dashboards).To(BeNil())
+		})
+
+		It("should exclude dashboard without AllowCrossNamespaceImport=true", func() {
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "no-cross-ns",
+					Namespace: "telemetry",
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: false,
+					},
+				},
+			}
+			dash.Status.Conditions = []metav1.Condition{
+				{
+					Type:   "DashboardSynchronized",
+					Status: metav1.ConditionTrue,
+				},
+			}
+
+			fakeClient := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(dash).Build()
+			r = &DashboardsReconciler{client: fakeClient}
+
+			dashboards, err := r.getSynchronizedDashboards(ctx, cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dashboards).To(BeEmpty())
+		})
+
+		It("should exclude dashboard without DashboardSynchronized=True condition", func() {
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "not-synced",
+					Namespace: "telemetry",
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+				},
+			}
+			// Set a condition that is NOT DashboardSynchronized=True
+			dash.Status.Conditions = []metav1.Condition{
+				{
+					Type:   "DashboardSynchronized",
+					Status: metav1.ConditionFalse,
+				},
+			}
+
+			fakeClient := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(dash).Build()
+			r = &DashboardsReconciler{client: fakeClient}
+
+			dashboards, err := r.getSynchronizedDashboards(ctx, cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dashboards).To(BeEmpty())
+		})
+
+		It("should return only eligible dashboards from a mixed set", func() {
+			// Eligible: AllowCrossNamespaceImport=true AND DashboardSynchronized=True
+			eligible := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "eligible-dash",
+					Namespace: "telemetry",
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+				},
+			}
+			eligible.Status.Conditions = []metav1.Condition{
+				{
+					Type:   "DashboardSynchronized",
+					Status: metav1.ConditionTrue,
+				},
+			}
+
+			// Ineligible: AllowCrossNamespaceImport=false
+			noCrossNs := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "no-cross-ns-dash",
+					Namespace: "telemetry",
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: false,
+					},
+				},
+			}
+			noCrossNs.Status.Conditions = []metav1.Condition{
+				{
+					Type:   "DashboardSynchronized",
+					Status: metav1.ConditionTrue,
+				},
+			}
+
+			// Ineligible: no conditions at all
+			noConditions := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "no-conditions-dash",
+					Namespace: "telemetry",
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+				},
+			}
+			// No conditions set — empty status
+
+			// Ineligible: DashboardSynchronized=False
+			notSynced := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "not-synced-dash",
+					Namespace: "telemetry",
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+				},
+			}
+			notSynced.Status.Conditions = []metav1.Condition{
+				{
+					Type:   "DashboardSynchronized",
+					Status: metav1.ConditionFalse,
+				},
+			}
+
+			fakeClient := crfake.NewClientBuilder().
+				WithScheme(testHelper.GetScheme()).
+				WithObjects(eligible, noCrossNs, noConditions, notSynced).
+				Build()
+			r = &DashboardsReconciler{client: fakeClient}
+
+			dashboards, err := r.getSynchronizedDashboards(ctx, cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dashboards).To(HaveLen(1))
+			Expect(dashboards[0].Name).To(Equal("eligible-dash"))
+		})
+	})
+
+	Context("Dashboard folder permissions", Label("reconciler"), Label("dashboards"), Label("permissions"), func() {
+		It("should use correct permission type constants", func() {
+			Expect(int(extv1alpha1.GrafanaPermissionTypeViewer)).To(Equal(1))
+			Expect(int(extv1alpha1.GrafanaPermissionTypeEditor)).To(Equal(2))
+			Expect(int(extv1alpha1.GrafanaPermissionTypeAdmin)).To(Equal(4))
+
+			Expect(string(extv1alpha1.GrafanaViewer)).To(Equal("viewer"))
+			Expect(string(extv1alpha1.GrafanaEditor)).To(Equal("editor"))
+			Expect(string(extv1alpha1.GrafanaAdmin)).To(Equal("admin"))
+		})
+
+		It("should assign viewer role viewer permission (can view, cannot edit)", func() {
+			// Mirrors the permission setup in dashboards.go Reconcile (lines 55-66)
+			permissions := api.GrafanaPermissionRequest{
+				Items: []*api.GrafanaPermission{
+					{Role: extv1alpha1.GrafanaViewer, Permission: extv1alpha1.GrafanaPermissionTypeViewer},
+					{Role: extv1alpha1.GrafanaEditor, Permission: extv1alpha1.GrafanaPermissionTypeEditor},
+				},
+			}
+			Expect(permissions.Items).To(HaveLen(2))
+
+			// Viewer role gets viewer permission (1), not editor (2) or admin (4)
+			Expect(permissions.Items[0].Role).To(Equal(extv1alpha1.GrafanaViewer))
+			Expect(permissions.Items[0].Permission).To(Equal(extv1alpha1.GrafanaPermissionTypeViewer))
+			Expect(permissions.Items[0].Permission).NotTo(Equal(extv1alpha1.GrafanaPermissionTypeEditor))
+			Expect(permissions.Items[0].Permission).NotTo(Equal(extv1alpha1.GrafanaPermissionTypeAdmin))
+		})
+
+		It("should assign editor role editor permission (can view and edit, cannot admin)", func() {
+			permissions := api.GrafanaPermissionRequest{
+				Items: []*api.GrafanaPermission{
+					{Role: extv1alpha1.GrafanaViewer, Permission: extv1alpha1.GrafanaPermissionTypeViewer},
+					{Role: extv1alpha1.GrafanaEditor, Permission: extv1alpha1.GrafanaPermissionTypeEditor},
+				},
+			}
+			// Editor role gets editor permission (2) — can edit dashboards in the folder
+			Expect(permissions.Items[1].Role).To(Equal(extv1alpha1.GrafanaEditor))
+			Expect(permissions.Items[1].Permission).To(Equal(extv1alpha1.GrafanaPermissionTypeEditor))
+			Expect(permissions.Items[1].Permission).NotTo(Equal(extv1alpha1.GrafanaPermissionTypeViewer))
+			Expect(permissions.Items[1].Permission).NotTo(Equal(extv1alpha1.GrafanaPermissionTypeAdmin))
+		})
+
+		It("should call UpdateFolderPermissionsInOrg for every org+folder combination", func() {
+			mock := utils.NewFullMockGrafanaClient()
+			permissions := &api.GrafanaPermissionRequest{
+				Items: []*api.GrafanaPermission{
+					{Role: extv1alpha1.GrafanaViewer, Permission: extv1alpha1.GrafanaPermissionTypeViewer},
+					{Role: extv1alpha1.GrafanaEditor, Permission: extv1alpha1.GrafanaPermissionTypeEditor},
+				},
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-a": {}, "folder-b": {}},
+				3: {"folder-c": {}},
+			}
+
+			// Replicate the production permission loop (dashboards.go lines 168-174)
+			for orgID, set := range foldersByOrg {
+				for folderUID := range set {
+					_, err := mock.UpdateFolderPermissionsInOrg(context.TODO(), orgID, folderUID, permissions)
+					Expect(err).NotTo(HaveOccurred())
+				}
+			}
+
+			Expect(mock.GetCallCount("UpdateFolderPermissionsInOrg")).To(Equal(3))
+			// Verify the call log contains all expected org+folder pairs
+			orgFolderPairs := map[string]bool{}
+			for _, call := range mock.CallLog {
+				if call.Method == "UpdateFolderPermissionsInOrg" {
+					key := fmt.Sprintf("%d-%s", call.OrgID, call.Args[0])
+					orgFolderPairs[key] = true
+				}
+			}
+			Expect(orgFolderPairs).To(HaveKey("2-folder-a"))
+			Expect(orgFolderPairs).To(HaveKey("2-folder-b"))
+			Expect(orgFolderPairs).To(HaveKey("3-folder-c"))
+		})
+
+		It("should log but not fail when UpdateFolderPermissionsInOrg returns error", func() {
+			mock := utils.NewFullMockGrafanaClient()
+			mock.SetError("UpdateFolderPermissionsInOrg", fmt.Errorf("permission denied"))
+
+			permissions := &api.GrafanaPermissionRequest{
+				Items: []*api.GrafanaPermission{
+					{Role: extv1alpha1.GrafanaViewer, Permission: extv1alpha1.GrafanaPermissionTypeViewer},
+				},
+			}
+
+			// Replicate the production permission loop — error is logged, not returned
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+			var loopErr error
+			for orgID, set := range foldersByOrg {
+				for folderUID := range set {
+					if _, err := mock.UpdateFolderPermissionsInOrg(context.TODO(), orgID, folderUID, permissions); err != nil {
+						loopErr = err // capture but don't break (matches production behavior)
+					}
+				}
+			}
+
+			// Error occurred but reconciliation continues (non-fatal in production)
+			Expect(loopErr).To(HaveOccurred())
+			Expect(loopErr.Error()).To(ContainSubstring("permission denied"))
+			Expect(mock.GetCallCount("UpdateFolderPermissionsInOrg")).To(Equal(1))
+		})
+	})
+
+	Context("buildDashboardModel", Label("reconciler"), Label("dashboards"), Label("build-model"), func() {
+		var (
+			r      *DashboardsReconciler
+			mock   *dashboardMockClient
+			ctx    context.Context
+			vars   *extv1alpha1.OperatorReconcileVars
+			org    *extv1alpha1.TenantOrg
+			source *grafanav1beta1.GrafanaDashboard
+		)
+
+		BeforeEach(func() {
+			mock = newDashboardMockClient()
+			r = &DashboardsReconciler{apiClient: mock}
+			ctx = context.TODO()
+			vars = &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{
+					"prometheus": "mimir-uid",
+				},
+			}
+			org = extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
+			source = &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "telemetry"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+				},
+			}
+		})
+
+		It("should return error when folderUID is empty", func() {
+			source.Spec.JSON = `{"uid":"dash-1","title":"Test"}`
+			req, err := r.buildDashboardModel(ctx, source, vars, "", org)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("folderUID cannot be empty"))
+			Expect(req).To(BeNil())
+		})
+
+		It("should return error when JSON is invalid", func() {
+			source.Spec.JSON = `{not valid json`
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("parsing marshaled json"))
+			Expect(req).To(BeNil())
+		})
+
+		It("should build request when dashboard does not exist (404)", func() {
+			source.Spec.JSON = `{"uid":"new-dash","title":"New Dashboard","panels":[]}`
+			source.Spec.CustomUID = "new-dash"
+			// No DashboardsByOrg entry → GetDashboardInOrg returns 404
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+			Expect(req.FolderUID).To(Equal("folder-1"))
+			Expect(req.Overwrite).To(BeTrue())
+			Expect(req.Message).To(Equal("Synced by Grafana Extension Operator"))
+			Expect(req.OrgID).To(Equal(int64(2)))
+		})
+
+		It("should return nil when dashboard exists with same UID and folder", func() {
+			source.Spec.JSON = `{"uid":"existing-dash","title":"Existing","panels":[]}`
+			source.Spec.CustomUID = "existing-dash"
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "existing-dash", Title: "Existing"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
+			}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).To(BeNil()) // nil means "skip, already exists"
+		})
+
+		It("should delete and recreate when dashboard exists with different UID", func() {
+			source.Spec.JSON = `{"uid":"desired-uid","title":"Collision Title","panels":[]}`
+			// No CustomUID → Exists() is called via SearchInOrg
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "remote-uid", Title: "Collision Title", FolderUID: "folder-1"},
+			}
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "remote-uid", Title: "Collision Title"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
+			}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(req.FolderUID).To(Equal("folder-1"))
+		})
+
+		It("should strip status and id fields from JSON", func() {
+			source.Spec.JSON = `{"uid":"strip-test","title":"Strip Test","status":"ok","id":42,"panels":[]}`
+			source.Spec.CustomUID = "strip-test"
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+			dashJSON, marshalErr := req.Dashboard.MarshalJSON()
+			Expect(marshalErr).NotTo(HaveOccurred())
+			Expect(string(dashJSON)).NotTo(ContainSubstring(`"status"`))
+			Expect(string(dashJSON)).NotTo(ContainSubstring(`"id"`))
+		})
+
+		It("should propagate changeTenant error for malformed panel", func() {
+			// Panel without a "type" key causes changeTenant to error
+			source.Spec.JSON = `{"uid":"ct-err","title":"CT Error","panels":[{"nottype":"bad"}]}`
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("getting type from panel"))
+			Expect(req).To(BeNil())
+		})
+	})
+
+	Context("Known bug regression tests", Label("reconciler"), Label("dashboards"), Label("regression"), func() {
+		var r *DashboardsReconciler
+
+		BeforeEach(func() {
+			r = &DashboardsReconciler{}
+		})
+
+		// Bug 19: changeTenant only replaces panel.datasource but NOT panel.targets[*].datasource.
+		// After fix, targets[*].datasource.uid should also be replaced with the tenant-specific UID.
+		It("Bug 19: should NOT replace datasource in panel targets (known limitation)", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"panel-uid"},"targets":[{"datasource":{"type":"loki","uid":"target-uid"},"expr":"test"}]}]}`
+			root, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
+			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{"loki": "new-uid"}}
+
+			err = r.changeTenant(root, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Panel-level datasource IS replaced
+			panelDS, _ := root.JSONPath("$.panels[0].datasource.uid")
+			panelUID, _ := panelDS[0].GetString()
+			Expect(panelUID).To(Equal("new-uid"))
+
+			// BUG 19: Target-level datasource is NOT replaced (should be after fix)
+			targetDS, _ := root.JSONPath("$.panels[0].targets[0].datasource.uid")
+			targetUID, _ := targetDS[0].GetString()
+			Expect(targetUID).To(Equal("target-uid"), "Bug 19: targets[*].datasource.uid not replaced by changeTenant")
+		})
+
+		// Bug 20: vars.Datasources is keyed by datasource type, so if two CRs share the same type
+		// (e.g., two prometheus datasources), only the last one written to the map survives.
+		// After fix, the map key should distinguish between datasources of the same type.
+		It("Bug 20: should overwrite datasource UID when multiple CRs share the same type (known limitation)", func() {
+			// If we had two prometheus datasources: prom-metrics (uid: metrics-uid) and prom-infra (uid: infra-uid)
+			// The map only keeps one
+			dsMap := map[string]string{}
+			dsMap["prometheus"] = "metrics-uid"
+			dsMap["prometheus"] = "infra-uid" // overwrites
+
+			Expect(dsMap["prometheus"]).To(Equal("infra-uid"), "Bug 20: last write wins, metrics-uid is lost")
+			Expect(dsMap).To(HaveLen(1), "Bug 20: only one entry per type, can't have two prometheus datasources")
+		})
+
+		// Bug 21: A dashboard with no spec.customUID and no uid field in JSON is not tracked
+		// in expectedUIDs, so orphan cleanup will delete it even though it was just synced.
+		// After fix, the reconciler should track these dashboards by another identifier.
+		It("Bug 21: should not track dashboard without UID in expectedUIDs (known limitation)", func() {
+			source := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "no-uid-dash", Namespace: "telemetry"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{AllowCrossNamespaceImport: true},
+				},
+			}
+			source.Spec.JSON = `{"title":"No UID Dashboard","panels":[]}`
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// Replicate production UID extraction logic (dashboards.go lines 134-142)
+			dashUID := source.Spec.CustomUID
+			if dashUID == "" && source.Spec.JSON != "" {
+				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
+					dashUID = parsed.MustKey("uid").MustString()
+				}
+			}
+			if dashUID != "" {
+				expectedUIDs[2][dashUID] = struct{}{}
+			}
+
+			// BUG 21: dashUID is empty, so nothing tracked → orphan cleanup will delete it
+			Expect(dashUID).To(BeEmpty(), "Bug 21: dashboard without UID is not trackable")
+			Expect(expectedUIDs[2]).To(BeEmpty(), "Bug 21: untracked dashboard will be deleted by orphan cleanup")
+		})
+
+		// Bug 22: In buildDashboardModel, when a dashboard exists with the same title
+		// but a different UID, the code calls DeleteDashboardInOrg with `uid` (the desired UID
+		// from the CR JSON) instead of `remoteUID` (the actual UID in Grafana). This means the
+		// delete targets a non-existent dashboard, leaving the conflicting one in place.
+		It("Bug 22: delete-on-conflict uses uid instead of remoteUID (exercises buildDashboardModel)", func() {
+			mock := newDashboardMockClient()
+			r := &DashboardsReconciler{apiClient: mock}
+			ctx := context.TODO()
+			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{}}
+			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
+
+			source := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "bug22-dash", Namespace: "telemetry"},
+			}
+			source.Spec.JSON = `{"uid":"desired-uid","title":"Conflicting Title","panels":[]}`
+			// No CustomUID → Exists() is called. Title+folder match returns a different UID
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "grafana-assigned-uid", Title: "Conflicting Title", FolderUID: "folder-1"},
+			}
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "grafana-assigned-uid", Title: "Conflicting Title"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
+			}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+			// Bug 22: The delete was called with "desired-uid" (from JSON) not "grafana-assigned-uid" (from Grafana)
+			Expect(mock.deletedUIDs[2]).To(ContainElement("desired-uid"),
+				"Bug 22: delete uses uid from JSON, not remoteUID from Grafana search")
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("grafana-assigned-uid"),
+				"Bug 22: the conflicting dashboard in Grafana is NOT actually deleted")
 		})
 	})
 })

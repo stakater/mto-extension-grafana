@@ -60,7 +60,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			},
 			{
 				Role:       extv1alpha1.GrafanaEditor,
-				Permission: extv1alpha1.GrafanaPermissionTypeViewer,
+				Permission: extv1alpha1.GrafanaPermissionTypeEditor,
 			},
 		},
 	}

@@ -16,62 +16,83 @@ limitations under the License.
 
 package controller
 
-/*
-
 import (
-	"context"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	//extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
-	//utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
-	//logf "sigs.k8s.io/controller-runtime/pkg/log"
-	//mtocommon "github.com/stakater-ab/tenant-operator/api/common"
-	//mtov1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
+
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/runtime"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("Grafana Controller", Ordered, func() {
-	//log := logf.FromContext(context.TODO()).WithName("GrafanaControllerTest")
-	Context("When reconciling a resource", Label("controller"), func() {
-		ctx := context.Background()
-		//testUtil := utils.NewTestUtils()
-		//mockClient := utils.NewMockGrafanaClient()
+	Context("GetReconcilerForStage", Label("controller"), func() {
+		var fakeScheme *runtime.Scheme
 
-		BeforeAll(func() {
-			//testHelper.ContextBeforeAll()
-			//By("creating the custom resource for the Kind Grafana Extension")
-			//err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extensionv1alpha1.ClusterModeDisabled))
-			//Expect(err).NotTo(HaveOccurred())
-		})
-		AfterAll(func() {
-			//testHelper.ContextAfterAll()
+		BeforeEach(func() {
+			fakeScheme = runtime.NewScheme()
+			_ = extv1alpha1.AddToScheme(fakeScheme)
 		})
 
-		It("Should work with test utilities", func() {
-			By("placeholder test - controller tests are currently disabled")
-			Expect(ctx).NotTo(BeNil())
+		It("should return non-nil for OperatorStageOperatorConfig", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageOperatorConfig, fc)
+			Expect(r).NotTo(BeNil())
+		})
 
-			//By("creating test objects using utilities")
-			//testTenant := testUtil.CreateTestTenant("controller-test-tenant", "test-namespace")
-			//Expect(testTenant).NotTo(BeNil())
-			//Expect(testTenant.Name).To(Equal("controller-test-tenant"))
+		It("should return non-nil for OperatorStageGrafanaConfig", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageGrafanaConfig, fc)
+			Expect(r).NotTo(BeNil())
+		})
 
-			//testGrafana := testUtil.CreateTestGrafanaExtension("controller-test-grafana", "test-namespace", "grafana-instance", "grafana-system")
-			//Expect(testGrafana).NotTo(BeNil())
-			//Expect(testGrafana.Spec.Server.Name).To(Equal("grafana-instance"))
+		It("should return non-nil for OperatorStageOrganisations", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageOrganisations, fc)
+			Expect(r).NotTo(BeNil())
+		})
 
-			//By("testing mock client operations")
-			//health, err := mockClient.GetHealth(ctx)
-			//Expect(err).NotTo(HaveOccurred())
-			//Expect(health.Database).To(Equal("ok"))
-			//Expect(mockClient.CallCount["GetHealth"]).To(Equal(1))
+		It("should return non-nil for OperatorStageSyncDatasources", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageSyncDatasources, fc)
+			Expect(r).NotTo(BeNil())
+		})
 
-			//By("creating test grafana extension using utilities")
-			//ge := testUtil.CreateTestGrafanaExtension("test-extension", "test-ns", "my-grafana", "grafana-ns")
-			//Expect(ge.Spec.Server.Name).To(Equal("my-grafana"))
-			//Expect(ge.Spec.Server.Namespace).To(Equal("grafana-ns"))
+		It("should return non-nil for OperatorStageSyncDashboards", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageSyncDashboards, fc)
+			Expect(r).NotTo(BeNil())
+		})
+
+		It("should return non-nil for OperatorStageComplete", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageComplete, fc)
+			Expect(r).NotTo(BeNil())
+		})
+
+		It("should return nil for unknown stage", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageName("UnknownStage"), fc)
+			Expect(r).To(BeNil())
+		})
+	})
+
+	Context("GetInstallationStages", Label("controller"), func() {
+		It("should return exactly 6 stages", func() {
+			stages := GetInstallationStages()
+			Expect(stages).To(HaveLen(6))
+		})
+
+		It("should return stages in correct order", func() {
+			stages := GetInstallationStages()
+			Expect(stages).To(Equal([]extv1alpha1.OperatorStageName{
+				extv1alpha1.OperatorStageOperatorConfig,
+				extv1alpha1.OperatorStageGrafanaConfig,
+				extv1alpha1.OperatorStageOrganisations,
+				extv1alpha1.OperatorStageSyncDatasources,
+				extv1alpha1.OperatorStageSyncDashboards,
+				extv1alpha1.OperatorStageComplete,
+			}))
 		})
 	})
 })
-
-*/

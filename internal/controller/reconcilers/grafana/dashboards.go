@@ -70,26 +70,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// Build protection set from ALL eligible CRs (regardless of sync status)
 	// so orphan cleanup won't delete tenant dashboards whose base CR exists
 	// but is temporarily unhealthy (DashboardSynchronized != True).
-	eligibleDash, eligibleErr := r.getEligibleDashboards(ctx, cr)
-	if eligibleErr != nil {
-		log.Error(eligibleErr, "failed to list eligible dashboards for orphan protection; orphan cleanup will use synced set only")
-	}
-	protectedUIDs := make(map[int64]map[string]struct{})
-	for _, org := range vars.Organisations {
-		if org == nil || org.OrgID64 <= 0 {
-			continue
-		}
-		protectedUIDs[org.OrgID64] = make(map[string]struct{})
-		for _, source := range eligibleDash {
-			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
-				continue
-			}
-			if uid := extractDashboardUID(source); uid != "" {
-				protectedUIDs[org.OrgID64][uid] = struct{}{}
-			}
-		}
-	}
-	log.V(1).Info("built dashboard orphan protection set", "orgCount", len(protectedUIDs))
+	protectedUIDs := r.buildProtectedUIDs(ctx, cr, vars)
 
 	foldersByOrg := make(map[int64]map[string]struct{})
 	expectedUIDs := make(map[int64]map[string]struct{})
@@ -122,27 +103,10 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			}
 
 			// Ensure the folder exists in Grafana before we try to save the dashboard into it
-			if _, err := r.apiClient.GetFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
-				if strings.Contains(err.Error(), "status 404") {
-					// Folder does not exist in this org → create it
-					payload := map[string]any{
-						"uid":   folderUID,
-						"title": "Default", // or e.g. fmt.Sprintf("Dashboards (%s)", org.Name)
-					}
-
-					if _, err := r.apiClient.CreateFolderInOrg(ctx, org.OrgID64, payload); err != nil {
-						log.Error(err, "failed to create folder in Grafana",
-							"orgID", org.OrgID64, "folderUID", folderUID)
-						vars.RecordTenantError(org.Name, err)
-						return metav1.ConditionFalse, err
-					}
-				} else {
-					// Some other error talking to Grafana
-					log.Error(err, "failed to get folder in Grafana",
-						"orgID", org.OrgID64, "folderUID", folderUID)
-					vars.RecordTenantError(org.Name, err)
-					return metav1.ConditionFalse, err
-				}
+			if err := r.ensureFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
+				log.Error(err, "failed to ensure folder in Grafana", "orgID", org.OrgID64, "folderUID", folderUID)
+				vars.RecordTenantError(org.Name, err)
+				return metav1.ConditionFalse, err
 			}
 
 			log.Info("build model", "resource", source.Name, "folderUID", folderUID)
@@ -274,6 +238,55 @@ func (r *DashboardsReconciler) getEligibleDashboards(ctx context.Context, cr *ex
 
 	log.V(1).Info("eligible dashboards (any sync status)", "count", len(dashboards))
 	return dashboards, nil
+}
+
+// buildProtectedUIDs returns a per-org set of dashboard UIDs that must not be
+// deleted during orphan cleanup.  It considers ALL eligible CRs (regardless of
+// sync status) so that temporarily-unhealthy CRs keep their tenant dashboards.
+func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) map[int64]map[string]struct{} {
+	log := logf.FromContext(ctx).WithName("buildProtectedUIDs")
+
+	eligibleDash, eligibleErr := r.getEligibleDashboards(ctx, cr)
+	if eligibleErr != nil {
+		log.Error(eligibleErr, "failed to list eligible dashboards for orphan protection; orphan cleanup will use synced set only")
+	}
+
+	protectedUIDs := make(map[int64]map[string]struct{})
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		protectedUIDs[org.OrgID64] = make(map[string]struct{})
+		for _, source := range eligibleDash {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				continue
+			}
+			if uid := extractDashboardUID(source); uid != "" {
+				protectedUIDs[org.OrgID64][uid] = struct{}{}
+			}
+		}
+	}
+	log.V(1).Info("built dashboard orphan protection set", "orgCount", len(protectedUIDs))
+	return protectedUIDs
+}
+
+// ensureFolderInOrg checks whether the given folder exists in the Grafana org
+// and creates it when missing.
+func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int64, folderUID string) error {
+	if _, err := r.apiClient.GetFolderInOrg(ctx, orgID, folderUID); err != nil {
+		if strings.Contains(err.Error(), "status 404") {
+			payload := map[string]any{
+				"uid":   folderUID,
+				"title": "Default",
+			}
+			if _, err := r.apiClient.CreateFolderInOrg(ctx, orgID, payload); err != nil {
+				return fmt.Errorf("creating folder %s in org %d: %w", folderUID, orgID, err)
+			}
+			return nil
+		}
+		return fmt.Errorf("getting folder %s in org %d: %w", folderUID, orgID, err)
+	}
+	return nil
 }
 
 // extractDashboardUID returns the dashboard UID from a GrafanaDashboard CR,

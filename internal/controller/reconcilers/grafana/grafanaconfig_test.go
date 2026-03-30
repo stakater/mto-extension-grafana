@@ -160,6 +160,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 		vars := &extv1alpha1.OperatorReconcileVars{}
 
 		BeforeAll(func() {
+			ResetApiClientCache()
 			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
 			// Add Custom BeforeAll steps here

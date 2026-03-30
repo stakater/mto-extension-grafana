@@ -225,6 +225,10 @@ func (r *DatasourcesReconciler) getSynchronizedDatasources(ctx context.Context, 
 func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *grafanav1beta1.GrafanaDatasource) (*api.GrafanaDataSource, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
 
+	if cr.Spec.Datasource == nil {
+		return nil, fmt.Errorf("datasource spec is nil for %s/%s", cr.Namespace, cr.Name)
+	}
+
 	initialBytes, err := json.Marshal(cr.Spec.Datasource)
 	if err != nil {
 		e := fmt.Errorf("encoding existing datasource model as json: %w", err)

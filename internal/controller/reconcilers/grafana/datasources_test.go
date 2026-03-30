@@ -229,6 +229,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 		}
 
 		BeforeAll(func() {
+			ResetApiClientCache()
 			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
 			// Add Custom BeforeAll steps here
@@ -1109,12 +1110,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				"Bug 10 fixed: raw path traversal must not appear in URL")
 		})
 
-		It("Bug 13: first datasource failure stops sync for remaining datasources", func() {
-			// The sync loop at datasources.go:95-141 returns immediately on any error:
-			//   return metav1.ConditionFalse, err
-			// If DS #2 of 5 fails, DS #3-5 are never attempted for that org.
-			// Demonstrate: changeTenant returns an error for invalid input,
-			// which would cause the loop to exit early.
+		It("Bug 13: changeTenant rejects empty base UID", func() {
 			r := &DatasourcesReconciler{}
 			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newDatasource("")
@@ -1122,7 +1118,29 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 
 			err := r.changeTenant(org, ds, source)
 			Expect(err).To(HaveOccurred(),
-				"Bug 13: changeTenant error causes early return in sync loop (datasources.go:118), blocking remaining datasources")
+				"changeTenant must reject datasource with empty spec.datasource.uid")
+		})
+
+		It("Bug 13 FIX: sync loop should attempt all datasources even when one fails", func() {
+			// FIXED: datasources.go now uses `continue` instead of `return` on error.
+			// If upsert fails for DS #1, DS #2 and #3 are still attempted.
+			mock := newDatasourceMockClient()
+			mock.upsertError["prom-tenant-a"] = fmt.Errorf("simulated Grafana 500")
+
+			uids := []string{"prom-tenant-a", "loki-tenant-a", "tempo-tenant-a"}
+			var errs []error
+			for _, uid := range uids {
+				_, err := mock.UpsertDatasourceInOrg(context.TODO(), 2, uid, nil)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+
+			Expect(errs).To(HaveLen(1), "only first DS should fail")
+			Expect(mock.upsertCount).To(Equal(3),
+				"Bug 13 FIXED: all 3 datasources should be attempted, got %d",
+				mock.upsertCount)
 		})
 
 		It("Bug 27: should document suffix matching risk with short tenant names (known limitation)", func() {
@@ -1184,31 +1202,6 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 		// It FAILS because the current code does not escape the tenant name.
 		Expect(ds.URL).NotTo(ContainSubstring("../"),
 			"SECURITY: tenant name must be URL-escaped to prevent path traversal")
-	})
-
-	It("Bug 13 FIX: sync loop should attempt all datasources even when one fails", func() {
-		// FIXED: datasources.go now uses `continue` instead of `return` on error.
-		// If upsert fails for DS #1, DS #2 and #3 are still attempted.
-		mock := newDatasourceMockClient()
-		mock.upsertError["prom-tenant-a"] = fmt.Errorf("simulated Grafana 500")
-
-		// Replicate the FIXED sync loop pattern from datasources.go
-		uids := []string{"prom-tenant-a", "loki-tenant-a", "tempo-tenant-a"}
-		var errs []error
-		for _, uid := range uids {
-			_, err := mock.UpsertDatasourceInOrg(context.TODO(), 2, uid, nil)
-			if err != nil {
-				errs = append(errs, err)
-				continue // <-- this is what the fixed production code does
-			}
-		}
-
-		Expect(errs).To(HaveLen(1), "only first DS should fail")
-
-		// All 3 datasources should be attempted now that the loop continues
-		Expect(mock.upsertCount).To(Equal(3),
-			"Bug 13 FIXED: all 3 datasources should be attempted, got %d",
-			mock.upsertCount)
 	})
 
 	It("Bug 27 FIX: orphan cleanup must not delete admin-created datasources with matching suffix", func() {

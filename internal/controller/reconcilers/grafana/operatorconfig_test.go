@@ -43,6 +43,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 		BeforeAll(func() {
 			if Label("reconciler").MatchesLabelFilter(GinkgoLabelFilter()) || Label("operatorconfig").MatchesLabelFilter(GinkgoLabelFilter()) ||
 				Label("config").MatchesLabelFilter(GinkgoLabelFilter()) {
+				ResetApiClientCache()
 				testHelper.ContextBeforeAllHttpTest()
 				testHelper.ContextBeforeAll()
 				// Add Custom BeforeAll steps here

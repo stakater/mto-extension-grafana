@@ -104,6 +104,7 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 		mockClient := utils.NewMockGrafanaClient()
 
 		BeforeAll(func() {
+			ResetApiClientCache()
 			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
 		})

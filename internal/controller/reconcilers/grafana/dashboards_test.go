@@ -116,6 +116,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		}
 
 		BeforeAll(func() {
+			ResetApiClientCache()
 			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
 		})

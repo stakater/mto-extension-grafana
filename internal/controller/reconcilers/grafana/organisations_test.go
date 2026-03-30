@@ -1022,6 +1022,57 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			Expect(status).To(Equal(metav1.ConditionTrue))
 			Expect(vars.Organisations).To(BeEmpty())
 		})
+
+		It("should attempt CreateOrganization for ALL Create-status orgs even when first fails", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("api unavailable"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("fail-a", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("fail-b", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("fail-c", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			_, _ = processOrgMappings(ctx, mock, mappings, vars)
+
+			By("all 3 create attempts should be made")
+			Expect(mock.GetCallCount("CreateOrganization")).To(Equal(3))
+		})
+
+		It("should set TenantLastSync only for successful orgs", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("fail"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("active-ok", 5, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("create-fail", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+			Expect(vars.TenantLastSync).To(HaveKey("active-ok"))
+			Expect(vars.TenantLastSync).NotTo(HaveKey("create-fail"))
+		})
+
+		It("should record errors for all failed orgs in TenantErrors", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("broken"))
+			mock.SetError("DeleteOrganization", fmt.Errorf("locked"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("del-fail", 3, extv1alpha1.TenantOrgStatusDelete),
+				extv1alpha1.NewTenantOrgStatus("create-fail-1", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("create-fail-2", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).To(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionFalse))
+			Expect(vars.TenantErrors).To(HaveLen(3))
+			Expect(vars.TenantErrors).To(HaveKey("del-fail"))
+			Expect(vars.TenantErrors).To(HaveKey("create-fail-1"))
+			Expect(vars.TenantErrors).To(HaveKey("create-fail-2"))
+		})
 	})
 })
 

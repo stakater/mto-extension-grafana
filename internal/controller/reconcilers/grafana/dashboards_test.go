@@ -1354,6 +1354,68 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(mock.deletedUIDs[2]).To(ContainElement("folder-mismatch"),
 				"should delete by remoteUID when folder differs")
 		})
+
+		// Bug 8 additional: string-based 404 through the Exists path (no CustomUID) should still build model
+		It("Bug 8: should handle string 404 via Exists path and create dashboard (no CustomUID)", func() {
+			source.Spec.JSON = `{"uid":"bug8-exists","title":"Bug 8 Exists Path","panels":[]}`
+			source.Spec.CustomUID = "" // force the Exists() call path
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+			// No DashboardsByOrg entry -> GetDashboardInOrg returns string "status 404"
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil(), "should build model when Exists returns empty and GetDashboardInOrg returns string 404")
+			Expect(req.FolderUID).To(Equal("folder-1"))
+			Expect(req.OrgID).To(Equal(int64(2)))
+		})
+
+		// Bug 22 additional: delete-on-conflict returns 404 (race condition) -- should still proceed
+		It("Bug 22: should handle 404 from DeleteDashboardInOrg during conflict resolution", func() {
+			source.Spec.JSON = `{"uid":"bug22-race","title":"Bug 22 Race","panels":[]}`
+			// No CustomUID -> Exists() searches and finds a different UID
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "stale-remote-uid", Title: "Bug 22 Race", FolderUID: "folder-1"},
+			}
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "stale-remote-uid", Title: "Bug 22 Race"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
+			}
+			// Delete returns 404 -- the dashboard was already gone (race condition)
+			mock.deleteErrorByUID["stale-remote-uid"] = fmt.Errorf("HttpClient DELETE /api/dashboards/uid/stale-remote-uid: status 404")
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred(), "404 from delete during conflict resolution should be tolerated")
+			Expect(req).NotTo(BeNil(), "should still build the dashboard model after delete-404")
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ContainElement("stale-remote-uid"),
+				"delete should have been attempted with the remote UID")
+		})
+
+		// Bug 22 additional: remoteUID differs from desired uid -- delete uses remoteUID
+		It("Bug 22: should delete by remoteUID when Exists finds dashboard with different UID", func() {
+			source.Spec.JSON = `{"uid":"new-uid","title":"Both Differ","panels":[]}`
+			// No CustomUID -> Exists() searches by title+folder match
+			// Search result has same title + same folder as requested, but different UID
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "old-remote-uid", Title: "Both Differ", FolderUID: "new-folder"},
+			}
+			// GetDashboardInOrg returns the existing dashboard with the old remote UID
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "old-remote-uid", Title: "Both Differ"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "new-folder"},
+			}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "new-folder", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ContainElement("old-remote-uid"),
+				"should delete by remoteUID, not desired uid")
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("new-uid"),
+				"should not delete by desired uid from JSON")
+			Expect(req.FolderUID).To(Equal("new-folder"),
+				"request should target the new folder")
+		})
 	})
 
 	Context("Known bug regression tests", Label("reconciler"), Label("dashboards"), Label("regression"), func() {

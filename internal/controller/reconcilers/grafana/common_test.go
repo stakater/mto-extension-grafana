@@ -711,4 +711,152 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			Expect(orgIDMap["team-alpha"]).To(Equal(3))
 		})
 	})
+
+	// ---- getFolderUID tests (Bug 38) ----
+	Context("getFolderUID", Label("unit"), Label("common"), Label("bug-38"), func() {
+		ctx := context.Background()
+
+		It("returns folderUID directly when set on dashboard", func() {
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "default"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					FolderUID: "my-folder-uid",
+				},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
+			uid, err := getFolderUID(ctx, k8s, dash)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("my-folder-uid"))
+		})
+
+		It("returns empty string when no folder reference provided", func() {
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "default"},
+				Spec:       grafanav1beta1.GrafanaDashboardSpec{},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
+			uid, err := getFolderUID(ctx, k8s, dash)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(BeEmpty())
+		})
+
+		It("returns folder CustomUIDOrUID when FolderRef points to existing folder", func() {
+			folder := &grafanav1beta1.GrafanaFolder{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-folder",
+					Namespace: "grafana-ns",
+				},
+				Spec: grafanav1beta1.GrafanaFolderSpec{
+					CustomUID: "custom-folder-uid",
+				},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(folder).Build()
+
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "grafana-ns"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					FolderRef: "test-folder",
+				},
+			}
+			uid, err := getFolderUID(ctx, k8s, dash)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("custom-folder-uid"))
+		})
+
+		It("returns error when FolderRef points to nonexistent folder", func() {
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "default"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					FolderRef: "nonexistent-folder",
+				},
+			}
+			uid, err := getFolderUID(ctx, k8s, dash)
+			Expect(err).To(HaveOccurred())
+			Expect(uid).To(BeEmpty())
+		})
+	})
+
+	// ---- findGrafanaInstance tests ----
+	Context("findGrafanaInstance", Label("unit"), Label("common"), func() {
+		ctx := context.Background()
+
+		It("returns error when no Grafana instances exist", func() {
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Server: extensionv1alpha1.ServerSpec{
+						Name:      "grafana",
+						Namespace: "telemetry",
+					},
+				},
+			}
+			grafana := &grafanav1beta1.Grafana{}
+			err := findGrafanaInstance(ctx, k8s, ext, grafana)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("no Grafana instances found"))
+		})
+
+		It("returns error when name does not match any instance", func() {
+			existing := &grafanav1beta1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "other-grafana",
+					Namespace: "telemetry",
+				},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(existing).Build()
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Server: extensionv1alpha1.ServerSpec{
+						Name:      "my-grafana",
+						Namespace: "telemetry",
+					},
+				},
+			}
+			grafana := &grafanav1beta1.Grafana{}
+			err := findGrafanaInstance(ctx, k8s, ext, grafana)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("not found"))
+		})
+
+		It("populates grafana pointer when matching instance found", func() {
+			existing := &grafanav1beta1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "my-grafana",
+					Namespace: "telemetry",
+				},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(existing).Build()
+			ext := &extensionv1alpha1.Grafana{
+				Spec: extensionv1alpha1.GrafanaSpec{
+					Server: extensionv1alpha1.ServerSpec{
+						Name:      "my-grafana",
+						Namespace: "telemetry",
+					},
+				},
+			}
+			grafana := &grafanav1beta1.Grafana{}
+			err := findGrafanaInstance(ctx, k8s, ext, grafana)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(grafana.Name).To(Equal("my-grafana"))
+			Expect(grafana.Namespace).To(Equal("telemetry"))
+		})
+	})
+
+	// ---- getApiClient edge tests ----
+	Context("getApiClient edge cases", Label("unit"), Label("common"), func() {
+		It("returns error when extension is nil", func() {
+			var apiClient api.Client
+			err := getApiClient(context.Background(), nil, nil, &apiClient)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("extension cannot be nil"))
+		})
+
+		It("returns error when apiClient pointer is nil", func() {
+			ext := &extensionv1alpha1.Grafana{}
+			err := getApiClient(context.Background(), nil, ext, nil)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("apiClient cannot be nil"))
+		})
+	})
 })

@@ -222,6 +222,80 @@ func BenchmarkCleanupOrphanDashboards(b *testing.B) {
 	}
 }
 
+// benchMockWithErrors wraps benchMockClient to inject search errors for one org.
+type benchMockWithErrors struct {
+	benchMockClient
+	searchErrorOrg int64
+}
+
+func (m *benchMockWithErrors) SearchInOrg(ctx context.Context, orgID int64, params *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	if orgID == m.searchErrorOrg {
+		return nil, fmt.Errorf("simulated search error for org %d", orgID)
+	}
+	return m.benchMockClient.SearchInOrg(ctx, orgID, params)
+}
+
+// Compile-time check that benchMockWithErrors satisfies api.Client.
+var _ api.Client = (*benchMockWithErrors)(nil)
+
+// BenchmarkCleanupOrphanDashboardsWithErrors measures cleanup overhead when
+// some orgs return search errors. The reconciler should skip errored orgs
+// and continue cleanup for healthy ones.
+func BenchmarkCleanupOrphanDashboardsWithErrors(b *testing.B) {
+	const (
+		numOrgs          = 5
+		dashboardsPerOrg = 1000
+		expectedPercent  = 10
+		errorOrgID       = int64(4) // org 4 will fail search
+	)
+
+	mock := &benchMockWithErrors{
+		benchMockClient: benchMockClient{
+			Client:          httpclient.NewHTTPClient("http://localhost:0", "", ""),
+			dashboardsByOrg: make(map[int64][]*api.GrafanaSearchResult),
+		},
+		searchErrorOrg: errorOrgID,
+	}
+
+	orgs := make([]*extv1alpha1.TenantOrg, numOrgs)
+	foldersByOrg := make(map[int64]map[string]struct{}, numOrgs)
+	expectedUIDs := make(map[int64]map[string]struct{}, numOrgs)
+
+	for i := 0; i < numOrgs; i++ {
+		orgID := int64(i + 2)
+		tenantName := fmt.Sprintf("tenant-%d", i)
+		orgs[i] = extv1alpha1.NewTenantOrgStatus(tenantName, int(orgID), extv1alpha1.TenantOrgStatusActive)
+
+		folderUID := fmt.Sprintf("folder-org-%d", orgID)
+		foldersByOrg[orgID] = map[string]struct{}{folderUID: {}}
+		expectedUIDs[orgID] = make(map[string]struct{})
+
+		results := make([]*api.GrafanaSearchResult, dashboardsPerOrg)
+		for j := 0; j < dashboardsPerOrg; j++ {
+			uid := fmt.Sprintf("dash-%d-%d", orgID, j)
+			results[j] = &api.GrafanaSearchResult{
+				UID:       uid,
+				Title:     fmt.Sprintf("Dashboard %d", j),
+				FolderUID: folderUID,
+			}
+			if j < dashboardsPerOrg*expectedPercent/100 {
+				expectedUIDs[orgID][uid] = struct{}{}
+			}
+		}
+		mock.dashboardsByOrg[orgID] = results
+	}
+
+	r := &DashboardsReconciler{apiClient: mock}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		mock.deleteCount = 0
+		r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // BenchmarkParseTenantAllowList
 // ---------------------------------------------------------------------------

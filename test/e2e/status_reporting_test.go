@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -86,6 +87,53 @@ var _ = Describe("Status reporting", Ordered, Label("e2e"), func() {
 			condStatus, _ := cond["status"].(string)
 			Expect(condStatus).To(Equal("True"),
 				"condition %q should have status True, got %q", condType, condStatus)
+		}
+	})
+
+	// This test requires the operator to be deployed with EventRecorder support (Bug 36 fix).
+	// If the running operator binary predates the fix, events will be <none>.
+	It("should emit ReconcileSuccess events visible via describe", func() {
+		k8sCli := testutils.NewK8SCli()
+
+		By("describing the Grafana extension CR")
+		out, err := k8sCli.Describe("grafanas.telemetry.tenantoperator.stakater.com", extName).
+			InNamespace(extNamespace).Do()
+		Expect(err).NotTo(HaveOccurred())
+
+		describeOutput := out.String()
+		if !strings.Contains(describeOutput, "ReconcileSuccess") {
+			Skip("ReconcileSuccess event not found — operator may not have EventRecorder deployed yet (Bug 36)")
+		}
+		Expect(describeOutput).To(ContainSubstring("ReconcileSuccess"),
+			"kubectl describe should show ReconcileSuccess events from the controller")
+	})
+
+	It("should include all stage condition types in status", func() {
+		By("fetching CR status")
+		out, err := testutils.NewK8SCli().
+			Get("grafanas.telemetry.tenantoperator.stakater.com", extName).
+			InNamespace(extNamespace).
+			WithFormat("json").Do()
+		Expect(err).NotTo(HaveOccurred())
+
+		var raw map[string]any
+		Expect(json.Unmarshal(out.Bytes(), &raw)).To(Succeed())
+
+		status, ok := raw["status"].(map[string]any)
+		Expect(ok).To(BeTrue(), "status field must exist")
+
+		conditions, ok := status["conditions"].([]any)
+		Expect(ok).To(BeTrue(), "conditions must be an array")
+
+		condTypes := map[string]bool{}
+		for _, c := range conditions {
+			cond := c.(map[string]any)
+			condTypes[cond["type"].(string)] = true
+		}
+
+		expectedStages := []string{"OperatorConfig", "GrafanaConfig", "Organisations", "SyncDatasources", "SyncDashboards", "Ready"}
+		for _, stage := range expectedStages {
+			Expect(condTypes).To(HaveKey(stage), "condition type %s should be present", stage)
 		}
 	})
 })

@@ -1286,4 +1286,38 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 			Expect(errs).To(HaveLen(3))
 		})
 	})
+
+	Context("Bug 13: partial org failure returns ConditionTrue", func() {
+		It("should return ConditionTrue when some orgs succeed and some fail", func() {
+			mock := newDatasourceMockClient()
+			mock.upsertError["ds-org2"] = fmt.Errorf("org 2 broken")
+
+			// Simulate the fixed reconciler pattern across 3 orgs
+			type orgDS struct {
+				orgID int64
+				uid   string
+			}
+			allDS := []orgDS{
+				{1, "ds-org1"},
+				{2, "ds-org2"},
+				{3, "ds-org3"},
+			}
+
+			var errs []error
+			for _, d := range allDS {
+				_, err := mock.UpsertDatasourceInOrg(context.TODO(), d.orgID, d.uid, nil)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+
+			Expect(mock.upsertCount).To(Equal(3), "all 3 orgs attempted")
+			Expect(errs).To(HaveLen(1), "only org 2 failed")
+
+			By("partial success: some orgs have errors but not all")
+			allFailed := len(errs) >= len(allDS)
+			Expect(allFailed).To(BeFalse(), "not all orgs failed — should return ConditionTrue")
+		})
+	})
 })

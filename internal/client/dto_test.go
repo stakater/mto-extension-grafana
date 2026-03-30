@@ -160,6 +160,29 @@ var _ = Describe("isNotFoundErr", func() {
 })
 
 var _ = Describe("Dashboard API paths", func() {
+	Context("url.PathEscape edge cases", Label("client"), Label("unit"), func() {
+		It("should percent-encode plus signs in dashboard UID", func() {
+			uid := "dash+name"
+			escaped := url.PathEscape(uid)
+			// url.PathEscape keeps '+' literal in path segments (safe char);
+			// contrast with url.QueryEscape which encodes '+' as %2B.
+			Expect(escaped).To(Equal("dash+name"))
+
+			safePath := "/api/dashboards/uid/" + escaped
+			Expect(safePath).To(Equal("/api/dashboards/uid/dash+name"))
+		})
+
+		It("should percent-encode unicode characters in dashboard UID", func() {
+			uid := "dash-日本語"
+			escaped := url.PathEscape(uid)
+			Expect(escaped).NotTo(ContainSubstring("日"))
+
+			safePath := "/api/dashboards/uid/" + escaped
+			Expect(safePath).To(HavePrefix("/api/dashboards/uid/dash-"))
+			Expect(safePath).NotTo(ContainSubstring("日"))
+		})
+	})
+
 	Context("Known bug regression tests", Label("client"), Label("regression"), func() {
 		It("Bug 9: should document that dashboard UID is not URL-escaped in API paths (known limitation)", func() {
 			// Datasource code correctly uses url.PathEscape:

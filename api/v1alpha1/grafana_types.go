@@ -47,9 +47,9 @@ type OperatorReconcileVars struct {
 	TenantLastSync   map[string]string `json:"tenantLastSync,omitempty"`
 
 	// ApiClient is the Grafana HTTP API client, initialized once per reconcile
-	// cycle and reused by all stages. Not serialized. Uses `any` to avoid
+	// cycle and reused by all stages. Not serialized. Uses interface{} to avoid
 	// importing the internal client package from the API types package.
-	ApiClient any `json:"-"`
+	ApiClient interface{} `json:"-"`
 }
 
 // --- Operator Spec Types ---

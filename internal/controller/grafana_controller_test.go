@@ -87,8 +87,8 @@ var _ = Describe("Grafana Controller", Ordered, func() {
 			stages := GetInstallationStages()
 			Expect(stages).To(Equal([]extv1alpha1.OperatorStageName{
 				extv1alpha1.OperatorStageOperatorConfig,
-				extv1alpha1.OperatorStageGrafanaConfig,
 				extv1alpha1.OperatorStageOrganisations,
+				extv1alpha1.OperatorStageGrafanaConfig,
 				extv1alpha1.OperatorStageSyncDatasources,
 				extv1alpha1.OperatorStageSyncDashboards,
 				extv1alpha1.OperatorStageComplete,

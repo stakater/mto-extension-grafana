@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/grafana/grafana-openapi-client-go/client/dashboards"
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -37,9 +38,9 @@ import (
 // (with pagination simulation) and DeleteDashboardInOrg (with per-UID errors).
 type dashboardMockClient struct {
 	*utils.FullMockGrafanaClient
-	searchErrorOnPage map[int64]int    // orgID → page number to fail on (0 = don't fail)
+	searchErrorOnPage map[int64]int      // orgID → page number to fail on (0 = don't fail)
 	deletedUIDs       map[int64][]string // orgID → UIDs passed to DeleteDashboardInOrg
-	deleteErrorByUID  map[string]error  // uid → error from DeleteDashboardInOrg
+	deleteErrorByUID  map[string]error   // uid → error from DeleteDashboardInOrg
 	searchCallCount   int
 	deleteCallCount   int
 }
@@ -622,6 +623,199 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(uid).To(Equal("old"))
 		})
+
+		It("should replace datasource in panel targets", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"old-loki"},"targets":[{"datasource":{"type":"loki","uid":"old-loki"},"expr":"test"},{"datasource":{"type":"prometheus","uid":"old-prom"},"expr":"test2"}]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Target 0: loki datasource replaced
+			t0DS, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource.uid")
+			t0UID, _ := t0DS[0].GetString()
+			Expect(t0UID).To(Equal("loki-uid"))
+
+			// Target 1: prometheus datasource replaced
+			t1DS, _ := jsonRoot.JSONPath("$.panels[0].targets[1].datasource.uid")
+			t1UID, _ := t1DS[0].GetString()
+			Expect(t1UID).To(Equal("mimir-uid"))
+		})
+
+		It("should skip targets without datasource field", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"old"},"targets":[{"expr":"test","refId":"A"}]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Panel datasource replaced, target has no datasource to replace
+			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			panelUID, _ := panelDS[0].GetString()
+			Expect(panelUID).To(Equal("loki-uid"))
+		})
+
+		It("should replace datasource in templating variables", func() {
+			jsonStr := `{"panels":[],"templating":{"list":[{"datasource":{"type":"prometheus","uid":"old-prom"},"name":"namespace","type":"query"}]}}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			tplDS, _ := jsonRoot.JSONPath("$.templating.list[0].datasource.uid")
+			tplUID, _ := tplDS[0].GetString()
+			Expect(tplUID).To(Equal("mimir-uid"))
+		})
+
+		It("should skip string-format datasource refs in templating", func() {
+			jsonStr := `{"panels":[],"templating":{"list":[{"datasource":"${DS_PROMETHEUS}","name":"ds","type":"datasource"}]}}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// String ref should be left untouched
+			tplDS, _ := jsonRoot.JSONPath("$.templating.list[0].datasource")
+			dsStr, _ := tplDS[0].GetString()
+			Expect(dsStr).To(Equal("${DS_PROMETHEUS}"))
+		})
+
+		It("should skip legacy string-format datasource at panel level", func() {
+			jsonStr := `{"panels":[{"type":"annotation","datasource":"-- Grafana --"}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource")
+			dsStr, _ := panelDS[0].GetString()
+			Expect(dsStr).To(Equal("-- Grafana --"))
+		})
+
+		It("should handle panel without type key gracefully", func() {
+			jsonStr := `{"panels":[{"datasource":{"type":"loki","uid":"old"},"id":1}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Datasource should still be replaced via datasource.type lookup
+			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			panelUID, _ := panelDS[0].GetString()
+			Expect(panelUID).To(Equal("loki-uid"))
+		})
+
+		It("should replace mixed managed and unmanaged targets in same panel", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"old-loki"},"targets":[{"datasource":{"type":"loki","uid":"old-loki"},"refId":"A"},{"datasource":{"type":"elasticsearch","uid":"es-uid"},"refId":"B"},{"datasource":{"type":"prometheus","uid":"old-prom"},"refId":"C"}]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Target A: loki — managed, replaced
+			t0, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource.uid")
+			Expect(t0[0].MustString()).To(Equal("loki-uid"))
+
+			// Target B: elasticsearch — unmanaged, left unchanged
+			t1, _ := jsonRoot.JSONPath("$.panels[0].targets[1].datasource.uid")
+			Expect(t1[0].MustString()).To(Equal("es-uid"))
+
+			// Target C: prometheus — managed, replaced
+			t2, _ := jsonRoot.JSONPath("$.panels[0].targets[2].datasource.uid")
+			Expect(t2[0].MustString()).To(Equal("mimir-uid"))
+		})
+
+		It("should handle empty targets array without error", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"old"},"targets":[]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(panelDS[0].MustString()).To(Equal("loki-uid"))
+		})
+
+		It("should handle empty templating list without error", func() {
+			jsonStr := `{"panels":[],"templating":{"list":[]}}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("should skip target datasource with missing type key", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"old"},"targets":[{"datasource":{"uid":"no-type-uid"},"refId":"A"}]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Panel datasource replaced
+			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(panelDS[0].MustString()).To(Equal("loki-uid"))
+
+			// Target datasource has no type — left unchanged
+			targetDS, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource.uid")
+			Expect(targetDS[0].MustString()).To(Equal("no-type-uid"))
+		})
+
+		It("should skip target datasource with missing uid key", func() {
+			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"old"},"targets":[{"datasource":{"type":"loki"},"refId":"A"}]}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Panel datasource replaced
+			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(panelDS[0].MustString()).To(Equal("loki-uid"))
+
+			// Target datasource missing uid — left unchanged (no uid to check)
+			targetDS, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource")
+			Expect(targetDS[0].HasKey("uid")).To(BeFalse())
+		})
+
+		It("should handle multiple templating variables with mixed types", func() {
+			jsonStr := `{"panels":[],"templating":{"list":[{"datasource":{"type":"prometheus","uid":"old-prom"},"name":"ns","type":"query"},{"datasource":{"type":"elasticsearch","uid":"es-uid"},"name":"idx","type":"query"},{"datasource":"${DS_LOKI}","name":"ds","type":"datasource"}]}}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Var 0: prometheus — managed, replaced
+			v0, _ := jsonRoot.JSONPath("$.templating.list[0].datasource.uid")
+			Expect(v0[0].MustString()).To(Equal("mimir-uid"))
+
+			// Var 1: elasticsearch — unmanaged, left unchanged
+			v1, _ := jsonRoot.JSONPath("$.templating.list[1].datasource.uid")
+			Expect(v1[0].MustString()).To(Equal("es-uid"))
+
+			// Var 2: string ref — left unchanged
+			v2, _ := jsonRoot.JSONPath("$.templating.list[2].datasource")
+			Expect(v2[0].MustString()).To(Equal("${DS_LOKI}"))
+		})
+
+		It("should handle null datasource in panel gracefully", func() {
+			jsonStr := `{"panels":[{"type":"text","datasource":null,"id":1}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, vars)
+			Expect(err).NotTo(HaveOccurred())
+		})
 	})
 
 	Context("Exists", Label("reconciler"), Label("dashboards"), Label("exists"), func() {
@@ -1087,13 +1281,78 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(string(dashJSON)).NotTo(ContainSubstring(`"id"`))
 		})
 
-		It("should propagate changeTenant error for malformed panel", func() {
-			// Panel without a "type" key causes changeTenant to error
+		It("should handle panel without type key gracefully", func() {
+			// Panel without a "type" key is no longer an error — changeTenant
+			// now reads datasource.type from the datasource object, not panel type.
 			source.Spec.JSON = `{"uid":"ct-err","title":"CT Error","panels":[{"nottype":"bad"}]}`
+			source.Spec.CustomUID = "ct-err"
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+		})
+
+		// Bug 8: typed GetDashboardByUIDNotFound error should nil dashWithMeta
+		It("Bug 8: should handle typed GetDashboardByUIDNotFound error and create dashboard", func() {
+			source.Spec.JSON = `{"uid":"bug8-dash","title":"Bug 8 Test","panels":[]}`
+			source.Spec.CustomUID = "bug8-dash"
+			// Inject a typed GetDashboardByUIDNotFound error (not a string-based 404)
+			mock.SetOrgError("GetDashboardInOrg", 2, dashboards.NewGetDashboardByUIDNotFound())
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil(), "should proceed to create dashboard when typed 404 received")
+			Expect(req.Overwrite).To(BeTrue())
+			Expect(req.FolderUID).To(Equal("folder-1"))
+		})
+
+		// Bug 8: non-404 errors from GetDashboardInOrg should still propagate
+		It("Bug 8: should propagate non-404 errors from GetDashboardInOrg", func() {
+			source.Spec.JSON = `{"uid":"bug8-err","title":"Bug 8 Error","panels":[]}`
+			source.Spec.CustomUID = "bug8-err"
+			mock.SetOrgError("GetDashboardInOrg", 2, fmt.Errorf("HttpClient GET /api/dashboards/uid/bug8-err: status 500"))
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+
 			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("getting type from panel"))
+			Expect(err.Error()).To(ContainSubstring("status 500"))
 			Expect(req).To(BeNil())
+		})
+
+		// Bug 22: no-conflict case — when uid == remoteUID, no delete should happen
+		It("Bug 22: should not delete when uid matches remoteUID (no conflict)", func() {
+			source.Spec.JSON = `{"uid":"same-uid","title":"No Conflict","panels":[]}`
+			source.Spec.CustomUID = "same-uid"
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "same-uid", Title: "No Conflict"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
+			}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).To(BeNil(), "existing dashboard with same UID and folder should be skipped")
+			Expect(mock.deleteCallCount).To(Equal(0), "no delete should happen when UIDs match")
+		})
+
+		// Bug 22: folder mismatch should trigger delete with remoteUID
+		It("Bug 22: should delete by remoteUID when folder differs", func() {
+			source.Spec.JSON = `{"uid":"folder-mismatch","title":"Folder Test","panels":[]}`
+			// No CustomUID → Exists() searches by title
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "folder-mismatch", Title: "Folder Test", FolderUID: "old-folder"},
+			}
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "folder-mismatch", Title: "Folder Test"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "old-folder"},
+			}
+
+			req, err := r.buildDashboardModel(ctx, source, vars, "new-folder", org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(req).NotTo(BeNil())
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ContainElement("folder-mismatch"),
+				"should delete by remoteUID when folder differs")
 		})
 	})
 
@@ -1104,9 +1363,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			r = &DashboardsReconciler{}
 		})
 
-		// Bug 19: changeTenant only replaces panel.datasource but NOT panel.targets[*].datasource.
-		// After fix, targets[*].datasource.uid should also be replaced with the tenant-specific UID.
-		It("Bug 19: should NOT replace datasource in panel targets (known limitation)", func() {
+		// Bug 19: changeTenant now replaces both panel.datasource AND panel.targets[*].datasource.
+		It("Bug 19 fixed: should replace datasource in panel targets", func() {
 			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"panel-uid"},"targets":[{"datasource":{"type":"loki","uid":"target-uid"},"expr":"test"}]}]}`
 			root, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
@@ -1121,10 +1379,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			panelUID, _ := panelDS[0].GetString()
 			Expect(panelUID).To(Equal("new-uid"))
 
-			// BUG 19: Target-level datasource is NOT replaced (should be after fix)
+			// Target-level datasource IS now replaced
 			targetDS, _ := root.JSONPath("$.panels[0].targets[0].datasource.uid")
 			targetUID, _ := targetDS[0].GetString()
-			Expect(targetUID).To(Equal("target-uid"), "Bug 19: targets[*].datasource.uid not replaced by changeTenant")
+			Expect(targetUID).To(Equal("new-uid"), "Bug 19 fixed: targets[*].datasource.uid should be replaced")
 		})
 
 		// Bug 20: vars.Datasources is keyed by datasource type, so if two CRs share the same type
@@ -1170,11 +1428,9 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(expectedUIDs[2]).To(BeEmpty(), "Bug 21: untracked dashboard will be deleted by orphan cleanup")
 		})
 
-		// Bug 22: In buildDashboardModel, when a dashboard exists with the same title
-		// but a different UID, the code calls DeleteDashboardInOrg with `uid` (the desired UID
-		// from the CR JSON) instead of `remoteUID` (the actual UID in Grafana). This means the
-		// delete targets a non-existent dashboard, leaving the conflicting one in place.
-		It("Bug 22: delete-on-conflict uses uid instead of remoteUID (exercises buildDashboardModel)", func() {
+		// Bug 22 fixed: delete-on-conflict now correctly uses remoteUID (the actual UID in Grafana)
+		// instead of uid (the desired UID from the CR JSON).
+		It("Bug 22 fixed: delete-on-conflict should use remoteUID from Grafana search", func() {
 			mock := newDashboardMockClient()
 			r := &DashboardsReconciler{apiClient: mock}
 			ctx := context.TODO()
@@ -1197,11 +1453,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
-			// Bug 22: The delete was called with "desired-uid" (from JSON) not "grafana-assigned-uid" (from Grafana)
-			Expect(mock.deletedUIDs[2]).To(ContainElement("desired-uid"),
-				"Bug 22: delete uses uid from JSON, not remoteUID from Grafana search")
-			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("grafana-assigned-uid"),
-				"Bug 22: the conflicting dashboard in Grafana is NOT actually deleted")
+			// Bug 22 fixed: The delete is now called with remoteUID from Grafana search
+			Expect(mock.deletedUIDs[2]).To(ContainElement("grafana-assigned-uid"),
+				"Bug 22 fixed: delete should use remoteUID from Grafana search")
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("desired-uid"),
+				"Bug 22 fixed: should NOT delete by the desired uid from JSON")
 		})
 	})
 })

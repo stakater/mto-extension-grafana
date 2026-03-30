@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -43,12 +44,15 @@ func processOrgMappings(ctx context.Context, apiClient api.Client, mappings []*e
 	// Iterate over a snapshot so DelOrg doesn't corrupt the range.
 	snapshot := make([]*extv1alpha1.TenantOrg, len(mappings))
 	copy(snapshot, mappings)
+
+	var errs []error
 	for _, mapping := range snapshot {
 		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
 			resp, err := apiClient.DeleteOrganization(ctx, mapping.OrgID)
 			if err != nil {
 				vars.RecordTenantError(mapping.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("delete org %s: %w", mapping.Name, err))
+				continue
 			}
 			if resp.Message != "" {
 				// logged in production; no-op here
@@ -65,18 +69,32 @@ func processOrgMappings(ctx context.Context, apiClient api.Client, mappings []*e
 		resp, err := apiClient.CreateOrganization(ctx, orgPayload)
 		if err != nil {
 			vars.RecordTenantError(mapping.Name, err)
-			return metav1.ConditionFalse, err
+			errs = append(errs, fmt.Errorf("create org %s: %w", mapping.Name, err))
+			continue
 		}
 		orgId, err := resp.OrgId.Int64()
 		if err != nil {
 			vars.RecordTenantError(mapping.Name, err)
-			return metav1.ConditionFalse, err
+			errs = append(errs, fmt.Errorf("org %s: convert orgID: %w", mapping.Name, err))
+			continue
 		}
 		orgIdInt := int(orgId)
 		vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
 		vars.MarkTenantSynced(mapping.Name, time.Now())
 	}
 
+	// Filter to only Active orgs with valid IDs
+	activeOrgs := make([]*extv1alpha1.TenantOrg, 0, len(vars.Organisations))
+	for _, org := range vars.Organisations {
+		if org.Status == extv1alpha1.TenantOrgStatusActive && org.OrgID64 > 0 {
+			activeOrgs = append(activeOrgs, org)
+		}
+	}
+	vars.Organisations = activeOrgs
+
+	if len(errs) > 0 && len(activeOrgs) == 0 {
+		return metav1.ConditionFalse, errors.Join(errs...)
+	}
 	return metav1.ConditionTrue, nil
 }
 
@@ -297,9 +315,10 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			Expect(vars.TenantErrors).To(HaveKey("orphan-org"))
 			Expect(vars.TenantErrors["orphan-org"]).To(ContainSubstring("forbidden"))
 
-			By("verifying the org was NOT removed from vars (delete failed)")
-			Expect(vars.Organisations).To(HaveLen(1))
-			Expect(vars.Organisations[0].Name).To(Equal("orphan-org"))
+			By("verifying the failed-to-delete org is filtered out (not Active with valid OrgID)")
+			// After error aggregation fix, vars.Organisations only keeps Active orgs with OrgID64 > 0.
+			// A Delete-status org that failed deletion is filtered out.
+			Expect(vars.Organisations).To(HaveLen(0))
 		})
 
 		It("Should handle mixed statuses: Active, Create, Delete", func() {
@@ -388,51 +407,60 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			Expect(vars.Organisations).To(BeEmpty())
 		})
 
-		It("Should stop processing on first Create error", func() {
+		It("Should continue processing remaining orgs on Create error (partial success)", func() {
 			By("injecting error for CreateOrganization")
 			mock.SetError("CreateOrganization", fmt.Errorf("server error 500"))
 
 			mappings := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("active-ok", 2, extv1alpha1.TenantOrgStatusActive),
 				extv1alpha1.NewTenantOrgStatus("will-fail", 0, extv1alpha1.TenantOrgStatusCreate),
-				extv1alpha1.NewTenantOrgStatus("never-reached", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("also-fails", 0, extv1alpha1.TenantOrgStatusCreate),
 			}
 			vars := &extv1alpha1.OperatorReconcileVars{}
 
 			status, err := processOrgMappings(ctx, mock, mappings, vars)
-			Expect(err).To(HaveOccurred())
-			Expect(status).To(Equal(metav1.ConditionFalse))
+			// Partial success: active-ok is Active, so return ConditionTrue
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
 
-			By("verifying only one CreateOrganization attempt was made (stopped at first error)")
-			Expect(mock.GetCallCount("CreateOrganization")).To(Equal(1))
+			By("verifying BOTH CreateOrganization attempts were made (no early exit)")
+			Expect(mock.GetCallCount("CreateOrganization")).To(Equal(2))
 
-			By("verifying the active org was synced before the error")
+			By("verifying the active org was synced")
 			Expect(vars.TenantLastSync).To(HaveKey("active-ok"))
 			Expect(vars.TenantLastSync).NotTo(HaveKey("will-fail"))
-			Expect(vars.TenantLastSync).NotTo(HaveKey("never-reached"))
+			Expect(vars.TenantLastSync).NotTo(HaveKey("also-fails"))
 
-			By("verifying error recorded for the failing tenant")
+			By("verifying errors recorded for both failing tenants")
 			Expect(vars.TenantErrors).To(HaveKey("will-fail"))
+			Expect(vars.TenantErrors).To(HaveKey("also-fails"))
+
+			By("verifying only the active org remains in vars.Organisations")
+			Expect(vars.Organisations).To(HaveLen(1))
+			Expect(vars.Organisations[0].Name).To(Equal("active-ok"))
 		})
 
-		It("Should stop processing on first Delete error", func() {
+		It("Should continue processing on Delete error (error aggregation)", func() {
 			By("injecting error for DeleteOrganization")
 			mock.SetError("DeleteOrganization", fmt.Errorf("network timeout"))
 
 			mappings := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("orphan-fail", 8, extv1alpha1.TenantOrgStatusDelete),
-				extv1alpha1.NewTenantOrgStatus("never-created", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("to-create", 0, extv1alpha1.TenantOrgStatusCreate),
 			}
 			vars := &extv1alpha1.OperatorReconcileVars{}
 
 			status, err := processOrgMappings(ctx, mock, mappings, vars)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("network timeout"))
-			Expect(status).To(Equal(metav1.ConditionFalse))
+			// to-create should succeed → partial success → ConditionTrue
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
 
-			By("verifying Delete was attempted but Create was not")
+			By("verifying both Delete and Create were attempted")
 			Expect(mock.GetCallCount("DeleteOrganization")).To(Equal(1))
-			Expect(mock.GetCallCount("CreateOrganization")).To(Equal(0))
+			Expect(mock.GetCallCount("CreateOrganization")).To(Equal(1))
+
+			By("verifying error recorded for delete failure")
+			Expect(vars.TenantErrors).To(HaveKey("orphan-fail"))
 		})
 
 		It("Should handle empty mappings list", func() {
@@ -504,19 +532,19 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			vars := &extv1alpha1.OperatorReconcileVars{}
 
 			status, err := processOrgMappings(ctx, mock, mappings, vars)
+			// Both orgs are Delete-status, none are Active → all failed → ConditionFalse
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("org 5 locked"))
 			Expect(status).To(Equal(metav1.ConditionFalse))
 
-			By("verifying first delete succeeded but second failed")
+			By("verifying both delete attempts were made")
 			Expect(mock.GetCallCount("DeleteOrganization")).To(Equal(2))
 
-			By("verifying only the first org was removed from vars")
-			// First delete (org 3) succeeded so it was removed,
-			// second delete (org 5) failed so it remains
-			Expect(vars.Organisations).To(HaveLen(1))
-			Expect(vars.Organisations[0].Name).To(Equal("locked-org"))
-			Expect(vars.Organisations[0].OrgID).To(Equal(5))
+			By("verifying only Active orgs remain (both Delete-status orgs filtered out)")
+			Expect(vars.Organisations).To(BeEmpty())
+
+			By("verifying error recorded for locked-org")
+			Expect(vars.TenantErrors).To(HaveKey("locked-org"))
 		})
 
 		It("Should correctly track call log entries", func() {
@@ -850,6 +878,149 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			Expect(err6).NotTo(HaveOccurred())
 			Expect(resp6).NotTo(BeNil())
 			Expect(resp6.Message).To(Equal("Organization deleted"))
+		})
+	})
+
+	Context("Error aggregation and partial success", Label("unit"), Label("organisations"), Label("error-aggregation"), func() {
+		var (
+			mock *utils.FullMockGrafanaClient
+			ctx  context.Context
+		)
+
+		BeforeEach(func() {
+			mock = utils.NewFullMockGrafanaClient()
+			ctx = context.Background()
+			mock.Reset()
+		})
+
+		It("should create all orgs when none fail", func() {
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("a", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("b", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("c", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+			Expect(mock.GetCallCount("CreateOrganization")).To(Equal(3))
+			Expect(vars.Organisations).To(HaveLen(3))
+			Expect(vars.TenantErrors).To(BeEmpty())
+		})
+
+		It("should continue processing when middle org fails (partial success)", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("server error"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("active-1", 10, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("fail-create", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("active-2", 20, extv1alpha1.TenantOrgStatusActive),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			By("should return ConditionTrue since some orgs succeeded")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			By("failed org should be filtered out")
+			Expect(vars.Organisations).To(HaveLen(2))
+			names := []string{vars.Organisations[0].Name, vars.Organisations[1].Name}
+			Expect(names).To(ContainElement("active-1"))
+			Expect(names).To(ContainElement("active-2"))
+
+			By("error should be recorded for failed tenant")
+			Expect(vars.TenantErrors).To(HaveKey("fail-create"))
+			Expect(vars.TenantErrors).NotTo(HaveKey("active-1"))
+			Expect(vars.TenantErrors).NotTo(HaveKey("active-2"))
+
+			By("synced tenants should have timestamps")
+			Expect(vars.TenantLastSync).To(HaveKey("active-1"))
+			Expect(vars.TenantLastSync).To(HaveKey("active-2"))
+		})
+
+		It("should return ConditionFalse when ALL orgs fail", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("total failure"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("fail-1", 0, extv1alpha1.TenantOrgStatusCreate),
+				extv1alpha1.NewTenantOrgStatus("fail-2", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).To(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionFalse))
+			Expect(vars.Organisations).To(BeEmpty())
+			Expect(vars.TenantErrors).To(HaveKey("fail-1"))
+			Expect(vars.TenantErrors).To(HaveKey("fail-2"))
+		})
+
+		It("should handle single failing org as all-failed", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("single fail"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("only-org", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).To(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionFalse))
+			Expect(vars.Organisations).To(BeEmpty())
+		})
+
+		It("should filter out Delete-status orgs from vars.Organisations", func() {
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("to-delete", 5, extv1alpha1.TenantOrgStatusDelete),
+				extv1alpha1.NewTenantOrgStatus("active", 10, extv1alpha1.TenantOrgStatusActive),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			By("deleted org should not be in vars.Organisations")
+			Expect(vars.Organisations).To(HaveLen(1))
+			Expect(vars.Organisations[0].Name).To(Equal("active"))
+		})
+
+		It("should handle mixed Create/Delete failures with one Active", func() {
+			mock.SetError("CreateOrganization", fmt.Errorf("create fail"))
+			mock.SetError("DeleteOrganization", fmt.Errorf("delete fail"))
+
+			mappings := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("del-fail", 3, extv1alpha1.TenantOrgStatusDelete),
+				extv1alpha1.NewTenantOrgStatus("active-ok", 10, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("create-fail", 0, extv1alpha1.TenantOrgStatusCreate),
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			By("should succeed because active-ok is Active")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			By("only active org should remain")
+			Expect(vars.Organisations).To(HaveLen(1))
+			Expect(vars.Organisations[0].Name).To(Equal("active-ok"))
+
+			By("errors recorded for both failures")
+			Expect(vars.TenantErrors).To(HaveKey("del-fail"))
+			Expect(vars.TenantErrors).To(HaveKey("create-fail"))
+			Expect(vars.TenantErrors).NotTo(HaveKey("active-ok"))
+		})
+
+		It("should handle empty mappings list", func() {
+			mappings := []*extv1alpha1.TenantOrg{}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			status, err := processOrgMappings(ctx, mock, mappings, vars)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+			Expect(vars.Organisations).To(BeEmpty())
 		})
 	})
 })

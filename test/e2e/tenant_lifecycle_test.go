@@ -53,12 +53,16 @@ var _ = Describe("Complete tenant lifecycle", Ordered, Label("e2e"), func() {
 		By("ensuring clean state: removing any leftover tenants")
 		_, _ = k8sCli.Delete("tenant", tenantAName).Do()
 		_, _ = k8sCli.Delete("tenant", tenantBName).Do()
+		// Also clean up mytenant which may be orphaned from a previous organization_test failure
+		_, _ = k8sCli.Delete("tenant", "mytenant").Do()
 
 		Eventually(func(g Gomega) {
 			okA, _, _ := orgByName(tenantAName)
 			okB, _, _ := orgByName(tenantBName)
+			okM, _, _ := orgByName("mytenant")
 			g.Expect(okA).To(BeFalse(), "org %q should not exist before test", tenantAName)
 			g.Expect(okB).To(BeFalse(), "org %q should not exist before test", tenantBName)
+			g.Expect(okM).To(BeFalse(), "org %q should not exist before test", "mytenant")
 		}).WithTimeout(60 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 	})
 

@@ -141,8 +141,8 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		"loginAttributePath":      vars.Idp.LoginAttributePath,
 		"nameAttributePath":       vars.Idp.NameAttributePath,
 		"authUrl":                 vars.Idp.AuthUrl,
-		"tokenUrl":                vars.Idp.Issuer + "/token",
-		"apiUrl":                  vars.Idp.Issuer + "/userinfo",
+		"tokenUrl":                vars.Idp.TokenUrl,
+		"apiUrl":                  vars.Idp.ApiUrl,
 		"roleAttributeStrict":     roleAttributeStrict,
 		"autoAssignOrg":           "true",
 		"autoAssignOrgRole":       "",
@@ -389,13 +389,13 @@ func (r *GrafanaConfigReconciler) rolePatternTemplate(
 	tmpl := utils.NewRoleMappingTemplate(tenant.Name, role)
 	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
 	if err != nil {
-		log.V(1).Info("failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		log.Error(err, "failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
 		return entry.Pattern
 	}
 
 	builder := &strings.Builder{}
 	if err := t.Execute(builder, tmpl); err != nil {
-		log.V(1).Info("failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		log.Error(err, "failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
 		return entry.Pattern
 	}
 	return builder.String()

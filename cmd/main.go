@@ -161,6 +161,7 @@ func main() {
 		Scheme:      mgr.GetScheme(),
 		Metrics:     metrics,
 		PerfMonitor: perfMonitor,
+		Recorder:    mgr.GetEventRecorderFor("grafana-extension"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Grafana")
 		os.Exit(1)

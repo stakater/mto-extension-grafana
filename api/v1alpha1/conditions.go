@@ -9,6 +9,7 @@ const (
 	ReasonWaitingDependencies OperatorReason = "WaitingForDependencies"
 	ReasonReconciling         OperatorReason = "Reconciling"
 	ReasonError               OperatorReason = "Error"
+	ReasonPartialSuccess      OperatorReason = "PartialSuccess"
 )
 
 // Condition types & Stages for Grafana Extension Reconciliation.

@@ -3,6 +3,7 @@ package grafana
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -84,6 +85,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 
 	// Per org, per datasource — track expected UIDs for orphan cleanup
 	expectedUIDs := map[int64]map[string]struct{}{}
+	var errs []error
 	for _, org := range vars.Organisations {
 		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
 		orgLog.Info("begin tenant datasource sync")
@@ -92,6 +94,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			expectedUIDs[org.OrgID64] = map[string]struct{}{}
 		}
 
+		orgHadError := false
 		for _, source := range datasources {
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
 				orgLog.V(1).Info("skipping datasource due to scaffolding annotations", "resource", source.Name)
@@ -104,7 +107,9 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			if err != nil {
 				orgLog.Error(err, "failed to build datasource model from GrafanaDatasource", "resource", source.Name)
 				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("org %s: build model %s: %w", org.Name, source.Name, err))
+				orgHadError = true
+				continue
 			}
 			orgLog.V(1).Info("built base datasource model",
 				"uid", datasource.UID,
@@ -115,7 +120,9 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			if err := r.changeTenant(org, datasource, source); err != nil {
 				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
 				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("org %s: tenant-adjust %s: %w", org.Name, source.Name, err))
+				orgHadError = true
+				continue
 			}
 			orgLog.Info("tenant-adjusted datasource",
 				"finalUID", datasource.UID,
@@ -129,14 +136,18 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			if err != nil {
 				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", org.OrgID64)
 				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("org %s: upsert %s: %w", org.Name, datasource.UID, err))
+				orgHadError = true
+				continue
 			}
 
 			expectedUIDs[org.OrgID64][datasource.UID] = struct{}{}
 			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
 		}
 
-		vars.MarkTenantSynced(org.Name, time.Now())
+		if !orgHadError {
+			vars.MarkTenantSynced(org.Name, time.Now())
+		}
 		orgLog.Info("finished tenant datasource sync")
 	}
 
@@ -144,6 +155,9 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	r.cleanupOrphanDatasources(ctx, vars.Organisations, expectedUIDs)
 
 	log.V(1).Info("reconciliation complete")
+	if len(errs) > 0 && len(errs) >= len(vars.Organisations) {
+		return metav1.ConditionFalse, errors.Join(errs...)
+	}
 	return metav1.ConditionTrue, nil
 }
 
@@ -347,7 +361,9 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 			log.Error(err, "failed to parse loki URL", "url", oldURL)
 			return err
 		}
-		parsedURL.Path = path.Dir(path.Clean(parsedURL.Path)) + "/" + org.Name + "/"
+		base := path.Dir(path.Clean(parsedURL.Path))
+		parsedURL.Path = base + "/" + org.Name + "/"
+		parsedURL.RawPath = base + "/" + url.PathEscape(org.Name) + "/"
 		datasource.URL = parsedURL.String()
 		log.V(1).Info("loki url adjusted for tenant", "old", oldURL, "new", datasource.URL)
 	}

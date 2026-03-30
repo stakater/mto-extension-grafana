@@ -3,12 +3,15 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	krtunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -33,6 +36,7 @@ type GrafanaReconciler struct {
 	Scheme      *runtime.Scheme
 	Metrics     *utils.Metrics
 	PerfMonitor *utils.PerformanceMonitor
+	Recorder    record.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
@@ -54,6 +58,7 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 	ctx = logf.IntoContext(ctx, log)
 
+	start := time.Now()
 	var result ctrl.Result
 	var finalErr error
 
@@ -68,11 +73,13 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if r.Metrics != nil {
+		duration := time.Since(start)
 		status := "success"
 		if finalErr != nil {
 			status = "error"
+			r.Metrics.RecordReconciliationError("GrafanaReconciler", "reconcile")
 		}
-		r.Metrics.RecordReconciliation("GrafanaReconciler", status, 0)
+		r.Metrics.RecordReconciliation("GrafanaReconciler", status, duration)
 	}
 
 	return result, finalErr
@@ -116,10 +123,32 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			if err2 := r.Status().Update(ctx, ext); err2 != nil {
 				log.Error(err2, "failed to update status")
 			}
+			if r.Recorder != nil {
+				r.Recorder.Eventf(ext, corev1.EventTypeWarning, "ReconcileFailed", "Stage %s failed: %v", stage, err)
+			}
 			return ctrl.Result{}, fmt.Errorf("reconciler error in stage '%s': %w", stage, err)
 		}
 		log.V(1).Info("updating conditions for stage", "stage", stage)
-		utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonSuccess, fmt.Sprintf("%s: %s", stage, stageStatus))
+		reason := extv1alpha1.ReasonSuccess
+		if len(vars.TenantErrors) > 0 {
+			reason = extv1alpha1.ReasonPartialSuccess
+		}
+		utils.SetCondGen(ext, stage, stageStatus, reason, fmt.Sprintf("%s: %s", stage, stageStatus))
+	}
+
+	if r.Recorder != nil {
+		r.Recorder.Event(ext, corev1.EventTypeNormal, "ReconcileSuccess", "All stages completed successfully")
+	}
+
+	// Update resource metrics
+	if r.Metrics != nil {
+		r.Metrics.UpdateResourceCounts(
+			len(vars.Organisations),
+			len(vars.Organisations),
+			len(vars.Dashboards),
+			len(vars.Datasources),
+		)
+		r.Metrics.RecordSuccessfulSync()
 	}
 
 	// Compute TenantStatus from reconcile vars
@@ -135,6 +164,11 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
+	// Requeue if any tenants had errors, so they get retried
+	if len(vars.TenantErrors) > 0 {
+		log.Info("requeuing due to tenant errors", "count", len(vars.TenantErrors))
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -276,6 +310,26 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}
 
+	// Map SSO secret changes to the Grafana CRs that reference them
+	mapSecretToExtGrafana := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+		secret := obj.(*corev1.Secret)
+		var extList extv1alpha1.GrafanaList
+		if err := r.List(ctx, &extList); err != nil {
+			return nil
+		}
+		var reqs []ctrl.Request
+		for i := range extList.Items {
+			g := &extList.Items[i]
+			if g.Spec.Sso.SecretRef.Name == secret.Name &&
+				g.Namespace == secret.Namespace {
+				reqs = append(reqs, ctrl.Request{
+					NamespacedName: types.NamespacedName{Namespace: g.Namespace, Name: g.Name},
+				})
+			}
+		}
+		return reqs
+	})
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
@@ -298,6 +352,8 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}
 			return reqs
 		}), builder.WithPredicates(dsPred, nsFilter)).
+		// fire reconcile when an SSO secret referenced by a Grafana CR changes
+		Watches(&corev1.Secret{}, mapSecretToExtGrafana).
 		Named("grafana").
 		Complete(r)
 }

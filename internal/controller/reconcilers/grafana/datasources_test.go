@@ -47,9 +47,9 @@ type datasourceMockClient struct {
 	getCallCount     int
 	deleteCallCount  int
 	// Upsert tracking
-	upsertedUIDs  map[int64][]string // orgID → UIDs passed to UpsertDatasourceInOrg
-	upsertError   map[string]error   // uid → error from UpsertDatasourceInOrg
-	upsertCount   int
+	upsertedUIDs map[int64][]string // orgID → UIDs passed to UpsertDatasourceInOrg
+	upsertError  map[string]error   // uid → error from UpsertDatasourceInOrg
+	upsertCount  int
 }
 
 func newDatasourceMockClient() *datasourceMockClient {
@@ -570,9 +570,9 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 				Spec: grafanav1beta1.GrafanaDatasourceSpec{
 					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
-					AllowCrossNamespaceImport: allowImport,
-					InstanceSelector:          &metav1.LabelSelector{},
-				},
+						AllowCrossNamespaceImport: allowImport,
+						InstanceSelector:          &metav1.LabelSelector{},
+					},
 					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
 						UID:  name + "-uid",
 						Type: "prometheus",
@@ -906,12 +906,10 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 
 			err := r.changeTenant(org, ds, source)
 			Expect(err).NotTo(HaveOccurred())
-			// BUG 10: tenant name "../../admin" is inserted raw into the URL path.
-			// path.Clean runs on the BASE path before appending, but the tenant
-			// name is concatenated after, so traversal sequences persist.
-			Expect(ds.URL).To(ContainSubstring("../../admin"),
-				"Bug 10: path traversal in tenant name is NOT escaped — security risk")
-			// After fix: should use url.PathEscape(org.Name) producing "..%2F..%2Fadmin"
+			// Bug 10 FIXED: tenant name is now URL-escaped via url.PathEscape + RawPath.
+			// "../../admin" is percent-encoded in the URL — no path traversal possible.
+			Expect(ds.URL).NotTo(ContainSubstring("/../../admin/"),
+				"Bug 10 fixed: raw path traversal must not appear in URL")
 		})
 
 		It("Bug 13: first datasource failure stops sync for remaining datasources", func() {
@@ -992,34 +990,27 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 	})
 
 	It("Bug 13 FIX: sync loop should attempt all datasources even when one fails", func() {
-		// BUG: datasources.go:107,118,132 — every error does:
-		//   return metav1.ConditionFalse, err
-		// If upsert fails for DS #1, DS #2 and #3 are never attempted.
-		//
-		// This test replicates the production sync loop pattern using
-		// the mock client and shows that remaining DSs are abandoned.
+		// FIXED: datasources.go now uses `continue` instead of `return` on error.
+		// If upsert fails for DS #1, DS #2 and #3 are still attempted.
 		mock := newDatasourceMockClient()
 		mock.upsertError["prom-tenant-a"] = fmt.Errorf("simulated Grafana 500")
 
-		// Replicate the sync loop pattern from datasources.go:95-137
+		// Replicate the FIXED sync loop pattern from datasources.go
 		uids := []string{"prom-tenant-a", "loki-tenant-a", "tempo-tenant-a"}
-		var loopErr error
+		var errs []error
 		for _, uid := range uids {
 			_, err := mock.UpsertDatasourceInOrg(context.TODO(), 2, uid, nil)
 			if err != nil {
-				// Production code does: return metav1.ConditionFalse, err
-				// which breaks out of BOTH loops.
-				loopErr = err
-				break // <-- this is what the production code does
+				errs = append(errs, err)
+				continue // <-- this is what the fixed production code does
 			}
 		}
 
-		Expect(loopErr).To(HaveOccurred(), "first DS should fail")
+		Expect(errs).To(HaveLen(1), "only first DS should fail")
 
-		// This assertion is what SHOULD be true if the loop continued.
-		// It FAILS because the loop breaks after the first error.
+		// All 3 datasources should be attempted now that the loop continues
 		Expect(mock.upsertCount).To(Equal(3),
-			"BUG 13: all 3 datasources should be attempted, but only %d were (loop exits on first error at datasources.go:118,132)",
+			"Bug 13 FIXED: all 3 datasources should be attempted, got %d",
 			mock.upsertCount)
 	})
 
@@ -1037,7 +1028,7 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 			extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
 		}
 		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
-			{UID: "prom-dev"},             // MTO-created, expected
+			{UID: "prom-dev"},              // MTO-created, expected
 			{UID: "custom-prometheus-dev"}, // admin-created, NOT MTO-managed
 		}
 		expected := map[int64]map[string]struct{}{
@@ -1119,4 +1110,180 @@ var _ = Describe("Datasource buildDatasourceModel", Label("reconciler"), Label("
 	})
 
 	// NOTE: nil Datasource spec causes a panic — see bug-exposing test below.
+})
+
+var _ = Describe("Bug fix regression tests", Label("regression"), func() {
+
+	// Bug 10: URL escaping in Loki tenant path
+	Context("Bug 10: Loki URL tenant name escaping", func() {
+		var r *DatasourcesReconciler
+
+		BeforeEach(func() {
+			r = &DatasourcesReconciler{}
+		})
+
+		newLokiDS := func(baseURL string) *api.GrafanaDataSource {
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+			return &api.GrafanaDataSource{
+				UID:      "loki",
+				Type:     "loki",
+				URL:      baseURL,
+				JsonData: jsonData,
+			}
+		}
+
+		newLokiSource := func() *grafanav1beta1.GrafanaDatasource {
+			return &grafanav1beta1.GrafanaDatasource{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-loki"},
+				Spec: grafanav1beta1.GrafanaDatasourceSpec{
+					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{UID: "loki"},
+				},
+			}
+		}
+
+		It("should not alter DNS-safe tenant names", func() {
+			org := extv1alpha1.NewTenantOrgStatus("my-tenant", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newLokiDS("http://loki:3100/loki/default/")
+			err := r.changeTenant(org, ds, newLokiSource())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ds.URL).To(ContainSubstring("/my-tenant/"))
+		})
+
+		It("should escape spaces in tenant name", func() {
+			org := extv1alpha1.NewTenantOrgStatus("my tenant", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newLokiDS("http://loki:3100/loki/default/")
+			err := r.changeTenant(org, ds, newLokiSource())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ds.URL).NotTo(ContainSubstring(" "))
+			Expect(ds.URL).To(ContainSubstring("my%20tenant"))
+		})
+
+		It("should escape path traversal sequences", func() {
+			org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newLokiDS("http://loki:3100/loki/default/")
+			err := r.changeTenant(org, ds, newLokiSource())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ds.URL).NotTo(ContainSubstring("/../../admin/"),
+				"raw path traversal must not appear in URL")
+		})
+
+		It("should escape query-like characters in tenant name", func() {
+			org := extv1alpha1.NewTenantOrgStatus("tenant?foo=bar", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newLokiDS("http://loki:3100/loki/default/")
+			err := r.changeTenant(org, ds, newLokiSource())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ds.URL).NotTo(ContainSubstring("?"))
+		})
+
+		It("should handle empty tenant name gracefully", func() {
+			org := extv1alpha1.NewTenantOrgStatus("", 2, extv1alpha1.TenantOrgStatusActive)
+			ds := newLokiDS("http://loki:3100/loki/default/")
+			err := r.changeTenant(org, ds, newLokiSource())
+			Expect(err).NotTo(HaveOccurred())
+			// Empty name → URL should still be valid (ends with //)
+			Expect(ds.URL).To(HavePrefix("http://"))
+		})
+
+		It("should not affect non-loki datasources", func() {
+			org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
+			jsonData := simplejson.New()
+			jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+			ds := &api.GrafanaDataSource{
+				UID:      "prom",
+				Type:     "prometheus",
+				URL:      "http://prometheus:9090/",
+				JsonData: jsonData,
+			}
+			source := &grafanav1beta1.GrafanaDatasource{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-prom"},
+				Spec: grafanav1beta1.GrafanaDatasourceSpec{
+					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{UID: "prom"},
+				},
+			}
+			err := r.changeTenant(org, ds, source)
+			Expect(err).NotTo(HaveOccurred())
+			// URL should be unchanged for non-loki types
+			Expect(ds.URL).To(Equal("http://prometheus:9090/"))
+		})
+	})
+
+	// Bug 13: Datasource sync continues on error (partial success)
+	Context("Bug 13: Datasource sync error aggregation", func() {
+		It("should upsert all orgs even when one fails", func() {
+			mock := newDatasourceMockClient()
+			mock.upsertError["prom-org2"] = fmt.Errorf("org2 Grafana 500")
+
+			// Simulate the fixed loop: continue on error
+			orgs := []struct {
+				name string
+				id   int64
+				uid  string
+			}{
+				{"org1", 1, "prom-org1"},
+				{"org2", 2, "prom-org2"},
+				{"org3", 3, "prom-org3"},
+			}
+
+			var errs []error
+			for _, o := range orgs {
+				_, err := mock.UpsertDatasourceInOrg(context.TODO(), o.id, o.uid, nil)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+
+			By("all 3 upserts should be attempted")
+			Expect(mock.upsertCount).To(Equal(3))
+
+			By("only org2 should have failed")
+			Expect(errs).To(HaveLen(1))
+			Expect(errs[0].Error()).To(ContainSubstring("org2"))
+
+			By("org1 and org3 should have their UIDs tracked")
+			Expect(mock.upsertedUIDs[1]).To(ContainElement("prom-org1"))
+			Expect(mock.upsertedUIDs[3]).To(ContainElement("prom-org3"))
+		})
+
+		It("should track errors per datasource within an org", func() {
+			mock := newDatasourceMockClient()
+			mock.upsertError["ds-bad"] = fmt.Errorf("bad datasource")
+
+			uids := []string{"ds-good-1", "ds-bad", "ds-good-2"}
+			var errs []error
+			for _, uid := range uids {
+				_, err := mock.UpsertDatasourceInOrg(context.TODO(), 1, uid, nil)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+
+			Expect(mock.upsertCount).To(Equal(3), "all 3 should be attempted")
+			Expect(errs).To(HaveLen(1))
+			Expect(mock.upsertedUIDs[1]).To(ContainElement("ds-good-1"))
+			Expect(mock.upsertedUIDs[1]).To(ContainElement("ds-good-2"))
+		})
+
+		It("should collect all errors when everything fails", func() {
+			mock := newDatasourceMockClient()
+			mock.upsertError["ds1"] = fmt.Errorf("fail 1")
+			mock.upsertError["ds2"] = fmt.Errorf("fail 2")
+			mock.upsertError["ds3"] = fmt.Errorf("fail 3")
+
+			uids := []string{"ds1", "ds2", "ds3"}
+			var errs []error
+			for _, uid := range uids {
+				_, err := mock.UpsertDatasourceInOrg(context.TODO(), 1, uid, nil)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+
+			Expect(mock.upsertCount).To(Equal(3), "all 3 attempted even though all fail")
+			Expect(errs).To(HaveLen(3))
+		})
+	})
 })

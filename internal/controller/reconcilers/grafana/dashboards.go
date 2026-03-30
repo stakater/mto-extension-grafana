@@ -43,7 +43,11 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	}
 
 	dashboards, err := r.getSynchronizedDashboards(ctx, cr)
-	if err != nil || len(dashboards) == 0 {
+	if err != nil {
+		log.Error(err, "failed to list synchronized dashboards")
+		return metav1.ConditionFalse, err
+	}
+	if len(dashboards) == 0 {
 		log.V(1).Info("No valid dashboards found")
 		return metav1.ConditionTrue, nil
 	}
@@ -70,6 +74,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	foldersByOrg := make(map[int64]map[string]struct{})
 	expectedUIDs := make(map[int64]map[string]struct{})
 
+	var errs []error
 	for _, org := range vars.Organisations {
 		if org == nil || org.OrgID64 <= 0 {
 			log.Error(nil, "invalid org id; skipping", "tenant", org)
@@ -82,6 +87,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			expectedUIDs[org.OrgID64] = make(map[string]struct{})
 		}
 
+		orgHadError := false
 		for _, source := range dashboards {
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
 				log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
@@ -90,7 +96,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			folderUID, err := getFolderUID(ctx, r.client, source)
 			if err != nil {
 				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("org %s: getFolderUID: %w", org.Name, err))
+				orgHadError = true
+				continue
 			}
 
 			if folderUID == "" {
@@ -103,21 +111,25 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 					// Folder does not exist in this org → create it
 					payload := map[string]any{
 						"uid":   folderUID,
-						"title": "Default", // or e.g. fmt.Sprintf("Dashboards (%s)", org.Name)
+						"title": "Default",
 					}
 
 					if _, err := r.apiClient.CreateFolderInOrg(ctx, org.OrgID64, payload); err != nil {
 						log.Error(err, "failed to create folder in Grafana",
 							"orgID", org.OrgID64, "folderUID", folderUID)
 						vars.RecordTenantError(org.Name, err)
-						return metav1.ConditionFalse, err
+						errs = append(errs, fmt.Errorf("org %s: createFolder: %w", org.Name, err))
+						orgHadError = true
+						continue
 					}
 				} else {
 					// Some other error talking to Grafana
 					log.Error(err, "failed to get folder in Grafana",
 						"orgID", org.OrgID64, "folderUID", folderUID)
 					vars.RecordTenantError(org.Name, err)
-					return metav1.ConditionFalse, err
+					errs = append(errs, fmt.Errorf("org %s: getFolder: %w", org.Name, err))
+					orgHadError = true
+					continue
 				}
 			}
 
@@ -127,7 +139,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			if err != nil {
 				log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
 				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("org %s: buildModel: %w", org.Name, err))
+				orgHadError = true
+				continue
 			}
 
 			// Track expected dashboard UID for orphan cleanup
@@ -149,19 +163,25 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 				if err != nil {
 					log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
 					vars.RecordTenantError(org.Name, err)
-					return metav1.ConditionFalse, err
+					errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
+					orgHadError = true
+					continue
 				}
 				if payload.Status != "success" {
 					e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
 					log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
 					vars.RecordTenantError(org.Name, e)
-					return metav1.ConditionFalse, e
+					errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
+					orgHadError = true
+					continue
 				}
 			}
 
 			foldersByOrg[org.OrgID64][folderUID] = struct{}{}
 		}
-		vars.MarkTenantSynced(org.Name, time.Now())
+		if !orgHadError {
+			vars.MarkTenantSynced(org.Name, time.Now())
+		}
 	}
 
 	// Apply permissions per org, per folder
@@ -176,6 +196,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// Orphan cleanup: remove dashboards in operator-managed folders that no longer match a CR.
 	r.cleanupOrphanDashboards(ctx, vars.Organisations, foldersByOrg, expectedUIDs)
 
+	if len(errs) > 0 && len(errs) >= len(vars.Organisations) {
+		return metav1.ConditionFalse, errors.Join(errs...)
+	}
 	return metav1.ConditionTrue, nil
 }
 
@@ -277,6 +300,8 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			if !errors.As(err, &notFound) {
 				return nil, err
 			}
+			log.Info("dashboard not found in org (openapi error), will create", "orgID", org.OrgID64, "uid", remoteUID)
+			dashWithMeta = nil
 		}
 	}
 
@@ -293,7 +318,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			"folderUID", folderUID,
 		)
 
-		_, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, uid)
+		_, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, remoteUID)
 		if err != nil {
 			if strings.Contains(err.Error(), "status 404") {
 				// not found is fine; nothing to delete
@@ -367,52 +392,99 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars) error {
 	log := logf.FromContext(context.TODO()).WithName("changeTenant")
 
+	// 1. Process panels and their targets
 	if jsonRoot.HasKey("panels") {
-		nodes, err := jsonRoot.JSONPath("$.panels[*]")
+		panels, err := jsonRoot.JSONPath("$.panels[*]")
 		if err != nil {
-			e := fmt.Errorf("getting panels from json: %w", err)
-			log.Error(e, "failed to get panels from json", "resource", source.Name)
-			return e
+			return fmt.Errorf("getting panels from json: %w", err)
 		}
-		for _, n := range nodes {
-			typeObj, err := n.GetKey("type")
-			if err != nil {
-				e := fmt.Errorf("getting type from panel: %w", err)
-				log.Error(e, "failed to get type from panel", "resource", source.Name)
-				return e
+		for _, panel := range panels {
+			if err := r.replaceDatasourceRef(panel, vars); err != nil {
+				return fmt.Errorf("replacing panel datasource for %s: %w", source.Name, err)
 			}
-			typeStr, err := typeObj.GetString()
-			if err != nil {
-				e := fmt.Errorf("getting type string from panel: %w", err)
-				log.Error(e, "failed to get type string from panel", "resource", source.Name)
-				return e
-			}
-
-			if _, ok := vars.Datasources[typeStr]; !ok {
-				log.Info("could not find datasource of type "+typeStr, "resource", source.Name)
-				continue
-			}
-
-			if n.HasKey("datasource") {
-				ds, err := n.GetKey("datasource")
+			if panel.HasKey("targets") {
+				targetsNode, err := panel.GetKey("targets")
 				if err != nil {
-					e := fmt.Errorf("getting datasource from panel: %w", err)
-					log.Error(e, "failed to get datasource from panel", "resource", source.Name)
-					return e
+					return fmt.Errorf("getting targets from panel: %w", err)
 				}
-				datasource := map[string]*ajson.Node{
-					"type": ajson.StringNode("", typeStr),
-					"uid":  ajson.StringNode("", vars.Datasources[typeStr]),
-				}
-				if err := ds.SetObject(datasource); err != nil {
-					log.Error(err, "failed to set datasource", "resource", source.Name)
-					return err
+				if targetsNode.Type() == ajson.Array {
+					for i := 0; i < targetsNode.Size(); i++ {
+						target, err := targetsNode.GetIndex(i)
+						if err != nil {
+							return fmt.Errorf("getting target %d: %w", i, err)
+						}
+						if err := r.replaceDatasourceRef(target, vars); err != nil {
+							return fmt.Errorf("replacing target datasource for %s: %w", source.Name, err)
+						}
+					}
 				}
 			}
 		}
 	}
 
+	// 2. Process templating variable datasources
+	if jsonRoot.HasKey("templating") {
+		templating, err := jsonRoot.GetKey("templating")
+		if err != nil {
+			return fmt.Errorf("getting templating: %w", err)
+		}
+		if templating.HasKey("list") {
+			listNode, err := templating.GetKey("list")
+			if err != nil {
+				return fmt.Errorf("getting templating list: %w", err)
+			}
+			if listNode.Type() == ajson.Array {
+				for i := 0; i < listNode.Size(); i++ {
+					item, err := listNode.GetIndex(i)
+					if err != nil {
+						return fmt.Errorf("getting templating item %d: %w", i, err)
+					}
+					if err := r.replaceDatasourceRef(item, vars); err != nil {
+						return fmt.Errorf("replacing templating datasource for %s: %w", source.Name, err)
+					}
+				}
+			}
+		}
+	}
+
+	_ = log
 	return nil
+}
+
+// replaceDatasourceRef replaces the datasource UID in a node's "datasource" field
+// if the datasource type is found in vars.Datasources. Skips string-format refs
+// (legacy "-- Grafana --", variable "${DS_...}" references, etc).
+func (r *DashboardsReconciler) replaceDatasourceRef(node *ajson.Node, vars *extv1alpha1.OperatorReconcileVars) error {
+	if !node.HasKey("datasource") {
+		return nil
+	}
+	ds, err := node.GetKey("datasource")
+	if err != nil {
+		return fmt.Errorf("getting datasource: %w", err)
+	}
+	// Skip string-format refs ("-- Grafana --", "${DS_PROMETHEUS}", etc.)
+	if ds.Type() != ajson.Object {
+		return nil
+	}
+	if !ds.HasKey("type") || !ds.HasKey("uid") {
+		return nil
+	}
+	typeNode, err := ds.GetKey("type")
+	if err != nil {
+		return nil
+	}
+	typeStr, err := typeNode.GetString()
+	if err != nil {
+		return nil
+	}
+	newUID, ok := vars.Datasources[typeStr]
+	if !ok {
+		return nil
+	}
+	return ds.SetObject(map[string]*ajson.Node{
+		"type": ajson.StringNode("", typeStr),
+		"uid":  ajson.StringNode("", newUID),
+	})
 }
 
 // cleanupOrphanDashboards removes dashboards from operator-managed folders that

@@ -613,3 +613,66 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 		Expect(ownerOrg.ID).To(Equal(orgID))
 	})
 })
+
+// Verify SSO org mapping correctness: valid org IDs and no duplicates.
+// Skips automatically when SSO is not configured (no Dex).
+var _ = Describe("SSO org mapping correctness", Label("e2e", "bugfix", "sso"), func() {
+	ctx := context.Background()
+
+	ssoOrgMapping := func() (string, bool) {
+		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+		if err != nil || settings == nil || settings.Settings == nil {
+			return "", false
+		}
+		raw, ok := settings.Settings["orgMapping"]
+		if !ok {
+			return "", false
+		}
+		s := fmt.Sprintf("%v", raw)
+		if s == "" || s == "<nil>" || s == "[]" {
+			return "", false
+		}
+		return s, true
+	}
+
+	It("should reference active tenant org IDs in orgMapping", func() {
+		orgMapping, available := ssoOrgMapping()
+		if !available {
+			Skip("SSO orgMapping not configured (requires Dex + inline SSO mode)")
+		}
+		Expect(orgMapping).To(MatchRegexp(`:\d+:`),
+			"orgMapping entries should contain numeric org IDs")
+	})
+
+	It("should have no duplicate (pattern:orgID) pairs in orgMapping", func() {
+		orgMapping, available := ssoOrgMapping()
+		if !available {
+			Skip("SSO orgMapping not configured (requires Dex + inline SSO mode)")
+		}
+
+		cleaned := strings.TrimPrefix(orgMapping, "[")
+		cleaned = strings.TrimSuffix(cleaned, "]")
+
+		var entries []string
+		for _, part := range strings.FieldsFunc(cleaned, func(r rune) bool {
+			return r == ',' || r == ' '
+		}) {
+			if t := strings.TrimSpace(part); t != "" {
+				entries = append(entries, t)
+			}
+		}
+
+		seen := make(map[string]bool, len(entries))
+		for _, entry := range entries {
+			parts := strings.SplitN(entry, ":", 3)
+			key := entry
+			if len(parts) >= 2 {
+				key = parts[0] + ":" + parts[1]
+			}
+			Expect(seen[key]).To(BeFalse(),
+				"duplicate orgMapping entry: %q (full: %s)", entry, orgMapping)
+			seen[key] = true
+		}
+		Expect(entries).NotTo(BeEmpty())
+	})
+})

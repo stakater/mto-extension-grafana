@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -534,6 +535,69 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 		})
 	})
 
+	// ---- buildOrgIDMapFromVars tests ----
+	Context("buildOrgIDMapFromVars", Label("unit"), Label("grafanaconfig"), func() {
+		It("should return map of name->ID for valid orgs from vars", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: "tenant-a", OrgID64: 2},
+					{Name: "tenant-b", OrgID64: 3},
+				},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).To(HaveLen(2))
+			Expect(result["tenant-a"]).To(Equal("2"))
+			Expect(result["tenant-b"]).To(Equal("3"))
+		})
+
+		It("should skip nil entries", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					nil,
+					{Name: "valid", OrgID64: 5},
+					nil,
+				},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).To(HaveLen(1))
+			Expect(result["valid"]).To(Equal("5"))
+		})
+
+		It("should skip orgs with OrgID64 <= 0", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: "zero-id", OrgID64: 0},
+					{Name: "negative-id", OrgID64: -1},
+					{Name: "valid", OrgID64: 7},
+				},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).To(HaveLen(1))
+			Expect(result["valid"]).To(Equal("7"))
+		})
+
+		It("should return empty map for empty org list", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).NotTo(BeNil())
+			Expect(result).To(HaveLen(0))
+		})
+
+		It("should return empty map when Organisations is nil", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).NotTo(BeNil())
+			Expect(result).To(HaveLen(0))
+		})
+	})
+
 	// ---- rolePatternTemplate tests ----
 	Context("rolePatternTemplate", Label("unit"), Label("grafanaconfig"), func() {
 		var r *GrafanaConfigReconciler
@@ -701,17 +765,129 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				"Bug 29: user-configured tokenUrl is ignored, always derived from issuer+'/token'")
 		})
 
-		It("Bug 30: should document that buildOrgMapping returns empty when no orgs exist yet", func() {
-			// GrafanaConfig (SSO) runs BEFORE Organisations in the stage pipeline.
-			// On first reconcile, no orgs exist yet, so orgIDMap is empty.
+		It("Bug 30 (fixed): buildOrgIDMapFromVars builds correct map from vars", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: "tenant-a", OrgID64: 2},
+					{Name: "tenant-b", OrgID64: 3},
+				},
+			}
+			orgIDMap := buildOrgIDMapFromVars(vars)
+			Expect(orgIDMap).To(HaveLen(2))
+			Expect(orgIDMap["tenant-a"]).To(Equal("2"))
+			Expect(orgIDMap["tenant-b"]).To(Equal("3"))
+		})
+
+		It("Bug 30 (fixed): buildOrgIDMapFromVars skips nil and zero-ID orgs", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					nil,
+					{Name: "valid", OrgID64: 5},
+					{Name: "zero-id", OrgID64: 0},
+					{Name: "negative", OrgID64: -1},
+				},
+			}
+			orgIDMap := buildOrgIDMapFromVars(vars)
+			Expect(orgIDMap).To(HaveLen(1))
+			Expect(orgIDMap["valid"]).To(Equal("5"))
+		})
+
+		It("Bug 30 (fixed): buildOrgIDMapFromVars returns empty map for nil Organisations", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{Organisations: nil}
+			orgIDMap := buildOrgIDMapFromVars(vars)
+			Expect(orgIDMap).NotTo(BeNil())
+			Expect(orgIDMap).To(BeEmpty())
+		})
+
+		It("Bug 30 (fixed): ssoSettings does NOT call GetAllOrganizations", func() {
+			// The fix replaces r.buildOrgIDMap(ctx) (which calls GetAllOrganizations)
+			// with buildOrgIDMapFromVars(vars). If the old code path were still used,
+			// the sentinel error from the mock would propagate and fail ssoSettings.
 			mock := newConfigMockClient()
-			mock.orgs = []*api.GrafanaOrganization{} // no orgs exist
+			mock.orgErr = fmt.Errorf("SENTINEL: GetAllOrganizations should not be called")
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Sso: extv1alpha1.SsoSpec{Mode: extv1alpha1.ClusterModeInline},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					OrgAttributeName:  "groups",
+					RoleAttributeName: "groups",
+				},
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: testHelper.GetTenantName(), OrgID64: 2},
+				},
+			}
+			// ssoSettings will call GetSsoSettings which returns nil from mock —
+			// that's fine, it initializes a default. The key assertion is that
+			// it does NOT call GetAllOrganizations (which would return the sentinel error).
+			err := r.ssoSettings(context.TODO(), cr, vars)
+			// ssoSettings may return nil (no orgMapping for test tenant if pattern is empty)
+			// or an SSO update error — but it must NOT return the sentinel error.
+			if err != nil {
+				Expect(err.Error()).NotTo(ContainSubstring("SENTINEL"),
+					"Bug 30 fix: ssoSettings must not call GetAllOrganizations")
+			}
+		})
+
+		It("Bug 34: should deduplicate org mapping when owner and editor patterns resolve to the same group", func() {
+			// When owner and editor patterns both resolve to "same-group" for the same org,
+			// only the first (owner) entry should be kept; the duplicate editor entry is skipped.
+			mock := newConfigMockClient()
 			r := &GrafanaConfigReconciler{
 				client:    testHelper.GetGlobals().GetK8sWatchClient(),
 				apiClient: mock,
 			}
 
-			orgIDMap := map[string]string{} // empty because no orgs created yet
+			// "mytenant" already exists in the test env (created by ContextBeforeAll)
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group", // duplicate pattern
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			// "same-group" must appear exactly once (the owner entry wins)
+			Expect(strings.Count(result, "same-group")).To(Equal(1),
+				"Bug 34 fix: duplicate pattern+orgID pair should be deduplicated")
+			Expect(result).To(ContainSubstring("same-group:2:Admin"),
+				"Bug 34 fix: the first role (Admin from owner) should be kept")
+			Expect(result).NotTo(ContainSubstring("same-group:2:Editor"),
+				"Bug 34 fix: the duplicate Editor mapping should be skipped")
+			Expect(result).To(ContainSubstring("viewer-group:2:Viewer"),
+				"Bug 34 fix: non-duplicate patterns should still appear")
+		})
+
+		It("Bug 34: should allow the same pattern for different orgs", func() {
+			// The same group name is valid for different orgs (different orgIDs).
+			// Deduplication only applies when both pattern AND orgID match.
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			// Use the existing "mytenant" from the test environment
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
 			ext := &extv1alpha1.Grafana{
 				Spec: extv1alpha1.GrafanaSpec{
 					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
@@ -719,25 +895,56 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 							Pattern:     "tenant-{{.Tenant}}-owners",
 							GrafanaRole: extv1alpha1.GrafanaAdmin,
 						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-editors",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-viewers",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
 					},
 				},
 			}
 
 			result := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
-			// BUG 30: org mapping is empty on first reconcile because orgs don't exist yet
-			Expect(result).To(BeEmpty(),
-				"Bug 30: buildOrgMapping returns empty when GrafanaConfig runs before Organisations stage")
+			// All three patterns are distinct, so all should appear
+			Expect(strings.Count(result, testHelper.GetTenantName())).To(Equal(3),
+				"Bug 34 fix: distinct patterns for the same org should all appear")
 		})
 
-		It("Bug 34: should document that duplicate patterns in org mapping are not detected", func() {
-			// If owner and editor patterns resolve to the same group name, both entries are added
-			orgMapping := ""
-			orgMapping += "same-group:2:Admin,"
-			orgMapping += "same-group:2:Editor,"
+		It("Bug 34: should deduplicate when all three roles resolve to the same pattern", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
 
-			// BUG 34: "same-group" appears twice for org 2 with different roles
-			Expect(strings.Count(orgMapping, "same-group")).To(Equal(2),
-				"Bug 34: duplicate group entries not detected, Grafana takes last match (undefined behavior)")
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "5"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(strings.Count(result, "all-roles-group")).To(Equal(1),
+				"Bug 34 fix: triple-duplicate pattern should appear only once")
+			Expect(result).To(Equal("all-roles-group:5:Admin"),
+				"Bug 34 fix: only the first role (Admin) should survive deduplication")
 		})
 	})
 })

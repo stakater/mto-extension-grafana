@@ -37,10 +37,11 @@ func NewDashboardsReconciler(client client.Client) reconcilers.OperatorReconcile
 func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 
-	var err error
-	if err = getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	if err != nil {
 		return metav1.ConditionFalse, err
 	}
+	r.apiClient = apiClient
 
 	dashboards, err := r.getSynchronizedDashboards(ctx, cr)
 	if err != nil {
@@ -51,6 +52,28 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		log.V(1).Info("No valid dashboards found")
 		return metav1.ConditionTrue, nil
 	}
+
+	// Bug 6: warn about dashboards in non-server namespaces with MTO annotations.
+	// These are NOT managed by MTO but may be synced by the Grafana Operator independently.
+	{
+		allDashboards := &grafanav1beta1.GrafanaDashboardList{}
+		if listErr := r.client.List(ctx, allDashboards); listErr == nil {
+			for i := range allDashboards.Items {
+				d := &allDashboards.Items[i]
+				if d.Namespace != cr.Spec.Server.Namespace {
+					ann := d.GetAnnotations()
+					if ann != nil && ann[defaultTenantAnnotationKey] != "" {
+						log.Info("GrafanaDashboard CR in non-server namespace has MTO annotation but will NOT be managed by MTO; "+
+							"Grafana Operator may sync it independently, bypassing tenant filtering",
+							"name", d.Name, "namespace", d.Namespace,
+							"mto.grafana/tenant", ann[defaultTenantAnnotationKey],
+							"serverNamespace", cr.Spec.Server.Namespace)
+					}
+				}
+			}
+		}
+	}
+
 	vars.Dashboards = map[string]string{}
 	for _, source := range dashboards {
 		vars.Dashboards[source.GetObjectMeta().GetName()] = source.Spec.CustomUID
@@ -154,6 +177,11 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			if dashUID != "" {
 				expectedUIDs[org.OrgID64][dashUID] = struct{}{}
 			}
+			if dashUID == "" {
+				log.Info("dashboard CR has no UID (no spec.customUID, no uid in JSON); "+
+					"UID will be captured from Grafana response after sync",
+					"resource", source.Name, "tenant", org.Name)
+			}
 
 			if req == nil {
 				log.Info("dashboard already exists, skipping", "resource", source.Name, "folderUID", folderUID)
@@ -174,6 +202,10 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 					errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
 					orgHadError = true
 					continue
+				}
+				// Bug 21 fix: capture Grafana-assigned UID for orphan-cleanup tracking
+				if payload.Uid != "" && dashUID == "" {
+					expectedUIDs[org.OrgID64][payload.Uid] = struct{}{}
 				}
 			}
 

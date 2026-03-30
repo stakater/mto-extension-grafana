@@ -42,16 +42,12 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		}
 	}
 
-	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	if err != nil {
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err
 	}
-	// avoid nil deref if getApiClient returned nil err but didn't set the client
-	if r.apiClient == nil {
-		err := fmt.Errorf("api client is nil after getApiClient; cannot proceed")
-		log.Error(err, "invalid api client")
-		return metav1.ConditionFalse, err
-	}
+	r.apiClient = apiClient
 
 	mappings, err := getTenantsAndOrgs(ctx, r.client, r.apiClient)
 	if err != nil {

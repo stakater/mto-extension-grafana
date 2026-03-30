@@ -234,6 +234,22 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 	return nil
 }
 
+// getOrInitApiClient returns the cached API client from vars if available,
+// or initializes a new one and caches it for subsequent stages.
+func getOrInitApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, vars *extensionv1alpha1.OperatorReconcileVars) (api.Client, error) {
+	if vars.ApiClient != nil {
+		if c, ok := vars.ApiClient.(api.Client); ok {
+			return c, nil
+		}
+	}
+	var c api.Client
+	if err := getApiClient(ctx, k8sClient, ext, &c); err != nil {
+		return nil, err
+	}
+	vars.ApiClient = c
+	return c, nil
+}
+
 func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectMetaAccessor, source grafanav1beta1.ValueFromSource) (string, string, error) {
 	objMeta := cr.GetObjectMeta()
 

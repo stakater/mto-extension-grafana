@@ -64,10 +64,12 @@ func (r *GrafanaConfigReconciler) Reconcile(
 	}
 
 	// Initialize API client (includes health check in your implementation)
-	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	if err != nil {
 		log.Error(err, "failed to initialize Grafana API client")
 		return metav1.ConditionFalse, err
 	}
+	r.apiClient = apiClient
 
 	// Apply/read SSO settings. If endpoint is missing (e.g., OSS or no fixture), do not fail the stage.
 	if err := r.ssoSettings(ctx, cr, vars); err != nil {
@@ -114,11 +116,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		return nil
 	}
 
-	orgIDMap, err := r.buildOrgIDMap(ctx)
-	if err != nil {
-		log.Error(err, "failed to build Grafana org ID map")
-		return err
-	}
+	orgIDMap := buildOrgIDMapFromVars(vars)
 
 	orgMapping := r.buildOrgMapping(ctx, cr, orgIDMap)
 	if orgMapping == "" {
@@ -243,10 +241,33 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 
 	var result string
 
+	type orgMappingKey struct {
+		pattern string
+		orgID   string
+	}
+	seen := make(map[orgMappingKey]string) // key → first role seen
+
+	appendMapping := func(group, orgID, role, tenantName string) {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			return
+		}
+		key := orgMappingKey{pattern: group, orgID: orgID}
+		if existingRole, dup := seen[key]; dup {
+			log.Info("duplicate org mapping pattern; skipping",
+				"pattern", group, "orgID", orgID,
+				"role", role, "existingRole", existingRole,
+				"tenant", tenantName)
+			return
+		}
+		seen[key] = role
+		result += fmt.Sprintf(strOrgMappingFormat, group, orgID, role)
+	}
+
 	for _, ten := range mtoList.Items {
 		orgID, ok := orgIDMap[ten.Name]
 		if !ok {
-			log.V(1).Info("no Grafana org found for tenant", "tenant", ten.Name)
+			log.Info("tenant has no corresponding Grafana org; SSO mapping will be incomplete", "tenant", ten.Name)
 			continue
 		}
 
@@ -254,36 +275,15 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 
 		// Owner group → orgID → owner role
 		ownerGroup := r.rolePatternTemplate(ten, "owner", trm.Owner)
-		if strings.TrimSpace(ownerGroup) != "" {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				ownerGroup,
-				orgID,
-				utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole),
-			)
-		}
+		appendMapping(ownerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole), ten.Name)
 
 		// Editor group → orgID → editor role
 		editorGroup := r.rolePatternTemplate(ten, "editor", trm.Editor)
-		if strings.TrimSpace(editorGroup) != "" {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				editorGroup,
-				orgID,
-				utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole),
-			)
-		}
+		appendMapping(editorGroup, orgID, utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole), ten.Name)
 
 		// Viewer group → orgID → viewer role
 		viewerGroup := r.rolePatternTemplate(ten, "viewer", trm.Viewer)
-		if strings.TrimSpace(viewerGroup) != "" {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				viewerGroup,
-				orgID,
-				utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole),
-			)
-		}
+		appendMapping(viewerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole), ten.Name)
 	}
 
 	return strings.TrimSuffix(result, ",")
@@ -420,6 +420,24 @@ func (r *GrafanaConfigReconciler) getFallbackRole(ext *extv1alpha1.Grafana) stri
 	}
 }
 
+// buildOrgIDMapFromVars builds an org name → org ID map from the
+// reconcile vars populated by the Organisations stage. This avoids
+// a redundant Grafana API call and ensures consistency with the
+// orgs that were actually created/verified in the current cycle.
+func buildOrgIDMapFromVars(vars *extv1alpha1.OperatorReconcileVars) map[string]string {
+	result := make(map[string]string, len(vars.Organisations))
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		result[org.Name] = strconv.FormatInt(org.OrgID64, 10)
+	}
+	return result
+}
+
+// Deprecated: use buildOrgIDMapFromVars for SSO settings.
+// Kept for potential debugging use cases that need a fresh API query.
+//
 // buildOrgIDMap fetches all Grafana orgs and returns a map: orgName -> orgID
 func (r *GrafanaConfigReconciler) buildOrgIDMap(ctx context.Context) (map[string]string, error) {
 	log := logf.FromContext(ctx).WithName("buildOrgIDMap")

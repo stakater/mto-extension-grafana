@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -93,10 +94,6 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, ext); err != nil {
 		errorString := "failed to get current resource, there is no reason to continue"
 		log.Error(err, errorString)
-		utils.SetCondGen(ext, extv1alpha1.OperatorStageSetup, metav1.ConditionUnknown, extv1alpha1.ReasonError, errorString)
-		if err2 := r.Status().Update(ctx, ext); err2 != nil {
-			log.Error(err2, "failed to update status")
-		}
 		return ctrl.Result{}, err
 	}
 
@@ -120,9 +117,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
 			utils.RecomputeReadyInPlace(ext)
-			if err2 := r.Status().Update(ctx, ext); err2 != nil {
-				log.Error(err2, "failed to update status")
-			}
+			r.updateStatusWithRetry(ctx, req.NamespacedName, ext)
 			if r.Recorder != nil {
 				r.Recorder.Eventf(ext, corev1.EventTypeWarning, "ReconcileFailed", "Stage %s failed: %v", stage, err)
 			}
@@ -158,8 +153,10 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	// Compute Ready in-place before the single status update
 	utils.RecomputeReadyInPlace(ext)
 
-	// Update status with all stage conditions
-	if err := r.Status().Update(ctx, ext); err != nil {
+	// Bug 15 fix: use retry-on-conflict for the final status update.
+	// The CR's resourceVersion may have changed since we fetched it (due to
+	// OperatorConfig spec updates or external annotation patches).
+	if err := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); err != nil {
 		log.Error(err, "failed to update status with stage conditions")
 		return ctrl.Result{}, err
 	}
@@ -170,6 +167,30 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// updateStatusWithRetry re-fetches the latest CR, copies the desired status
+// conditions onto it, and updates /status with retry on conflict. This avoids
+// failures when the CR's resourceVersion changes during the reconcile cycle
+// (e.g., OperatorConfig spec defaults, external annotation patches).
+func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types.NamespacedName, desired *extv1alpha1.Grafana) error {
+	log := logf.FromContext(ctx).WithName("updateStatusWithRetry")
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &extv1alpha1.Grafana{}
+		if err := r.Get(ctx, key, latest); err != nil {
+			return err
+		}
+		// Apply our desired status onto the fresh copy
+		latest.Status.Conditions = desired.Status.Conditions
+		latest.Status.TenantStatus = desired.Status.TenantStatus
+		latest.Status.ObservedGeneration = desired.Status.ObservedGeneration
+		latest.Status.Phase = desired.Status.Phase
+		if err := r.Status().Update(ctx, latest); err != nil {
+			log.V(1).Info("status update conflict, retrying", "error", err)
+			return err
+		}
+		return nil
+	})
 }
 
 // SetupWithManager sets up the controller with the Manager.

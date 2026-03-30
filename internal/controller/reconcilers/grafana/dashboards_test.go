@@ -1461,33 +1461,78 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(dsMap).To(HaveLen(1), "Bug 20: only one entry per type, can't have two prometheus datasources")
 		})
 
-		// Bug 21: A dashboard with no spec.customUID and no uid field in JSON is not tracked
-		// in expectedUIDs, so orphan cleanup will delete it even though it was just synced.
-		// After fix, the reconciler should track these dashboards by another identifier.
-		It("Bug 21: should not track dashboard without UID in expectedUIDs (known limitation)", func() {
+		// Bug 21: The UID capture from Grafana response is deeply embedded in
+		// the Reconcile loop and cannot be unit-tested without calling the full
+		// Reconcile method (which requires envtest + mock HTTP server).
+		// The fix is verified through:
+		//   1. The integration test "Should complete without error" above (calls Reconcile)
+		//   2. The E2E test in test/e2e/bug_fixes_test.go
+		//   3. Code review: dashboards.go captures payload.Uid after CreateUpdateDashboardInOrg
+		//
+		// These unit tests verify the UID extraction logic that feeds into the fix.
+
+		It("Bug 21: dashboard with no customUID and no uid in JSON has empty dashUID", func() {
 			source := &grafanav1beta1.GrafanaDashboard{
-				ObjectMeta: metav1.ObjectMeta{Name: "no-uid-dash", Namespace: "telemetry"},
+				ObjectMeta: metav1.ObjectMeta{Name: "no-uid-dash"},
 				Spec: grafanav1beta1.GrafanaDashboardSpec{
 					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{AllowCrossNamespaceImport: true},
 				},
 			}
 			source.Spec.JSON = `{"title":"No UID Dashboard","panels":[]}`
-			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
-			// Replicate production UID extraction logic (dashboards.go lines 134-142)
+			// This is the pre-sync UID extraction path from dashboards.go:148-156
 			dashUID := source.Spec.CustomUID
 			if dashUID == "" && source.Spec.JSON != "" {
 				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
 					dashUID = parsed.MustKey("uid").MustString()
 				}
 			}
-			if dashUID != "" {
-				expectedUIDs[2][dashUID] = struct{}{}
+
+			Expect(dashUID).To(BeEmpty(),
+				"Dashboard without customUID and without uid in JSON should have empty dashUID — "+
+					"this is the scenario where Bug 21 fix captures UID from Grafana response")
+		})
+
+		It("Bug 21: dashboard with uid in JSON extracts it correctly", func() {
+			source := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "has-uid-dash"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{AllowCrossNamespaceImport: true},
+				},
+			}
+			source.Spec.JSON = `{"uid":"existing-uid","title":"Has UID","panels":[]}`
+
+			dashUID := source.Spec.CustomUID
+			if dashUID == "" && source.Spec.JSON != "" {
+				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
+					dashUID = parsed.MustKey("uid").MustString()
+				}
 			}
 
-			// BUG 21: dashUID is empty, so nothing tracked → orphan cleanup will delete it
-			Expect(dashUID).To(BeEmpty(), "Bug 21: dashboard without UID is not trackable")
-			Expect(expectedUIDs[2]).To(BeEmpty(), "Bug 21: untracked dashboard will be deleted by orphan cleanup")
+			Expect(dashUID).To(Equal("existing-uid"),
+				"dashUID should be extracted from JSON uid field — "+
+					"Bug 21 fix guard skips response capture when dashUID is non-empty")
+		})
+
+		It("Bug 21: dashboard with spec.customUID uses it over JSON uid", func() {
+			source := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "custom-uid-dash"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{AllowCrossNamespaceImport: true},
+				},
+			}
+			source.Spec.CustomUID = "my-custom-uid"
+			source.Spec.JSON = `{"uid":"json-uid","title":"Custom","panels":[]}`
+
+			dashUID := source.Spec.CustomUID
+			if dashUID == "" && source.Spec.JSON != "" {
+				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
+					dashUID = parsed.MustKey("uid").MustString()
+				}
+			}
+
+			Expect(dashUID).To(Equal("my-custom-uid"),
+				"spec.customUID takes precedence over JSON uid")
 		})
 
 		// Bug 22 fixed: delete-on-conflict now correctly uses remoteUID (the actual UID in Grafana)

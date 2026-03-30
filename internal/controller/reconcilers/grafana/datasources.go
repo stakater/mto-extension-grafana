@@ -51,10 +51,12 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	// Acquire/refresh API client
-	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	if err != nil {
 		log.Error(err, "failed to get Grafana API client")
 		return metav1.ConditionFalse, err
 	}
+	r.apiClient = apiClient
 	log.V(1).Info("Grafana API client ready")
 
 	// Discover candidate datasources
@@ -151,8 +153,14 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		orgLog.Info("finished tenant datasource sync")
 	}
 
+	// Build set of known base UIDs for precise orphan cleanup (Bug 27 fix)
+	knownBaseUIDs := make(map[string]struct{}, len(vars.Datasources))
+	for _, baseUID := range vars.Datasources {
+		knownBaseUIDs[baseUID] = struct{}{}
+	}
+
 	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
-	r.cleanupOrphanDatasources(ctx, vars.Organisations, expectedUIDs)
+	r.cleanupOrphanDatasources(ctx, vars.Organisations, expectedUIDs, knownBaseUIDs)
 
 	log.V(1).Info("reconciliation complete")
 	if len(errs) > 0 && len(errs) >= len(vars.Organisations) {
@@ -378,7 +386,7 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 	return nil
 }
 
-func (r *DatasourcesReconciler) cleanupOrphanDatasources(ctx context.Context, orgs []*extv1alpha1.TenantOrg, expectedUIDs map[int64]map[string]struct{}) {
+func (r *DatasourcesReconciler) cleanupOrphanDatasources(ctx context.Context, orgs []*extv1alpha1.TenantOrg, expectedUIDs map[int64]map[string]struct{}, knownBaseUIDs map[string]struct{}) {
 	log := logf.FromContext(ctx).WithName("cleanupOrphanDatasources")
 
 	for _, org := range orgs {
@@ -391,12 +399,28 @@ func (r *DatasourcesReconciler) cleanupOrphanDatasources(ctx context.Context, or
 			continue
 		}
 
+		// Bug 26: warn if datasource count is large (API does not paginate)
+		if len(remote) >= 100 {
+			orgLog.Info("large datasource count in org; Grafana /api/datasources does not paginate — results may be truncated by reverse proxies",
+				"count", len(remote))
+		}
+
 		expected := expectedUIDs[org.OrgID64]
 		if expected == nil {
 			expected = map[string]struct{}{}
 		}
 		for _, ds := range remote {
 			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+				continue
+			}
+			// Bug 27 fix: verify the base UID (after stripping tenant suffix)
+			// matches a known datasource CR. This prevents false-positive
+			// deletion of manually created datasources whose UID happens to
+			// end with the tenant name (e.g. "custom-prometheus-dev" in org "dev").
+			putativeBase := strings.TrimSuffix(ds.UID, suffix)
+			if _, isMTOManaged := knownBaseUIDs[putativeBase]; !isMTOManaged {
+				orgLog.V(1).Info("skipping non-MTO datasource during orphan cleanup",
+					"uid", ds.UID, "putativeBase", putativeBase)
 				continue
 			}
 			if _, ok := expected[ds.UID]; ok {

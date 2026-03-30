@@ -734,6 +734,13 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			return &api.GrafanaDataSource{UID: uid}
 		}
 
+		// Default knownBaseUIDs for existing tests — covers all base UIDs
+		// used in the original test data.
+		allBases := map[string]struct{}{
+			"prom": {}, "orphan": {}, "fail": {}, "ok": {},
+			"loki": {}, "orphan1": {}, "orphan2": {},
+		}
+
 		BeforeEach(func() {
 			mock = newDatasourceMockClient()
 			r = &DatasourcesReconciler{apiClient: mock}
@@ -752,7 +759,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				2: {"prom-tenant-a": {}},
 			}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-tenant-a"))
@@ -768,7 +775,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			expected := map[int64]map[string]struct{}{2: {}}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.deleteCallCount).To(Equal(0))
 		})
@@ -784,7 +791,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			expected := map[int64]map[string]struct{}{2: {}}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-tenant-a"))
@@ -801,7 +808,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			expected := map[int64]map[string]struct{}{2: {}, 3: {}}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.getCallCount).To(Equal(2))
 			Expect(mock.deleteCallCount).To(Equal(1))
@@ -819,7 +826,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			mock.deleteError["fail-tenant-a"] = fmt.Errorf("delete failed")
 			expected := map[int64]map[string]struct{}{2: {}}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ContainElements("fail-tenant-a", "ok-tenant-a"))
@@ -835,7 +842,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			expected := map[int64]map[string]struct{}{}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("prom-tenant-a", "loki-tenant-a"))
@@ -853,7 +860,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				2: {"prom-tenant-a": {}, "loki-tenant-a": {}},
 			}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.deleteCallCount).To(Equal(0))
 		})
@@ -876,12 +883,202 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				3: {},
 			}
 
-			r.cleanupOrphanDatasources(ctx, orgs, expected)
+			r.cleanupOrphanDatasources(ctx, orgs, expected, allBases)
 
 			Expect(mock.getCallCount).To(Equal(2))
 			Expect(mock.deleteCallCount).To(Equal(3))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-alpha"))
 			Expect(mock.deletedUIDs[3]).To(ConsistOf("orphan1-beta", "orphan2-beta"))
+		})
+
+		// --- Bug 27 fix tests: base UID validation prevents false positives ---
+
+		It("Bug 27: should NOT delete admin-created datasource with matching suffix", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-dev"),              // MTO-created, expected
+				makeDS("custom-prometheus-dev"), // admin-created, NOT MTO
+			}
+			expected := map[int64]map[string]struct{}{
+				2: {"prom-dev": {}},
+			}
+			bases := map[string]struct{}{"prom": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(0),
+				"admin-created datasource should NOT be deleted")
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("custom-prometheus-dev"))
+		})
+
+		It("Bug 27: should delete true MTO orphan with known base UID", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-dev"), // MTO orphan (not in expected)
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+			bases := map[string]struct{}{"prom": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("prom-dev"))
+		})
+
+		It("Bug 27: should preserve expected datasource with known base UID", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-dev"),
+			}
+			expected := map[int64]map[string]struct{}{
+				2: {"prom-dev": {}},
+			}
+			bases := map[string]struct{}{"prom": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("Bug 27: should NOT delete cross-org suffix collision", func() {
+			// "prometheus-prod-prod" ends with "-prod" but base is
+			// "prometheus-prod", not "prometheus"
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("prod", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prometheus-prod-prod"),
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+			bases := map[string]struct{}{"prometheus": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(0),
+				"cross-org suffix collision should not cause deletion")
+		})
+
+		It("Bug 27: should handle short org names correctly", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("x-a"),    // base "x" is known
+				makeDS("data-a"), // base "data" is NOT known
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+			bases := map[string]struct{}{"x": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("x-a"))
+		})
+
+		It("Bug 27: should skip all when knownBaseUIDs is empty", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-dev"),
+				makeDS("loki-dev"),
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+			bases := map[string]struct{}{} // empty — all CRs deleted
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(0),
+				"no known base UIDs means no MTO-managed datasources to delete")
+		})
+
+		It("Bug 27: should handle multiple known base UIDs", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-dev"),   // orphan, base "prom" known
+				makeDS("loki-dev"),   // expected
+				makeDS("custom-dev"), // base "custom" NOT known
+			}
+			expected := map[int64]map[string]struct{}{
+				2: {"loki-dev": {}},
+			}
+			bases := map[string]struct{}{"prom": {}, "loki": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("prom-dev"))
+		})
+
+		It("Bug 27: UID equals suffix exactly should not be deleted", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("-dev"), // putativeBase = "" which is not in bases
+			}
+			expected := map[int64]map[string]struct{}{2: {}}
+			bases := map[string]struct{}{"prom": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("Bug 27: multi-org independence with base UID check", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("qa", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+				makeDS("prom-dev"),       // orphan
+				makeDS("custom-dev"),     // NOT MTO
+			}
+			mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+				makeDS("prom-qa"),        // orphan
+				makeDS("admin-thing-qa"), // NOT MTO
+			}
+			expected := map[int64]map[string]struct{}{2: {}, 3: {}}
+			bases := map[string]struct{}{"prom": {}}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(2))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("prom-dev"))
+			Expect(mock.deletedUIDs[3]).To(ConsistOf("prom-qa"))
+		})
+
+		It("Bug 26: should process large datasource counts correctly", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// 200 datasources, 50 are MTO orphans
+			var dsList []*api.GrafanaDataSource
+			for i := 0; i < 150; i++ {
+				dsList = append(dsList, makeDS(fmt.Sprintf("unrelated-%d", i)))
+			}
+			for i := 0; i < 50; i++ {
+				dsList = append(dsList, makeDS(fmt.Sprintf("prom%d-dev", i)))
+			}
+			mock.datasourcesByOrg[2] = dsList
+			expected := map[int64]map[string]struct{}{2: {}}
+			// All prom0..prom49 are known bases
+			bases := map[string]struct{}{}
+			for i := 0; i < 50; i++ {
+				bases[fmt.Sprintf("prom%d", i)] = struct{}{}
+			}
+
+			r.cleanupOrphanDatasources(ctx, orgs, expected, bases)
+
+			Expect(mock.deleteCallCount).To(Equal(50))
 		})
 	})
 
@@ -1015,12 +1212,10 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 	})
 
 	It("Bug 27 FIX: orphan cleanup must not delete admin-created datasources with matching suffix", func() {
-		// BUG: cleanupOrphanDatasources (datasources.go:383) uses only
-		// strings.HasSuffix(ds.UID, "-"+org.Name) to identify orphans.
-		// An admin-created datasource "custom-prometheus-dev" in org "dev"
-		// matches suffix "-dev" and gets deleted.
-		//
-		// CORRECT: only MTO-managed datasources should be candidates for deletion.
+		// FIXED: cleanupOrphanDatasources now verifies the base UID
+		// (after stripping the tenant suffix) matches a known datasource CR.
+		// "custom-prometheus-dev" has base "custom-prometheus" which is not
+		// a known MTO base UID, so it is correctly skipped.
 		mock := newDatasourceMockClient()
 		r := &DatasourcesReconciler{apiClient: mock}
 
@@ -1034,14 +1229,13 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 		expected := map[int64]map[string]struct{}{
 			2: {"prom-dev": {}},
 		}
+		knownBaseUIDs := map[string]struct{}{"prom": {}}
 
-		r.cleanupOrphanDatasources(context.TODO(), orgs, expected)
+		r.cleanupOrphanDatasources(context.TODO(), orgs, expected, knownBaseUIDs)
 
-		// This assertion is what SHOULD be true.
-		// It FAILS because "custom-prometheus-dev" ends with "-dev"
-		// and is not in expectedUIDs, so it gets deleted.
 		Expect(mock.deletedUIDs[2]).NotTo(ContainElement("custom-prometheus-dev"),
-			"BUG 27: admin-created datasource should NOT be deleted as orphan")
+			"Bug 27 FIXED: admin-created datasource should NOT be deleted as orphan")
+		Expect(mock.deleteCallCount).To(Equal(0))
 	})
 
 	It("buildDatasourceModel FIX: nil Datasource spec must return error, not panic", func() {

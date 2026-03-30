@@ -42,7 +42,7 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		}
 	}
 
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
 	if err != nil {
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err

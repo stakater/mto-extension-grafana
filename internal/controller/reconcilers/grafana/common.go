@@ -234,19 +234,26 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 	return nil
 }
 
-// getOrInitApiClient returns the cached API client from vars if available,
+// cachedApiClient holds the API client for the current reconcile cycle,
+// initialized once and reused by all stages.
+var cachedApiClient api.Client
+
+// ResetApiClientCache clears the cached API client. Call at the start of each reconcile cycle.
+func ResetApiClientCache() {
+	cachedApiClient = nil
+}
+
+// getOrInitApiClient returns the cached API client if available,
 // or initializes a new one and caches it for subsequent stages.
-func getOrInitApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, vars *extensionv1alpha1.OperatorReconcileVars) (api.Client, error) {
-	if vars.ApiClient != nil {
-		if c, ok := vars.ApiClient.(api.Client); ok {
-			return c, nil
-		}
+func getOrInitApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana) (api.Client, error) {
+	if cachedApiClient != nil {
+		return cachedApiClient, nil
 	}
 	var c api.Client
 	if err := getApiClient(ctx, k8sClient, ext, &c); err != nil {
 		return nil, err
 	}
-	vars.ApiClient = c
+	cachedApiClient = c
 	return c, nil
 }
 

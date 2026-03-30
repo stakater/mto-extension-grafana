@@ -64,7 +64,7 @@ func (r *GrafanaConfigReconciler) Reconcile(
 	}
 
 	// Initialize API client (includes health check in your implementation)
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
 	if err != nil {
 		log.Error(err, "failed to initialize Grafana API client")
 		return metav1.ConditionFalse, err

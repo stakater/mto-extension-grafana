@@ -51,7 +51,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	// Acquire/refresh API client
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
 	if err != nil {
 		log.Error(err, "failed to get Grafana API client")
 		return metav1.ConditionFalse, err

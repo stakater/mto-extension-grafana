@@ -89,6 +89,7 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 //nolint:unparam
 func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
+	reconcilers_grafana.ResetApiClientCache()
 
 	ext := &extv1alpha1.Grafana{}
 	if err := r.Get(ctx, req.NamespacedName, ext); err != nil {

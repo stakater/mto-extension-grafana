@@ -37,7 +37,7 @@ func NewDashboardsReconciler(client client.Client) reconcilers.OperatorReconcile
 func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr, vars)
+	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
 	if err != nil {
 		return metav1.ConditionFalse, err
 	}

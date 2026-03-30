@@ -117,7 +117,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
 			utils.RecomputeReadyInPlace(ext)
-			r.updateStatusWithRetry(ctx, req.NamespacedName, ext)
+			_ = r.updateStatusWithRetry(ctx, req.NamespacedName, ext)
 			if r.Recorder != nil {
 				r.Recorder.Eventf(ext, corev1.EventTypeWarning, "ReconcileFailed", "Stage %s failed: %v", stage, err)
 			}

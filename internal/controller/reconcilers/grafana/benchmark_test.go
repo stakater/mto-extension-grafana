@@ -35,10 +35,10 @@ func (m *benchMockClient) SearchInOrg(_ context.Context, orgID int64, params *ap
 	page := 1
 	limit := 1000
 	if v, ok := pMap["page"]; ok {
-		fmt.Sscanf(v, "%d", &page)
+		_, _ = fmt.Sscanf(v, "%d", &page)
 	}
 	if v, ok := pMap["limit"]; ok {
-		fmt.Sscanf(v, "%d", &limit)
+		_, _ = fmt.Sscanf(v, "%d", &limit)
 	}
 
 	start := (page - 1) * limit

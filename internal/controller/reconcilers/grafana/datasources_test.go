@@ -367,7 +367,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 
 		It("should accept UID within 40 characters", func() {
 			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
-			shortUID := "loki"
+			shortUID := datasourceTypeLoki
 			ds := newDatasource(shortUID)
 			source := newSource(shortUID)
 
@@ -1039,8 +1039,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				extv1alpha1.NewTenantOrgStatus("qa", 3, extv1alpha1.TenantOrgStatusActive),
 			}
 			mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
-				makeDS("prom-dev"),       // orphan
-				makeDS("custom-dev"),     // NOT MTO
+				makeDS("prom-dev"),   // orphan
+				makeDS("custom-dev"), // NOT MTO
 			}
 			mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
 				makeDS("prom-qa"),        // orphan

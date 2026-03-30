@@ -110,108 +110,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			expectedUIDs[org.OrgID64] = make(map[string]struct{})
 		}
 
-		orgHadError := false
-		for _, source := range dashboards {
-			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
-				log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
-				continue
-			}
-			folderUID, err := getFolderUID(ctx, r.client, source)
-			if err != nil {
-				vars.RecordTenantError(org.Name, err)
-				errs = append(errs, fmt.Errorf("org %s: getFolderUID: %w", org.Name, err))
-				orgHadError = true
-				continue
-			}
-
-			if folderUID == "" {
-				folderUID = fmt.Sprintf("org-%d-default", org.OrgID64)
-			}
-
-			// Ensure the folder exists in Grafana before we try to save the dashboard into it
-			if _, err := r.apiClient.GetFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
-				if strings.Contains(err.Error(), "status 404") {
-					// Folder does not exist in this org → create it
-					payload := map[string]any{
-						"uid":   folderUID,
-						"title": "Default",
-					}
-
-					if _, err := r.apiClient.CreateFolderInOrg(ctx, org.OrgID64, payload); err != nil {
-						log.Error(err, "failed to create folder in Grafana",
-							"orgID", org.OrgID64, "folderUID", folderUID)
-						vars.RecordTenantError(org.Name, err)
-						errs = append(errs, fmt.Errorf("org %s: createFolder: %w", org.Name, err))
-						orgHadError = true
-						continue
-					}
-				} else {
-					// Some other error talking to Grafana
-					log.Error(err, "failed to get folder in Grafana",
-						"orgID", org.OrgID64, "folderUID", folderUID)
-					vars.RecordTenantError(org.Name, err)
-					errs = append(errs, fmt.Errorf("org %s: getFolder: %w", org.Name, err))
-					orgHadError = true
-					continue
-				}
-			}
-
-			log.Info("build model", "resource", source.Name, "folderUID", folderUID)
-			req, err := r.buildDashboardModel(ctx, source, vars, folderUID, org)
-
-			if err != nil {
-				log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
-				vars.RecordTenantError(org.Name, err)
-				errs = append(errs, fmt.Errorf("org %s: buildModel: %w", org.Name, err))
-				orgHadError = true
-				continue
-			}
-
-			// Track expected dashboard UID for orphan cleanup
-			dashUID := source.Spec.CustomUID
-			if dashUID == "" && source.Spec.JSON != "" {
-				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
-					dashUID = parsed.MustKey("uid").MustString()
-				}
-			}
-			if dashUID != "" {
-				expectedUIDs[org.OrgID64][dashUID] = struct{}{}
-			}
-			if dashUID == "" {
-				log.Info("dashboard CR has no UID (no spec.customUID, no uid in JSON); "+
-					"UID will be captured from Grafana response after sync",
-					"resource", source.Name, "tenant", org.Name)
-			}
-
-			if req == nil {
-				log.Info("dashboard already exists, skipping", "resource", source.Name, "folderUID", folderUID)
-			} else {
-				log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
-				payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
-				if err != nil {
-					log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
-					vars.RecordTenantError(org.Name, err)
-					errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
-					orgHadError = true
-					continue
-				}
-				if payload.Status != "success" {
-					e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
-					log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
-					vars.RecordTenantError(org.Name, e)
-					errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
-					orgHadError = true
-					continue
-				}
-				// Bug 21 fix: capture Grafana-assigned UID for orphan-cleanup tracking
-				if payload.Uid != "" && dashUID == "" {
-					expectedUIDs[org.OrgID64][payload.Uid] = struct{}{}
-				}
-			}
-
-			foldersByOrg[org.OrgID64][folderUID] = struct{}{}
-		}
-		if !orgHadError {
+		orgErrs := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, foldersByOrg, expectedUIDs)
+		errs = append(errs, orgErrs...)
+		if len(orgErrs) == 0 {
 			vars.MarkTenantSynced(org.Name, time.Now())
 		}
 	}
@@ -232,6 +133,106 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		return metav1.ConditionFalse, errors.Join(errs...)
 	}
 	return metav1.ConditionTrue, nil
+}
+
+func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) []error {
+	log := logf.FromContext(ctx).WithName("Dashboards")
+	var errs []error
+
+	for _, source := range dashboards {
+		if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+			log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
+			continue
+		}
+		folderUID, err := getFolderUID(ctx, r.client, source)
+		if err != nil {
+			vars.RecordTenantError(org.Name, err)
+			errs = append(errs, fmt.Errorf("org %s: getFolderUID: %w", org.Name, err))
+			continue
+		}
+
+		if folderUID == "" {
+			folderUID = fmt.Sprintf("org-%d-default", org.OrgID64)
+		}
+
+		if err := r.ensureFolder(ctx, org, folderUID); err != nil {
+			log.Error(err, "folder setup failed", "orgID", org.OrgID64, "folderUID", folderUID)
+			vars.RecordTenantError(org.Name, err)
+			errs = append(errs, fmt.Errorf("org %s: folder: %w", org.Name, err))
+			continue
+		}
+
+		log.Info("build model", "resource", source.Name, "folderUID", folderUID)
+		req, err := r.buildDashboardModel(ctx, source, vars, folderUID, org)
+
+		if err != nil {
+			log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
+			vars.RecordTenantError(org.Name, err)
+			errs = append(errs, fmt.Errorf("org %s: buildModel: %w", org.Name, err))
+			continue
+		}
+
+		// Track expected dashboard UID for orphan cleanup
+		dashUID := source.Spec.CustomUID
+		if dashUID == "" && source.Spec.JSON != "" {
+			if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
+				dashUID = parsed.MustKey("uid").MustString()
+			}
+		}
+		if dashUID != "" {
+			expectedUIDs[org.OrgID64][dashUID] = struct{}{}
+		}
+		if dashUID == "" {
+			log.Info("dashboard CR has no UID (no spec.customUID, no uid in JSON); "+
+				"UID will be captured from Grafana response after sync",
+				"resource", source.Name, "tenant", org.Name)
+		}
+
+		if req == nil {
+			log.Info("dashboard already exists, skipping", "resource", source.Name, "folderUID", folderUID)
+		} else {
+			log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
+			payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
+			if err != nil {
+				log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
+				vars.RecordTenantError(org.Name, err)
+				errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
+				continue
+			}
+			if payload.Status != "success" {
+				e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
+				log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
+				vars.RecordTenantError(org.Name, e)
+				errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
+				continue
+			}
+			// Bug 21 fix: capture Grafana-assigned UID for orphan-cleanup tracking
+			if payload.Uid != "" && dashUID == "" {
+				expectedUIDs[org.OrgID64][payload.Uid] = struct{}{}
+			}
+		}
+
+		foldersByOrg[org.OrgID64][folderUID] = struct{}{}
+	}
+	return errs
+}
+
+// ensureFolder checks if a folder exists in the org, creating it if it returns 404.
+func (r *DashboardsReconciler) ensureFolder(ctx context.Context, org *extv1alpha1.TenantOrg, folderUID string) error {
+	if _, err := r.apiClient.GetFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
+		if strings.Contains(err.Error(), "status 404") {
+			payload := map[string]any{
+				"uid":   folderUID,
+				"title": "Default",
+			}
+			if _, err := r.apiClient.CreateFolderInOrg(ctx, org.OrgID64, payload); err != nil {
+				return fmt.Errorf("createFolder: %w", err)
+			}
+			return nil
+		}
+		return fmt.Errorf("getFolder: %w", err)
+	}
+	return nil
 }
 
 func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr *extv1alpha1.Grafana) ([]*grafanav1beta1.GrafanaDashboard, error) {

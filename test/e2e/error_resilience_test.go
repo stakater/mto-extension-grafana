@@ -86,7 +86,8 @@ var _ = Describe("Error resilience: healthy tenants survive disruptions", Ordere
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("deleting tenant-a")
-		out, err = exec.Command("kubectl", "delete", "-f", repoRelative(tenantAFile), "--ignore-not-found=true").CombinedOutput()
+		out, err = exec.Command("kubectl", "delete",
+			"-f", repoRelative(tenantAFile), "--ignore-not-found=true").CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), "delete tenant-a: %s", string(out))
 
 		By("waiting for tenant-a org to be removed")

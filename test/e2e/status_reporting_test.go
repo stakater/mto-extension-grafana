@@ -131,7 +131,10 @@ var _ = Describe("Status reporting", Ordered, Label("e2e"), func() {
 			condTypes[cond["type"].(string)] = true
 		}
 
-		expectedStages := []string{"OperatorConfig", "GrafanaConfig", "Organisations", "SyncDatasources", "SyncDashboards", "Ready"}
+		expectedStages := []string{
+			"OperatorConfig", "GrafanaConfig", "Organisations",
+			"SyncDatasources", "SyncDashboards", "Ready",
+		}
 		for _, stage := range expectedStages {
 			Expect(condTypes).To(HaveKey(stage), "condition type %s should be present", stage)
 		}

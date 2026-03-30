@@ -54,7 +54,7 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeTrue(), "expected org %q to be created", tenantName)
 			orgID = int64(id)
-		}).WithTimeout(3*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(3 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("applying datasource CR (idempotent)")
 		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(datasourceFile)).CombinedOutput()
@@ -73,7 +73,7 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 				}
 			}
 			g.Expect(found).To(BeTrue(), "expected datasource %q in org %d", expectedDSUID, orgID)
-		}).WithTimeout(3*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(3 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		By("applying dashboard CR (idempotent)")
 		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(dashboardFile)).CombinedOutput()
@@ -84,7 +84,7 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 			dash, e := api.GetDashboardInOrg(ctx, orgID, dashboardUID)
 			g.Expect(e).NotTo(HaveOccurred())
 			g.Expect(dash).NotTo(BeNil())
-		}).WithTimeout(3*time.Minute).WithPolling(3*time.Second).Should(Succeed())
+		}).WithTimeout(3 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 
 	AfterAll(func() {

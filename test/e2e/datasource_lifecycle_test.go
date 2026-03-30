@@ -194,11 +194,11 @@ var _ = Describe("Datasource lifecycle (update & delete)", Ordered, func() {
 // happens to end with the tenant name suffix (e.g. "custom-prometheus-tenant-a").
 var _ = Describe("Orphan cleanup preserves admin-created datasources", Ordered, Label("e2e", "bugfix"), func() {
 	const (
-		orphanTenantFile    = "test/manifests/tenant-a.yaml"
-		orphanTenantName    = "tenant-a"
-		orphanDSFile        = "test/manifests/datasource-loki.yaml"
-		orphanBaseDSUID     = "loki-datasource"
-		orphanCustomDSUID   = "custom-prometheus"
+		orphanTenantFile  = "test/manifests/tenant-a.yaml"
+		orphanTenantName  = "tenant-a"
+		orphanDSFile      = "test/manifests/datasource-loki.yaml"
+		orphanBaseDSUID   = "loki-datasource"
+		orphanCustomDSUID = "custom-prometheus"
 	)
 
 	var (

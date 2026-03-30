@@ -54,9 +54,7 @@ func processOrgMappings(ctx context.Context, apiClient api.Client, mappings []*e
 				errs = append(errs, fmt.Errorf("delete org %s: %w", mapping.Name, err))
 				continue
 			}
-			if resp.Message != "" {
-				// logged in production; no-op here
-			}
+			_ = resp.Message // logged in production; no-op here
 			vars.DelOrg(mapping)
 			continue
 		}

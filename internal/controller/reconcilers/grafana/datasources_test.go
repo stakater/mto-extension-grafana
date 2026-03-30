@@ -1316,13 +1316,13 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 			r = &DatasourcesReconciler{}
 		})
 
-		newLokiDS := func(baseURL string) *api.GrafanaDataSource {
+		newLokiDS := func() *api.GrafanaDataSource {
 			jsonData := simplejson.New()
 			jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
 			return &api.GrafanaDataSource{
 				UID:      "loki",
 				Type:     "loki",
-				URL:      baseURL,
+				URL:      "http://loki:3100/loki/default/",
 				JsonData: jsonData,
 			}
 		}
@@ -1338,7 +1338,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 
 		It("should not alter DNS-safe tenant names", func() {
 			org := extv1alpha1.NewTenantOrgStatus("my-tenant", 2, extv1alpha1.TenantOrgStatusActive)
-			ds := newLokiDS("http://loki:3100/loki/default/")
+			ds := newLokiDS()
 			err := r.changeTenant(org, ds, newLokiSource())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).To(ContainSubstring("/my-tenant/"))
@@ -1346,7 +1346,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 
 		It("should escape spaces in tenant name", func() {
 			org := extv1alpha1.NewTenantOrgStatus("my tenant", 2, extv1alpha1.TenantOrgStatusActive)
-			ds := newLokiDS("http://loki:3100/loki/default/")
+			ds := newLokiDS()
 			err := r.changeTenant(org, ds, newLokiSource())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).NotTo(ContainSubstring(" "))
@@ -1355,7 +1355,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 
 		It("should escape path traversal sequences", func() {
 			org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
-			ds := newLokiDS("http://loki:3100/loki/default/")
+			ds := newLokiDS()
 			err := r.changeTenant(org, ds, newLokiSource())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).NotTo(ContainSubstring("/../../admin/"),
@@ -1364,7 +1364,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 
 		It("should escape query-like characters in tenant name", func() {
 			org := extv1alpha1.NewTenantOrgStatus("tenant?foo=bar", 2, extv1alpha1.TenantOrgStatusActive)
-			ds := newLokiDS("http://loki:3100/loki/default/")
+			ds := newLokiDS()
 			err := r.changeTenant(org, ds, newLokiSource())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).NotTo(ContainSubstring("?"))
@@ -1372,7 +1372,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 
 		It("should handle empty tenant name gracefully", func() {
 			org := extv1alpha1.NewTenantOrgStatus("", 2, extv1alpha1.TenantOrgStatusActive)
-			ds := newLokiDS("http://loki:3100/loki/default/")
+			ds := newLokiDS()
 			err := r.changeTenant(org, ds, newLokiSource())
 			Expect(err).NotTo(HaveOccurred())
 			// Empty name → URL should still be valid (ends with //)

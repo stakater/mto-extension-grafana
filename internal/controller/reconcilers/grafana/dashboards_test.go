@@ -58,12 +58,12 @@ func newDashboardMockClient() *dashboardMockClient {
 func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
 	m.searchCallCount++
 	// Check org-level errors via the embedded mock's error injection
-	if byOrg, ok := m.FullMockGrafanaClient.ErrorsByOrg["SearchInOrg"]; ok {
+	if byOrg, ok := m.ErrorsByOrg["SearchInOrg"]; ok {
 		if err, ok := byOrg[orgID]; ok {
 			return nil, err
 		}
 	}
-	all := m.FullMockGrafanaClient.SearchByOrg[orgID]
+	all := m.SearchByOrg[orgID]
 
 	// Respect pagination params when set
 	p := params.ToMap()

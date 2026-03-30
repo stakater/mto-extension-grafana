@@ -230,7 +230,7 @@ func (m *FullMockGrafanaClient) ListSsoSettings(_ context.Context) ([]*api.Grafa
 	if err := m.getError("ListSsoSettings", 0); err != nil {
 		return nil, err
 	}
-	var result []*api.GrafanaSsoSettings
+	result := make([]*api.GrafanaSsoSettings, 0, len(m.SsoSettings))
 	for _, sso := range m.SsoSettings {
 		result = append(result, sso)
 	}

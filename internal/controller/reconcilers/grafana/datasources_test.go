@@ -1508,3 +1508,496 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 		})
 	})
 })
+
+func buildKnownBaseUIDs(currentDatasources map[string]string, persistedUIDs []string) map[string]struct{} {
+	result := make(map[string]struct{}, len(currentDatasources)+len(persistedUIDs))
+	for _, baseUID := range currentDatasources {
+		result[baseUID] = struct{}{}
+	}
+	for _, prevUID := range persistedUIDs {
+		result[prevUID] = struct{}{}
+	}
+	return result
+}
+
+func updatePersistedUIDs(currentDatasources map[string]string) []string {
+	uids := make([]string, 0, len(currentDatasources))
+	for _, uid := range currentDatasources {
+		uids = append(uids, uid)
+	}
+	return uids
+}
+
+var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Label("reconciler"), Label("datasources"), Label("orphan-cleanup"), func() {
+	var (
+		r    *DatasourcesReconciler
+		mock *datasourceMockClient
+		ctx  context.Context
+	)
+
+	makeDS := func(uid string) *api.GrafanaDataSource {
+		return &api.GrafanaDataSource{UID: uid}
+	}
+
+	BeforeEach(func() {
+		mock = newDatasourceMockClient()
+		r = &DatasourcesReconciler{apiClient: mock}
+		ctx = context.TODO()
+	})
+
+	It("Test 1: single CR deleted — persisted UID enables cleanup", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs).To(HaveKey("mimir-ds"))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+			makeDS("mimir-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(1))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("mimir-ds-tenant-a"))
+
+		newPersisted := updatePersistedUIDs(current)
+		Expect(newPersisted).To(ConsistOf("loki-ds"))
+	})
+
+	It("Test 2: all CRs deleted — persisted UIDs enable full cleanup", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs).To(HaveKey("mimir-ds"))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+			makeDS("mimir-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{2: {}}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(2))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("loki-ds-tenant-a", "mimir-ds-tenant-a"))
+
+		newPersisted := updatePersistedUIDs(current)
+		Expect(newPersisted).To(BeEmpty())
+	})
+
+	It("Test 3: fresh install — no persisted UIDs, current CRs only", func() {
+		var persisted []string // nil
+		current := map[string]string{"loki": "loki-ds", "prometheus": "mimir-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs).To(HaveKey("mimir-ds"))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+			makeDS("mimir-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}, "mimir-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(0))
+
+		newPersisted := updatePersistedUIDs(current)
+		Expect(newPersisted).To(ContainElements("loki-ds", "mimir-ds"))
+	})
+
+	It("Test 4: stale UIDs expire after one cycle", func() {
+		By("Cycle 1: mimir deleted, persisted still has it")
+		persisted1 := []string{"loki-ds", "mimir-ds"}
+		current1 := map[string]string{"loki": "loki-ds"}
+		newPersisted := updatePersistedUIDs(current1)
+		Expect(newPersisted).To(ConsistOf("loki-ds"))
+
+		By("Cycle 2: mimir no longer in persisted")
+		knownBaseUIDs2 := buildKnownBaseUIDs(current1, newPersisted)
+		Expect(knownBaseUIDs2).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs2).NotTo(HaveKey("mimir-ds"))
+
+		_ = persisted1 // suppress unused
+	})
+
+	It("Test 5: admin datasource still protected with merged knownBaseUIDs", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+			makeDS("mimir-ds-tenant-a"),
+			makeDS("custom-prometheus-tenant-a"), // admin-created
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("mimir-ds-tenant-a"),
+			"should delete mimir orphan but NOT admin-created datasource")
+		Expect(mock.deletedUIDs[2]).NotTo(ContainElement("custom-prometheus-tenant-a"),
+			"Bug 27 protection: admin-created datasource must be preserved")
+		Expect(mock.deleteCallCount).To(Equal(1))
+	})
+
+	It("Test 6: multiple CRs deleted simultaneously across multiple orgs", func() {
+		persisted := []string{"loki-ds", "mimir-ds", "tempo-ds"}
+		current := map[string]string{}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"), makeDS("mimir-ds-tenant-a"), makeDS("tempo-ds-tenant-a"),
+		}
+		mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-b"), makeDS("mimir-ds-tenant-b"), makeDS("tempo-ds-tenant-b"),
+		}
+		expected := map[int64]map[string]struct{}{2: {}, 3: {}}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(6))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("loki-ds-tenant-a", "mimir-ds-tenant-a", "tempo-ds-tenant-a"))
+		Expect(mock.deletedUIDs[3]).To(ConsistOf("loki-ds-tenant-b", "mimir-ds-tenant-b", "tempo-ds-tenant-b"))
+	})
+
+	It("Test 7: deleted CR re-created — UID in both persisted and current", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds", "prometheus": "mimir-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveLen(2))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"), makeDS("mimir-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}, "mimir-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(0))
+
+		newPersisted := updatePersistedUIDs(current)
+		Expect(newPersisted).To(ContainElements("loki-ds", "mimir-ds"))
+	})
+
+	It("Test 8: new CR added — appears in current but not persisted", func() {
+		persisted := []string{"loki-ds"}
+		current := map[string]string{"loki": "loki-ds", "tempo": "tempo-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs).To(HaveKey("tempo-ds"))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"), makeDS("tempo-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}, "tempo-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(0))
+
+		newPersisted := updatePersistedUIDs(current)
+		Expect(newPersisted).To(ContainElements("loki-ds", "tempo-ds"))
+	})
+
+	It("Test 9: multi-org cleanup with persisted UIDs", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+			extv1alpha1.NewTenantOrgStatus("tenant-c", 4, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"), makeDS("mimir-ds-tenant-a"),
+		}
+		mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-b"), makeDS("mimir-ds-tenant-b"),
+		}
+		mock.datasourcesByOrg[4] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-c"), makeDS("mimir-ds-tenant-c"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}},
+			3: {"loki-ds-tenant-b": {}},
+			4: {"loki-ds-tenant-c": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(3))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("mimir-ds-tenant-a"))
+		Expect(mock.deletedUIDs[3]).To(ConsistOf("mimir-ds-tenant-b"))
+		Expect(mock.deletedUIDs[4]).To(ConsistOf("mimir-ds-tenant-c"))
+	})
+
+	It("Test 10: persisted list with duplicate UIDs handled correctly", func() {
+		persisted := []string{"loki-ds", "loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveLen(2), "duplicates should be deduped into a set")
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs).To(HaveKey("mimir-ds"))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-dev"), makeDS("mimir-ds-dev"),
+		}
+		expected := map[int64]map[string]struct{}{2: {"loki-ds-dev": {}}}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(1))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("mimir-ds-dev"))
+	})
+
+	It("Test 11: crash recovery — cleanup idempotent on re-reconcile", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(0), "nothing to delete — idempotent")
+	})
+
+	It("Test 12: status update failure — persisted UIDs from last success still work", func() {
+		persisted := []string{"loki-ds", "mimir-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+			makeDS("mimir-ds-tenant-a"),
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(1))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("mimir-ds-tenant-a"),
+			"eventually consistent: delayed cleanup works")
+	})
+
+	It("Test 13: CR base UID renamed — old copies cleaned up", func() {
+		persisted := []string{"loki-ds"}
+		current := map[string]string{"loki": "loki-ds-v2"} // renamed
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds-v2"))
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),    // old
+			makeDS("loki-ds-v2-tenant-a"), // new
+		}
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-v2-tenant-a": {}},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(1))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("loki-ds-tenant-a"),
+			"old UID copies should be deleted")
+	})
+
+	It("Test 14: CR base UID renamed — old UID expires after one cycle", func() {
+		// Second cycle after rename — old UID should be gone from persisted
+		persisted := []string{"loki-ds-v2"} // only new UID persisted
+		current := map[string]string{"loki": "loki-ds-v2"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+		Expect(knownBaseUIDs).To(HaveLen(1))
+		Expect(knownBaseUIDs).To(HaveKey("loki-ds-v2"))
+		Expect(knownBaseUIDs).NotTo(HaveKey("loki-ds"), "old UID should have expired")
+	})
+
+	It("Test 15: multiple Grafana CRs — independent persisted UIDs", func() {
+		persisted1 := []string{"loki-ds", "mimir-ds"}
+		current1 := map[string]string{"loki": "loki-ds"}
+
+		persisted2 := []string{"tempo-ds"}
+		current2 := map[string]string{"tempo": "tempo-ds"}
+
+		By("Reconcile for CR1: mimir deleted")
+		knownBaseUIDs1 := buildKnownBaseUIDs(current1, persisted1)
+		mock1 := newDatasourceMockClient()
+		r1 := &DatasourcesReconciler{apiClient: mock1}
+		orgs1 := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock1.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"), makeDS("mimir-ds-tenant-a"),
+		}
+		expected1 := map[int64]map[string]struct{}{2: {"loki-ds-tenant-a": {}}}
+
+		r1.cleanupOrphanDatasources(ctx, orgs1, expected1, knownBaseUIDs1)
+		Expect(mock1.deleteCallCount).To(Equal(1))
+		Expect(mock1.deletedUIDs[2]).To(ConsistOf("mimir-ds-tenant-a"))
+
+		By("Reconcile for CR2: no changes")
+		knownBaseUIDs2 := buildKnownBaseUIDs(current2, persisted2)
+		mock2 := newDatasourceMockClient()
+		r2 := &DatasourcesReconciler{apiClient: mock2}
+		orgs2 := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock2.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("tempo-ds-tenant-a"),
+		}
+		expected2 := map[int64]map[string]struct{}{2: {"tempo-ds-tenant-a": {}}}
+
+		r2.cleanupOrphanDatasources(ctx, orgs2, expected2, knownBaseUIDs2)
+		Expect(mock2.deleteCallCount).To(Equal(0), "CR2 is independent — no deletions")
+	})
+
+	It("Test 16: annotation change — tenant removed from allow-list", func() {
+		persisted := []string{"loki-ds"}
+		current := map[string]string{"loki": "loki-ds"}
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+		}
+		mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-b"), // leftover from before annotation change
+		}
+		// tenant-b excluded by annotation — empty expected
+		expected := map[int64]map[string]struct{}{
+			2: {"loki-ds-tenant-a": {}},
+			3: {},
+		}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(1))
+		Expect(mock.deletedUIDs[3]).To(ConsistOf("loki-ds-tenant-b"))
+	})
+
+	It("Test 17: disabled annotation — all tenant copies cleaned up", func() {
+		persisted := []string{"loki-ds"}
+		current := map[string]string{"loki": "loki-ds"} // CR still discovered
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-a"),
+		}
+		mock.datasourcesByOrg[3] = []*api.GrafanaDataSource{
+			makeDS("loki-ds-tenant-b"),
+		}
+		expected := map[int64]map[string]struct{}{2: {}, 3: {}}
+
+		r.cleanupOrphanDatasources(ctx, orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(2))
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("loki-ds-tenant-a"))
+		Expect(mock.deletedUIDs[3]).To(ConsistOf("loki-ds-tenant-b"))
+	})
+})
+
+var _ = Describe("Bug 40 regression guard", Label("reconciler"), Label("datasources"), Label("expected-failure"), func() {
+	It("Bug 40 FIX: deleted CR datasources must be cleaned up via persisted UIDs", func() {
+		mock := newDatasourceMockClient()
+		r := &DatasourcesReconciler{apiClient: mock}
+
+		persisted := []string{"mimir-ds"}
+		current := map[string]string{} // no CRs
+
+		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
+
+		orgs := []*extv1alpha1.TenantOrg{
+			extv1alpha1.NewTenantOrgStatus("dev", 2, extv1alpha1.TenantOrgStatusActive),
+		}
+		mock.datasourcesByOrg[2] = []*api.GrafanaDataSource{
+			{UID: "mimir-ds-dev"},
+		}
+		expected := map[int64]map[string]struct{}{2: {}}
+
+		r.cleanupOrphanDatasources(context.TODO(), orgs, expected, knownBaseUIDs)
+
+		Expect(mock.deleteCallCount).To(Equal(1),
+			"Bug 40 FIXED: deleted CR's datasources should be cleaned up via persisted UIDs")
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("mimir-ds-dev"))
+	})
+})

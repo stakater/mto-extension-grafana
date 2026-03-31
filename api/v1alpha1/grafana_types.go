@@ -279,6 +279,8 @@ type GrafanaStatus struct {
 	//
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	TenantStatus TenantStatus `json:"tenantStatus,omitempty"`
+	// +optional
+	ManagedDatasourceBaseUIDs []string `json:"managedDatasourceBaseUIDs,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

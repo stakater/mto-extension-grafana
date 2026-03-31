@@ -153,14 +153,23 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		orgLog.Info("finished tenant datasource sync")
 	}
 
-	// Build set of known base UIDs for precise orphan cleanup (Bug 27 fix)
-	knownBaseUIDs := make(map[string]struct{}, len(vars.Datasources))
+	// Merge current + previously persisted base UIDs for orphan cleanup
+	knownBaseUIDs := make(map[string]struct{}, len(vars.Datasources)+len(cr.Status.ManagedDatasourceBaseUIDs))
 	for _, baseUID := range vars.Datasources {
 		knownBaseUIDs[baseUID] = struct{}{}
 	}
+	for _, prevUID := range cr.Status.ManagedDatasourceBaseUIDs {
+		knownBaseUIDs[prevUID] = struct{}{}
+	}
 
-	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
 	r.cleanupOrphanDatasources(ctx, vars.Organisations, expectedUIDs, knownBaseUIDs)
+
+	// Persist current UIDs for next cycle
+	currentUIDs := make([]string, 0, len(vars.Datasources))
+	for _, uid := range vars.Datasources {
+		currentUIDs = append(currentUIDs, uid)
+	}
+	cr.Status.ManagedDatasourceBaseUIDs = currentUIDs
 
 	log.V(1).Info("reconciliation complete")
 	if len(errs) > 0 && len(errs) >= len(vars.Organisations) {

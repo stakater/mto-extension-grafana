@@ -364,6 +364,10 @@ spec:
                   - type
                   type: object
                 type: array
+              managedDatasourceBaseUIDs:
+                items:
+                  type: string
+                type: array
               observedGeneration:
                 description: |-
                   ObservedGeneration is the most recent generation observed for this Grafana Extension.

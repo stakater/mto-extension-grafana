@@ -186,6 +186,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.TenantStatus = desired.Status.TenantStatus
 		latest.Status.ObservedGeneration = desired.Status.ObservedGeneration
 		latest.Status.Phase = desired.Status.Phase
+		latest.Status.ManagedDatasourceBaseUIDs = desired.Status.ManagedDatasourceBaseUIDs
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err

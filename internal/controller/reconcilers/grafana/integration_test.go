@@ -147,8 +147,8 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 
 			By("simulating Datasources stage populating vars.Datasources")
 			vars.Datasources = map[string]string{
-				"prometheus": "prom-uid-123",
-				"loki":       "loki-uid-456",
+				"prom-uid-123": "prometheus",
+				"loki-uid-456": "loki",
 			}
 
 			By("simulating Dashboards stage populating vars.Dashboards")
@@ -177,8 +177,8 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 			Expect(vars.TenantLastSync).To(HaveKey("team-beta"))
 
 			Expect(vars.Datasources).To(HaveLen(2))
-			Expect(vars.Datasources["prometheus"]).To(Equal("prom-uid-123"))
-			Expect(vars.Datasources["loki"]).To(Equal("loki-uid-456"))
+			Expect(vars.Datasources["prom-uid-123"]).To(Equal("prometheus"))
+			Expect(vars.Datasources["loki-uid-456"]).To(Equal("loki"))
 
 			Expect(vars.Dashboards).To(HaveLen(2))
 			Expect(vars.Dashboards["overview"]).To(Equal("dash-uid-001"))

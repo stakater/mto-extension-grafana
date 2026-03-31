@@ -219,9 +219,9 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 		ctrlReq := ctrl.Request{}
 		vars := &extv1alpha1.OperatorReconcileVars{
 			Datasources: map[string]string{
-				"prometheus": "mimir-uid",
-				"loki":       "loki-uid",
-				"tempo":      "tempo-uid",
+				"mimir-uid": "prometheus",
+				"loki-uid":  "loki",
+				"tempo-uid": "tempo",
 			},
 			Organisations: []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("mytenant", 2, extv1alpha1.TenantOrgStatusActive),
@@ -1511,7 +1511,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 
 func buildKnownBaseUIDs(currentDatasources map[string]string, persistedUIDs []string) map[string]struct{} {
 	result := make(map[string]struct{}, len(currentDatasources)+len(persistedUIDs))
-	for _, baseUID := range currentDatasources {
+	for baseUID := range currentDatasources {
 		result[baseUID] = struct{}{}
 	}
 	for _, prevUID := range persistedUIDs {
@@ -1522,8 +1522,8 @@ func buildKnownBaseUIDs(currentDatasources map[string]string, persistedUIDs []st
 
 func updatePersistedUIDs(currentDatasources map[string]string) []string {
 	uids := make([]string, 0, len(currentDatasources))
-	for _, uid := range currentDatasources {
-		uids = append(uids, uid)
+	for baseUID := range currentDatasources {
+		uids = append(uids, baseUID)
 	}
 	return uids
 }
@@ -1547,7 +1547,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 1: single CR deleted — persisted UID enables cleanup", func() {
 		persisted := []string{"loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
@@ -1601,7 +1601,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 3: fresh install — no persisted UIDs, current CRs only", func() {
 		var persisted []string // nil
-		current := map[string]string{"loki": "loki-ds", "prometheus": "mimir-ds"}
+		current := map[string]string{"loki-ds": "loki", "mimir-ds": "prometheus"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
@@ -1629,7 +1629,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 	It("Test 4: stale UIDs expire after one cycle", func() {
 		By("Cycle 1: mimir deleted, persisted still has it")
 		persisted1 := []string{"loki-ds", "mimir-ds"}
-		current1 := map[string]string{"loki": "loki-ds"}
+		current1 := map[string]string{"loki-ds": "loki"}
 		newPersisted := updatePersistedUIDs(current1)
 		Expect(newPersisted).To(ConsistOf("loki-ds"))
 
@@ -1643,7 +1643,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 5: admin datasource still protected with merged knownBaseUIDs", func() {
 		persisted := []string{"loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 
@@ -1695,7 +1695,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 7: deleted CR re-created — UID in both persisted and current", func() {
 		persisted := []string{"loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds", "prometheus": "mimir-ds"}
+		current := map[string]string{"loki-ds": "loki", "mimir-ds": "prometheus"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveLen(2))
@@ -1720,7 +1720,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 8: new CR added — appears in current but not persisted", func() {
 		persisted := []string{"loki-ds"}
-		current := map[string]string{"loki": "loki-ds", "tempo": "tempo-ds"}
+		current := map[string]string{"loki-ds": "loki", "tempo-ds": "tempo"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
@@ -1746,7 +1746,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 9: multi-org cleanup with persisted UIDs", func() {
 		persisted := []string{"loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 
@@ -1780,7 +1780,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 10: persisted list with duplicate UIDs handled correctly", func() {
 		persisted := []string{"loki-ds", "loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveLen(2), "duplicates should be deduped into a set")
@@ -1803,7 +1803,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 11: crash recovery — cleanup idempotent on re-reconcile", func() {
 		persisted := []string{"loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 
@@ -1824,7 +1824,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 12: status update failure — persisted UIDs from last success still work", func() {
 		persisted := []string{"loki-ds", "mimir-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 
@@ -1848,7 +1848,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 13: CR base UID renamed — old copies cleaned up", func() {
 		persisted := []string{"loki-ds"}
-		current := map[string]string{"loki": "loki-ds-v2"} // renamed
+		current := map[string]string{"loki-ds-v2": "loki"} // renamed
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveKey("loki-ds"))
@@ -1875,7 +1875,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 	It("Test 14: CR base UID renamed — old UID expires after one cycle", func() {
 		// Second cycle after rename — old UID should be gone from persisted
 		persisted := []string{"loki-ds-v2"} // only new UID persisted
-		current := map[string]string{"loki": "loki-ds-v2"}
+		current := map[string]string{"loki-ds-v2": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 		Expect(knownBaseUIDs).To(HaveLen(1))
@@ -1885,10 +1885,10 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 15: multiple Grafana CRs — independent persisted UIDs", func() {
 		persisted1 := []string{"loki-ds", "mimir-ds"}
-		current1 := map[string]string{"loki": "loki-ds"}
+		current1 := map[string]string{"loki-ds": "loki"}
 
 		persisted2 := []string{"tempo-ds"}
-		current2 := map[string]string{"tempo": "tempo-ds"}
+		current2 := map[string]string{"tempo-ds": "tempo"}
 
 		By("Reconcile for CR1: mimir deleted")
 		knownBaseUIDs1 := buildKnownBaseUIDs(current1, persisted1)
@@ -1924,7 +1924,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 16: annotation change — tenant removed from allow-list", func() {
 		persisted := []string{"loki-ds"}
-		current := map[string]string{"loki": "loki-ds"}
+		current := map[string]string{"loki-ds": "loki"}
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 
@@ -1952,7 +1952,7 @@ var _ = Describe("Bug 40: persisted base UID merge for CR deletion cleanup", Lab
 
 	It("Test 17: disabled annotation — all tenant copies cleaned up", func() {
 		persisted := []string{"loki-ds"}
-		current := map[string]string{"loki": "loki-ds"} // CR still discovered
+		current := map[string]string{"loki-ds": "loki"} // CR still discovered
 
 		knownBaseUIDs := buildKnownBaseUIDs(current, persisted)
 

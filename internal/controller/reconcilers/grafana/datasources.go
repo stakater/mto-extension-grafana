@@ -69,12 +69,15 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		"count", len(datasources),
 		"namespace", cr.Spec.Server.Namespace)
 
-	// Expose base UIDs by type into vars.Datasources
 	vars.Datasources = map[string]string{}
 	for _, source := range datasources {
 		baseType := source.Spec.Datasource.Type
 		baseUID := source.Spec.Datasource.UID
-		vars.Datasources[baseType] = baseUID
+		if baseUID == "" {
+			log.Info("skipping datasource with empty UID", "type", baseType, "name", source.Name)
+			continue
+		}
+		vars.Datasources[baseUID] = baseType
 		log.V(1).Info("base datasource discovered", "type", baseType, "uid", baseUID, "name", source.Name)
 	}
 
@@ -155,7 +158,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 
 	// Merge current + previously persisted base UIDs for orphan cleanup
 	knownBaseUIDs := make(map[string]struct{}, len(vars.Datasources)+len(cr.Status.ManagedDatasourceBaseUIDs))
-	for _, baseUID := range vars.Datasources {
+	for baseUID := range vars.Datasources {
 		knownBaseUIDs[baseUID] = struct{}{}
 	}
 	for _, prevUID := range cr.Status.ManagedDatasourceBaseUIDs {
@@ -166,8 +169,8 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 
 	// Persist current UIDs for next cycle
 	currentUIDs := make([]string, 0, len(vars.Datasources))
-	for _, uid := range vars.Datasources {
-		currentUIDs = append(currentUIDs, uid)
+	for baseUID := range vars.Datasources {
+		currentUIDs = append(currentUIDs, baseUID)
 	}
 	cr.Status.ManagedDatasourceBaseUIDs = currentUIDs
 

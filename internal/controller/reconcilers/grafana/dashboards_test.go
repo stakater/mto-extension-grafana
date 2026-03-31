@@ -106,9 +106,9 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		ctrlReq := ctrl.Request{}
 		vars := &extv1alpha1.OperatorReconcileVars{
 			Datasources: map[string]string{
-				"prometheus": "mimir-uid",
-				"loki":       "loki-uid",
-				"tempo":      "tempo-uid",
+				"mimir-uid": "prometheus",
+				"loki-uid":  "loki",
+				"tempo-uid": "tempo",
 			},
 			Organisations: []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("mytenant", 2, extv1alpha1.TenantOrgStatusActive),
@@ -537,9 +537,9 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 			vars = &extv1alpha1.OperatorReconcileVars{
 				Datasources: map[string]string{
-					"prometheus": "mimir-uid",
-					"loki":       "loki-uid",
-					"tempo":      "tempo-uid",
+					"mimir-uid": "prometheus",
+					"loki-uid":  "loki",
+					"tempo-uid": "tempo",
 				},
 			}
 		})
@@ -1192,7 +1192,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			ctx = context.TODO()
 			vars = &extv1alpha1.OperatorReconcileVars{
 				Datasources: map[string]string{
-					"prometheus": "mimir-uid",
+					"mimir-uid": "prometheus",
 				},
 			}
 			org = extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
@@ -1432,7 +1432,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			root, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
-			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{"loki": "new-uid"}}
+			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{"new-uid": "loki"}}
 
 			err = r.changeTenant(root, source, vars)
 			Expect(err).NotTo(HaveOccurred())
@@ -1448,18 +1448,70 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(targetUID).To(Equal("new-uid"), "Bug 19 fixed: targets[*].datasource.uid should be replaced")
 		})
 
-		// Bug 20: vars.Datasources is keyed by datasource type, so if two CRs share the same type
-		// (e.g., two prometheus datasources), only the last one written to the map survives.
-		// After fix, the map key should distinguish between datasources of the same type.
-		It("Bug 20: should overwrite datasource UID when multiple CRs share the same type (known limitation)", func() {
-			// If we had two prometheus datasources: prom-metrics (uid: metrics-uid) and prom-infra (uid: infra-uid)
-			// The map only keeps one
+		It("should support multiple datasources of the same type in the map", func() {
 			dsMap := map[string]string{}
-			dsMap["prometheus"] = "metrics-uid"
-			dsMap["prometheus"] = "infra-uid" // overwrites
+			dsMap["metrics-uid"] = "prometheus"
+			dsMap["infra-uid"] = "prometheus"
 
-			Expect(dsMap["prometheus"]).To(Equal("infra-uid"), "Bug 20: last write wins, metrics-uid is lost")
-			Expect(dsMap).To(HaveLen(1), "Bug 20: only one entry per type, can't have two prometheus datasources")
+			Expect(dsMap).To(HaveLen(2), "both prometheus datasources retained")
+			Expect(dsMap["metrics-uid"]).To(Equal("prometheus"))
+			Expect(dsMap["infra-uid"]).To(Equal("prometheus"))
+		})
+
+		It("should keep UID when panel references a known base UID and multiple DS share the type", func() {
+			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
+			multiVars := &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{
+					"prom-metrics": "prometheus",
+					"prom-infra":   "prometheus",
+				},
+			}
+			jsonStr := `{"panels":[{"datasource":{"type":"prometheus","uid":"prom-metrics"}}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, multiVars)
+			Expect(err).NotTo(HaveOccurred())
+
+			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(uid[0].MustString()).To(Equal("prom-metrics"), "known UID should be preserved")
+		})
+
+		It("should leave UID untouched when panel has unknown UID and multiple DS share the type", func() {
+			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
+			multiVars := &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{
+					"prom-metrics": "prometheus",
+					"prom-infra":   "prometheus",
+				},
+			}
+			jsonStr := `{"panels":[{"datasource":{"type":"prometheus","uid":"imported-uid"}}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, multiVars)
+			Expect(err).NotTo(HaveOccurred())
+
+			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(uid[0].MustString()).To(Equal("imported-uid"), "ambiguous type should not replace UID")
+		})
+
+		It("should replace UID when single DS of type and panel has unknown UID", func() {
+			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
+			singleVars := &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{
+					"mimir-uid": "prometheus",
+				},
+			}
+			jsonStr := `{"panels":[{"datasource":{"type":"prometheus","uid":"old-unknown"}}]}`
+			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).NotTo(HaveOccurred())
+
+			err = r.changeTenant(jsonRoot, source, singleVars)
+			Expect(err).NotTo(HaveOccurred())
+
+			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
+			Expect(uid[0].MustString()).To(Equal("mimir-uid"))
 		})
 
 		// Bug 21: The UID capture from Grafana response is deeply embedded in

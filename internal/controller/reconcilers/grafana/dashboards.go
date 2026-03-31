@@ -484,9 +484,8 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 	return nil
 }
 
-// replaceDatasourceRef replaces the datasource UID in a node's "datasource" field
-// if the datasource type is found in vars.Datasources. Skips string-format refs
-// (legacy "-- Grafana --", variable "${DS_...}" references, etc).
+// replaceDatasourceRef replaces the datasource UID in a node's "datasource" field.
+// Skips string-format refs ("-- Grafana --", "${DS_...}", etc).
 func (r *DashboardsReconciler) replaceDatasourceRef(node *ajson.Node, vars *extv1alpha1.OperatorReconcileVars) error {
 	if !node.HasKey("datasource") {
 		return nil
@@ -510,13 +509,33 @@ func (r *DashboardsReconciler) replaceDatasourceRef(node *ajson.Node, vars *extv
 	if err != nil {
 		return nil
 	}
-	newUID, ok := vars.Datasources[typeStr]
-	if !ok {
+	uidNode, err := ds.GetKey("uid")
+	if err != nil {
 		return nil
 	}
+	uidStr, err := uidNode.GetString()
+	if err != nil {
+		return nil
+	}
+
+	if _, ok := vars.Datasources[uidStr]; ok {
+		return nil
+	}
+
+	var candidates []string
+	for uid, dsType := range vars.Datasources {
+		if dsType == typeStr {
+			candidates = append(candidates, uid)
+		}
+	}
+
+	if len(candidates) != 1 {
+		return nil
+	}
+
 	return ds.SetObject(map[string]*ajson.Node{
 		"type": ajson.StringNode("", typeStr),
-		"uid":  ajson.StringNode("", newUID),
+		"uid":  ajson.StringNode("", candidates[0]),
 	})
 }
 

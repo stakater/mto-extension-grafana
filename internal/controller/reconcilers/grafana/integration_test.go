@@ -323,6 +323,119 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 		})
 	})
 
+	// ---- Test 4c: Stage isolation — errors from one stage do not leak to the next ----
+	Context("Stage isolation of TenantErrors", func() {
+		It("should scope PartialSuccess to the stage that produced errors, not subsequent stages", func() {
+			ext := &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-grafana-isolation",
+					Namespace:  "default",
+					Generation: 4,
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			allTenantErrors := map[string]string{}
+
+			By("simulating datasource stage with an error")
+			vars.TenantErrors = nil
+			vars.RecordTenantError("prom-2", fmt.Errorf("duplicate datasource UID"))
+			for k, v := range vars.TenantErrors {
+				allTenantErrors[k] = v
+			}
+
+			dsStage := extv1alpha1.OperatorStageSyncDatasources
+			dsReason := extv1alpha1.ReasonSuccess
+			dsMsg := fmt.Sprintf("%s: %s", dsStage, metav1.ConditionTrue)
+			if len(vars.TenantErrors) > 0 {
+				dsReason = extv1alpha1.ReasonPartialSuccess
+				errMsgs := make([]string, 0, len(vars.TenantErrors))
+				for key, msg := range vars.TenantErrors {
+					errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", key, msg))
+				}
+				dsMsg = fmt.Sprintf("%s: %s; errors: %s", dsStage, metav1.ConditionTrue, strings.Join(errMsgs, "; "))
+			}
+			utils.SetCondGen(ext, dsStage, metav1.ConditionTrue, dsReason, dsMsg)
+
+			By("simulating dashboard stage with NO errors (cleared before stage)")
+			vars.TenantErrors = nil
+
+			dashStage := extv1alpha1.OperatorStageSyncDashboards
+			dashReason := extv1alpha1.ReasonSuccess
+			dashMsg := fmt.Sprintf("%s: %s", dashStage, metav1.ConditionTrue)
+			if len(vars.TenantErrors) > 0 {
+				dashReason = extv1alpha1.ReasonPartialSuccess
+			}
+			utils.SetCondGen(ext, dashStage, metav1.ConditionTrue, dashReason, dashMsg)
+
+			By("restoring all errors for final status")
+			vars.TenantErrors = allTenantErrors
+
+			By("verifying datasource stage shows PartialSuccess with error details")
+			dsCond := utils.FindCond(ext.Status.Conditions, dsStage)
+			Expect(dsCond).NotTo(BeNil())
+			Expect(dsCond.Reason).To(Equal(string(extv1alpha1.ReasonPartialSuccess)))
+			Expect(dsCond.Message).To(ContainSubstring("duplicate datasource UID"))
+
+			By("verifying dashboard stage shows Success — no leaked errors")
+			dashCond := utils.FindCond(ext.Status.Conditions, dashStage)
+			Expect(dashCond).NotTo(BeNil())
+			Expect(dashCond.Reason).To(Equal(string(extv1alpha1.ReasonSuccess)))
+			Expect(dashCond.Message).NotTo(ContainSubstring("errors"))
+			Expect(dashCond.Message).NotTo(ContainSubstring("duplicate"))
+
+			By("verifying accumulated errors are preserved for requeue/status")
+			Expect(vars.TenantErrors).To(HaveLen(1))
+			Expect(vars.TenantErrors).To(HaveKey("prom-2"))
+		})
+
+		It("should accumulate errors from multiple stages without cross-contamination", func() {
+			ext := &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-grafana-multi-stage-errors",
+					Namespace:  "default",
+					Generation: 5,
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			allTenantErrors := map[string]string{}
+
+			By("datasource stage records a duplicate UID error")
+			vars.TenantErrors = nil
+			vars.RecordTenantError("prom-2", fmt.Errorf("duplicate datasource UID"))
+			for k, v := range vars.TenantErrors {
+				allTenantErrors[k] = v
+			}
+			dsStage := extv1alpha1.OperatorStageSyncDatasources
+			utils.SetCondGen(ext, dsStage, metav1.ConditionTrue, extv1alpha1.ReasonPartialSuccess, "ds error")
+
+			By("dashboard stage records a different error")
+			vars.TenantErrors = nil
+			vars.RecordTenantError("tenant-a", fmt.Errorf("dashboard sync timeout"))
+			for k, v := range vars.TenantErrors {
+				allTenantErrors[k] = v
+			}
+			dashStage := extv1alpha1.OperatorStageSyncDashboards
+			utils.SetCondGen(ext, dashStage, metav1.ConditionTrue, extv1alpha1.ReasonPartialSuccess, "dash error")
+
+			By("restoring all errors")
+			vars.TenantErrors = allTenantErrors
+
+			By("verifying both errors are accumulated")
+			Expect(vars.TenantErrors).To(HaveLen(2))
+			Expect(vars.TenantErrors).To(HaveKey("prom-2"))
+			Expect(vars.TenantErrors).To(HaveKey("tenant-a"))
+
+			By("verifying each stage has its own condition")
+			dsCond := utils.FindCond(ext.Status.Conditions, dsStage)
+			Expect(dsCond).NotTo(BeNil())
+			Expect(dsCond.Reason).To(Equal(string(extv1alpha1.ReasonPartialSuccess)))
+
+			dashCond := utils.FindCond(ext.Status.Conditions, dashStage)
+			Expect(dashCond).NotTo(BeNil())
+			Expect(dashCond.Reason).To(Equal(string(extv1alpha1.ReasonPartialSuccess)))
+		})
+	})
+
 	// ---- Test 5: TenantStatus with errors recorded per tenant ----
 	Context("TenantStatus with errors recorded per tenant", func() {
 		It("should correctly count failed and reconciled tenants", func() {

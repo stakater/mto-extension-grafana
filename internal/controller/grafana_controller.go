@@ -100,6 +100,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	vars := &extv1alpha1.OperatorReconcileVars{}
+	allTenantErrors := map[string]string{}
 	stages := GetInstallationStages()
 	for _, stage := range stages {
 		log.V(1).Info("setting conditions for stage", "stage", stage)
@@ -111,11 +112,21 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			continue
 		}
 
+		// Clear TenantErrors so each stage only sees its own errors
+		vars.TenantErrors = nil
+
 		log.V(1).Info("running stage", "stage", stage)
 		stageStatus, err := reconciler.Reconcile(ctx, ext, vars, r.Scheme, req)
+
+		// Accumulate this stage's errors into the global map
+		for k, v := range vars.TenantErrors {
+			allTenantErrors[k] = v
+		}
+
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
 			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
+			vars.TenantErrors = allTenantErrors
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
 			utils.RecomputeReadyInPlace(ext)
@@ -138,6 +149,8 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		}
 		utils.SetCondGen(ext, stage, stageStatus, reason, stageMsg)
 	}
+	// Restore all accumulated errors for final status computation and requeue check
+	vars.TenantErrors = allTenantErrors
 
 	if r.Recorder != nil {
 		r.Recorder.Event(ext, corev1.EventTypeNormal, "ReconcileSuccess", "All stages completed successfully")

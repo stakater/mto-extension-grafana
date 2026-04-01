@@ -64,30 +64,31 @@ var _ = Describe("Status reporting", Ordered, Label("e2e"), func() {
 	})
 
 	It("should report True status for all conditions when healthy", func() {
-		By("fetching the Grafana Extension CR status")
-		out, err := testutils.NewK8SCli().
-			Get("grafanas.telemetry.tenantoperator.stakater.com", extName).
-			InNamespace(extNamespace).
-			Do()
-		Expect(err).NotTo(HaveOccurred())
+		By("waiting for all conditions to become True")
+		Eventually(func(g Gomega) {
+			out, err := testutils.NewK8SCli().
+				Get("grafanas.telemetry.tenantoperator.stakater.com", extName).
+				InNamespace(extNamespace).
+				Do()
+			g.Expect(err).NotTo(HaveOccurred())
 
-		var cr map[string]any
-		Expect(json.Unmarshal(out.Bytes(), &cr)).To(Succeed())
+			var cr map[string]any
+			g.Expect(json.Unmarshal(out.Bytes(), &cr)).To(Succeed())
 
-		status, ok := cr["status"].(map[string]any)
-		Expect(ok).To(BeTrue(), "CR should have a status field")
+			status, ok := cr["status"].(map[string]any)
+			g.Expect(ok).To(BeTrue(), "CR should have a status field")
 
-		conditions, ok := status["conditions"].([]any)
-		Expect(ok).To(BeTrue(), "status should have a conditions array")
+			conditions, ok := status["conditions"].([]any)
+			g.Expect(ok).To(BeTrue(), "status should have a conditions array")
 
-		By("verifying each condition has status True")
-		for _, c := range conditions {
-			cond := c.(map[string]any)
-			condType := cond["type"].(string)
-			condStatus, _ := cond["status"].(string)
-			Expect(condStatus).To(Equal("True"),
-				"condition %q should have status True, got %q", condType, condStatus)
-		}
+			for _, c := range conditions {
+				cond := c.(map[string]any)
+				condType := cond["type"].(string)
+				condStatus, _ := cond["status"].(string)
+				g.Expect(condStatus).To(Equal("True"),
+					"condition %q should have status True, got %q", condType, condStatus)
+			}
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 
 	// This test requires the operator to be deployed with EventRecorder support (Bug 36 fix).

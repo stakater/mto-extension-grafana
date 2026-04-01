@@ -69,55 +69,10 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		"count", len(datasources),
 		"namespace", cr.Spec.Server.Namespace)
 
-	// Detect duplicate UIDs and names — keep the oldest CR (by CreationTimestamp), skip newer duplicates
-	type seenEntry struct {
-		crName    string
-		createdAt metav1.Time
-	}
-	vars.Datasources = map[string]string{}
-	seenUIDs := map[string]seenEntry{}  // baseUID -> oldest CR
-	seenNames := map[string]seenEntry{} // datasource name -> oldest CR
-	skippedCRs := map[string]struct{}{}
-	for _, source := range datasources {
-		baseUID := source.Spec.Datasource.UID
-		if baseUID == "" {
-			continue
-		}
-		if existing, ok := seenUIDs[baseUID]; ok {
-			// Keep the older CR, skip the newer one
-			older, newer := existing.crName, source.Name
-			if source.CreationTimestamp.Before(&existing.createdAt) {
-				older, newer = source.Name, existing.crName
-				seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
-			}
-			skippedCRs[newer] = struct{}{}
-			dupErr := fmt.Errorf("duplicate datasource UID %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", baseUID, newer, older)
-			log.Error(dupErr, "duplicate datasource UID detected")
-			vars.RecordTenantError(newer, dupErr)
-		} else {
-			seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
-		}
-		dsName := source.Spec.Datasource.Name
-		if dsName != "" {
-			if existing, ok := seenNames[dsName]; ok {
-				older, newer := existing.crName, source.Name
-				if source.CreationTimestamp.Before(&existing.createdAt) {
-					older, newer = source.Name, existing.crName
-					seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
-				}
-				if _, alreadySkipped := skippedCRs[newer]; !alreadySkipped {
-					skippedCRs[newer] = struct{}{}
-					dupErr := fmt.Errorf("duplicate datasource name %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", dsName, newer, older)
-					log.Error(dupErr, "duplicate datasource name detected")
-					vars.RecordTenantError(newer, dupErr)
-				}
-			} else {
-				seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
-			}
-		}
-	}
+	skippedCRs := detectDuplicateDatasources(ctx, datasources, vars)
 
-	var validDatasources []*grafanav1beta1.GrafanaDatasource
+	vars.Datasources = map[string]string{}
+	validDatasources := make([]*grafanav1beta1.GrafanaDatasource, 0, len(datasources))
 	for _, source := range datasources {
 		baseType := source.Spec.Datasource.Type
 		baseUID := source.Spec.Datasource.UID
@@ -142,28 +97,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 	log.Info("synchronizing datasources per organisation", "orgCount", len(vars.Organisations))
 
-	// Build protection set from ALL eligible CRs (regardless of sync status)
-	// so orphan cleanup won't delete tenant datasources whose base CR exists
-	// but is temporarily unhealthy (DatasourceSynchronized != True).
-	eligible, eligibleErr := r.getEligibleDatasources(ctx, cr)
-	if eligibleErr != nil {
-		log.Error(eligibleErr, "failed to list eligible datasources for orphan protection; orphan cleanup will use synced set only")
-	}
-	protectedUIDs := map[int64]map[string]struct{}{}
-	for _, org := range vars.Organisations {
-		protectedUIDs[org.OrgID64] = map[string]struct{}{}
-		for _, source := range eligible {
-			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
-				continue
-			}
-			baseUID := source.Spec.Datasource.UID
-			if baseUID == "" {
-				continue
-			}
-			protectedUIDs[org.OrgID64][fmt.Sprintf("%s-%s", baseUID, org.Name)] = struct{}{}
-		}
-	}
-	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
+	protectedUIDs := r.buildDatasourceProtectedUIDs(ctx, cr, vars)
 
 	// Per org, per datasource — track expected UIDs for orphan cleanup
 	expectedUIDs := map[int64]map[string]struct{}{}
@@ -269,6 +203,90 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		return metav1.ConditionFalse, errors.Join(errs...)
 	}
 	return metav1.ConditionTrue, nil
+}
+
+// buildDatasourceProtectedUIDs builds a per-org set of datasource UIDs that must not be
+// deleted during orphan cleanup. Built from ALL eligible CRs (regardless of sync status)
+// so orphan cleanup won't delete tenant datasources whose base CR exists but is temporarily unhealthy.
+func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) map[int64]map[string]struct{} {
+	log := logf.FromContext(ctx).WithName("buildDatasourceProtectedUIDs")
+
+	eligible, eligibleErr := r.getEligibleDatasources(ctx, cr)
+	if eligibleErr != nil {
+		log.Error(eligibleErr, "failed to list eligible datasources for orphan protection; orphan cleanup will use synced set only")
+	}
+	protectedUIDs := map[int64]map[string]struct{}{}
+	for _, org := range vars.Organisations {
+		protectedUIDs[org.OrgID64] = map[string]struct{}{}
+		for _, source := range eligible {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				continue
+			}
+			baseUID := source.Spec.Datasource.UID
+			if baseUID == "" {
+				continue
+			}
+			protectedUIDs[org.OrgID64][fmt.Sprintf("%s-%s", baseUID, org.Name)] = struct{}{}
+		}
+	}
+	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
+	return protectedUIDs
+}
+
+// detectDuplicateDatasources finds datasources with duplicate UIDs or names,
+// keeps the oldest CR (by CreationTimestamp), and records errors for newer duplicates.
+// Returns a set of CR names that should be skipped during sync.
+func detectDuplicateDatasources(ctx context.Context, datasources []*grafanav1beta1.GrafanaDatasource, vars *extv1alpha1.OperatorReconcileVars) map[string]struct{} {
+	log := logf.FromContext(ctx).WithName("detectDuplicateDatasources")
+
+	type seenEntry struct {
+		crName    string
+		createdAt metav1.Time
+	}
+	seenUIDs := map[string]seenEntry{}  // baseUID -> oldest CR
+	seenNames := map[string]seenEntry{} // datasource name -> oldest CR
+	skippedCRs := map[string]struct{}{}
+
+	for _, source := range datasources {
+		baseUID := source.Spec.Datasource.UID
+		if baseUID == "" {
+			continue
+		}
+		if existing, ok := seenUIDs[baseUID]; ok {
+			older, newer := existing.crName, source.Name
+			if source.CreationTimestamp.Before(&existing.createdAt) {
+				older, newer = source.Name, existing.crName
+				seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+			}
+			skippedCRs[newer] = struct{}{}
+			dupErr := fmt.Errorf("duplicate datasource UID %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", baseUID, newer, older)
+			log.Error(dupErr, "duplicate datasource UID detected")
+			vars.RecordTenantError(newer, dupErr)
+		} else {
+			seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+		}
+
+		dsName := source.Spec.Datasource.Name
+		if dsName != "" {
+			if existing, ok := seenNames[dsName]; ok {
+				older, newer := existing.crName, source.Name
+				if source.CreationTimestamp.Before(&existing.createdAt) {
+					older, newer = source.Name, existing.crName
+					seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+				}
+				if _, alreadySkipped := skippedCRs[newer]; !alreadySkipped {
+					skippedCRs[newer] = struct{}{}
+					dupErr := fmt.Errorf("duplicate datasource name %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", dsName, newer, older)
+					log.Error(dupErr, "duplicate datasource name detected")
+					vars.RecordTenantError(newer, dupErr)
+				}
+			} else {
+				seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+			}
+		}
+	}
+
+	return skippedCRs
 }
 
 func (r *DatasourcesReconciler) getSynchronizedDatasources(ctx context.Context, cr *extv1alpha1.Grafana) ([]*grafanav1beta1.GrafanaDatasource, error) {

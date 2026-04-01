@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -126,10 +127,16 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		}
 		log.V(1).Info("updating conditions for stage", "stage", stage)
 		reason := extv1alpha1.ReasonSuccess
+		stageMsg := fmt.Sprintf("%s: %s", stage, stageStatus)
 		if len(vars.TenantErrors) > 0 {
 			reason = extv1alpha1.ReasonPartialSuccess
+			errMsgs := make([]string, 0, len(vars.TenantErrors))
+			for key, msg := range vars.TenantErrors {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", key, msg))
+			}
+			stageMsg = fmt.Sprintf("%s: %s; errors: %s", stage, stageStatus, strings.Join(errMsgs, "; "))
 		}
-		utils.SetCondGen(ext, stage, stageStatus, reason, fmt.Sprintf("%s: %s", stage, stageStatus))
+		utils.SetCondGen(ext, stage, stageStatus, reason, stageMsg)
 	}
 
 	if r.Recorder != nil {
@@ -186,7 +193,6 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.TenantStatus = desired.Status.TenantStatus
 		latest.Status.ObservedGeneration = desired.Status.ObservedGeneration
 		latest.Status.Phase = desired.Status.Phase
-		latest.Status.ManagedDatasourceBaseUIDs = desired.Status.ManagedDatasourceBaseUIDs
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err

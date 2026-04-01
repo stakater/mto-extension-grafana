@@ -70,6 +70,9 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		"namespace", cr.Spec.Server.Namespace)
 
 	vars.Datasources = map[string]string{}
+	seenUIDs := map[string]string{}  // baseUID -> CR name
+	seenNames := map[string]string{} // datasource name -> CR name
+	var validDatasources []*grafanav1beta1.GrafanaDatasource
 	for _, source := range datasources {
 		baseType := source.Spec.Datasource.Type
 		baseUID := source.Spec.Datasource.UID
@@ -77,9 +80,28 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			log.Info("skipping datasource with empty UID", "type", baseType, "name", source.Name)
 			continue
 		}
+		if existingCR, ok := seenUIDs[baseUID]; ok {
+			dupErr := fmt.Errorf("duplicate datasource UID %q: GrafanaDatasource %q conflicts with %q — each datasource must have a unique spec.datasource.uid", baseUID, source.Name, existingCR)
+			log.Error(dupErr, "skipping datasource with duplicate UID")
+			vars.RecordTenantError(source.Name, dupErr)
+			continue
+		}
+		seenUIDs[baseUID] = source.Name
+		dsName := source.Spec.Datasource.Name
+		if dsName != "" {
+			if existingCR, ok := seenNames[dsName]; ok {
+				dupErr := fmt.Errorf("duplicate datasource name %q: GrafanaDatasource %q conflicts with %q — each datasource must have a unique spec.datasource.name", dsName, source.Name, existingCR)
+				log.Error(dupErr, "skipping datasource with duplicate name")
+				vars.RecordTenantError(source.Name, dupErr)
+				continue
+			}
+			seenNames[dsName] = source.Name
+		}
 		vars.Datasources[baseUID] = baseType
+		validDatasources = append(validDatasources, source)
 		log.V(1).Info("base datasource discovered", "type", baseType, "uid", baseUID, "name", source.Name)
 	}
+	datasources = validDatasources
 
 	// Guard: organizations must be present for per-tenant sync
 	if len(vars.Organisations) == 0 {

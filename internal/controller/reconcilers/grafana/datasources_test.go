@@ -701,6 +701,170 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 		})
 	})
 
+	Context("duplicate datasource UID and name detection", Label("reconciler"), Label("datasources"), Label("validation"), func() {
+		var (
+			scheme    *runtime.Scheme
+			namespace string
+		)
+
+		BeforeEach(func() {
+			scheme = runtime.NewScheme()
+			_ = grafanav1beta1.AddToScheme(scheme)
+			_ = extv1alpha1.AddToScheme(scheme)
+			namespace = "grafana-system"
+		})
+
+		buildFakeClient := func(objs ...client.Object) client.Client {
+			return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+		}
+
+		makeDatasourceWithDetails := func(name, uid, dsType, dsName string) *grafanav1beta1.GrafanaDatasource {
+			ds := &grafanav1beta1.GrafanaDatasource{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: grafanav1beta1.GrafanaDatasourceSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+						InstanceSelector:          &metav1.LabelSelector{},
+					},
+					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{
+						UID:  uid,
+						Type: dsType,
+						Name: dsName,
+					},
+				},
+			}
+			ds.Status.Conditions = []metav1.Condition{
+				{
+					Type:               "DatasourceSynchronized",
+					Status:             metav1.ConditionTrue,
+					Reason:             "Synced",
+					LastTransitionTime: metav1.Now(),
+				},
+			}
+			return ds
+		}
+
+		It("should skip datasource with duplicate UID and record error", func() {
+			ds1 := makeDatasourceWithDetails("prom-1", "shared-uid", "prometheus", "Prometheus 1")
+			ds2 := makeDatasourceWithDetails("prom-2", "shared-uid", "prometheus", "Prometheus 2")
+
+			mock := newDatasourceMockClient()
+			cachedApiClient = mock
+			defer ResetApiClientCache()
+			k8s := buildFakeClient(ds1, ds2)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			status, err := r.Reconcile(context.TODO(), cr, vars, scheme, ctrl.Request{})
+
+			By("reconcile should succeed (non-blocking skip)")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			By("only the first datasource should be in vars.Datasources")
+			Expect(vars.Datasources).To(HaveLen(1))
+			Expect(vars.Datasources).To(HaveKey("shared-uid"))
+
+			By("the duplicate should be recorded as a tenant error")
+			Expect(vars.TenantErrors).NotTo(BeEmpty())
+			found := false
+			for _, msg := range vars.TenantErrors {
+				if strings.Contains(msg, "duplicate datasource UID") && strings.Contains(msg, "shared-uid") {
+					found = true
+					break
+				}
+			}
+			Expect(found).To(BeTrue(), "expected a tenant error mentioning duplicate UID 'shared-uid'")
+		})
+
+		It("should skip datasource with duplicate name and record error", func() {
+			ds1 := makeDatasourceWithDetails("prom-1", "uid-1", "prometheus", "Shared Prometheus")
+			ds2 := makeDatasourceWithDetails("prom-2", "uid-2", "prometheus", "Shared Prometheus")
+
+			mock := newDatasourceMockClient()
+			cachedApiClient = mock
+			defer ResetApiClientCache()
+			k8s := buildFakeClient(ds1, ds2)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			status, err := r.Reconcile(context.TODO(), cr, vars, scheme, ctrl.Request{})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+			Expect(vars.Datasources).To(HaveLen(1))
+
+			found := false
+			for _, msg := range vars.TenantErrors {
+				if strings.Contains(msg, "duplicate datasource name") && strings.Contains(msg, "Shared Prometheus") {
+					found = true
+					break
+				}
+			}
+			Expect(found).To(BeTrue(), "expected a tenant error mentioning duplicate name 'Shared Prometheus'")
+		})
+
+		It("should allow datasources with same type but different UIDs and names", func() {
+			ds1 := makeDatasourceWithDetails("prom-metrics", "prom-metrics-uid", "prometheus", "Prometheus Metrics")
+			ds2 := makeDatasourceWithDetails("prom-infra", "prom-infra-uid", "prometheus", "Prometheus Infra")
+
+			mock := newDatasourceMockClient()
+			cachedApiClient = mock
+			defer ResetApiClientCache()
+			k8s := buildFakeClient(ds1, ds2)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			status, err := r.Reconcile(context.TODO(), cr, vars, scheme, ctrl.Request{})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+			Expect(vars.Datasources).To(HaveLen(2))
+			Expect(vars.Datasources).To(HaveKey("prom-metrics-uid"))
+			Expect(vars.Datasources).To(HaveKey("prom-infra-uid"))
+			Expect(vars.TenantErrors).To(BeEmpty())
+		})
+
+		It("should allow datasources with empty names (no name conflict check)", func() {
+			ds1 := makeDatasourceWithDetails("prom-1", "uid-1", "prometheus", "")
+			ds2 := makeDatasourceWithDetails("prom-2", "uid-2", "prometheus", "")
+
+			mock := newDatasourceMockClient()
+			cachedApiClient = mock
+			defer ResetApiClientCache()
+			k8s := buildFakeClient(ds1, ds2)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			status, err := r.Reconcile(context.TODO(), cr, vars, scheme, ctrl.Request{})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+			Expect(vars.Datasources).To(HaveLen(2))
+			Expect(vars.TenantErrors).To(BeEmpty())
+		})
+	})
+
 	Context("orphan cleanup suffix matching", Label("reconciler"), Label("datasources"), Label("unit"), func() {
 		It("should document suffix matching behavior for tenant names", func() {
 			By("suffix '-a' matches both 'prom-a' and 'prom-team-a'")

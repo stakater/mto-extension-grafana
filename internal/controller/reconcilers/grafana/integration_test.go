@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -260,6 +261,65 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 			Expect(readyCond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(readyCond.Reason).To(Equal(string(extv1alpha1.ReasonError)))
 			Expect(readyCond.ObservedGeneration).To(Equal(int64(7)))
+		})
+	})
+
+	// ---- Test 4b: PartialSuccess condition message includes error details ----
+	Context("PartialSuccess condition message with TenantErrors", func() {
+		It("should include error details in condition message when TenantErrors exist", func() {
+			ext := &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-grafana-partial-msg",
+					Namespace:  "default",
+					Generation: 3,
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			vars.RecordTenantError("prom-2", fmt.Errorf("duplicate datasource UID \"shared-uid\": GrafanaDatasource \"prom-2\" conflicts with \"prom-1\""))
+
+			By("simulating what the controller does when TenantErrors is non-empty")
+			stage := extv1alpha1.OperatorStageSyncDatasources
+			stageStatus := metav1.ConditionTrue
+			reason := extv1alpha1.ReasonPartialSuccess
+			errMsgs := make([]string, 0, len(vars.TenantErrors))
+			for key, msg := range vars.TenantErrors {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", key, msg))
+			}
+			stageMsg := fmt.Sprintf("%s: %s; errors: %s", stage, stageStatus, strings.Join(errMsgs, "; "))
+			utils.SetCondGen(ext, stage, stageStatus, reason, stageMsg)
+
+			By("verifying the condition has the right reason and message")
+			cond := utils.FindCond(ext.Status.Conditions, stage)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal(string(extv1alpha1.ReasonPartialSuccess)))
+			Expect(cond.Message).To(ContainSubstring("duplicate datasource UID"))
+			Expect(cond.Message).To(ContainSubstring("prom-2"))
+			Expect(cond.Message).To(ContainSubstring("shared-uid"))
+		})
+
+		It("should not include errors in condition message when TenantErrors is empty", func() {
+			ext := &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-grafana-clean",
+					Namespace:  "default",
+					Generation: 3,
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			stage := extv1alpha1.OperatorStageSyncDatasources
+			stageStatus := metav1.ConditionTrue
+			reason := extv1alpha1.ReasonSuccess
+			stageMsg := fmt.Sprintf("%s: %s", stage, stageStatus)
+			if len(vars.TenantErrors) > 0 {
+				reason = extv1alpha1.ReasonPartialSuccess
+			}
+			utils.SetCondGen(ext, stage, stageStatus, reason, stageMsg)
+
+			cond := utils.FindCond(ext.Status.Conditions, stage)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal(string(extv1alpha1.ReasonSuccess)))
+			Expect(cond.Message).NotTo(ContainSubstring("errors"))
 		})
 	})
 

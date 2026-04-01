@@ -141,6 +141,8 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 			Expect(vars.Idp.AuthUrl).To(Equal(vars.Idp.Issuer + "/dex/auth"))
 			Expect(vars.Idp.TokenUrl).To(Equal(vars.Idp.Issuer + "/dex/token"))
 			Expect(vars.Idp.ApiUrl).To(Equal(vars.Idp.Issuer + "/dex/api"))
+			Expect(vars.Idp.RoleAttributeName).To(Equal("groups"))
+			Expect(vars.Idp.OrgAttributeName).To(Equal("groups"))
 
 			By("removing the custom resource for the Kind Grafana Extension")
 			err = utils.UninstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetExtension().GetNamespacedName())

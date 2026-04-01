@@ -487,13 +487,8 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 	getErr := c.RequestWithOrgID(ctx, httpclient.GET, pathUID, orgID, nil, &probe, true)
 	if getErr != nil {
 		if isNotFoundErr(getErr) {
-			var res GrafanaDataSourceResponse
-			if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {
-				return nil, err
-			}
-			return &res, nil
+			return c.createOrResolveConflict(ctx, orgID, payload)
 		}
-		// any other error → fail immediately
 		return nil, getErr
 	}
 
@@ -505,17 +500,64 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 	return &res, nil
 }
 
+// createOrResolveConflict attempts POST; on 409 (name conflict) it finds the
+// conflicting datasource and updates it in-place via PUT.
+func (c *httpClient) createOrResolveConflict(ctx context.Context, orgID int64, payload any) (*GrafanaDataSourceResponse, error) {
+	var res GrafanaDataSourceResponse
+	if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {
+		if !isConflictErr(err) {
+			return nil, err
+		}
+		return c.resolveConflictByName(ctx, orgID, payload)
+	}
+	return &res, nil
+}
+
+// resolveConflictByName finds a datasource with a matching Name in the org,
+// deletes it, and retries POST with the correct payload (including new UID).
+// Grafana does not allow changing a datasource UID via PUT, so delete+create
+// is the only way to fix a stale UID.
+func (c *httpClient) resolveConflictByName(ctx context.Context, orgID int64, payload any) (*GrafanaDataSourceResponse, error) {
+	ds, ok := payload.(*GrafanaDataSource)
+	if !ok || ds.Name == "" {
+		return nil, fmt.Errorf("409 conflict but cannot extract datasource name from payload")
+	}
+	all, err := c.GetAllDatasourcesInOrg(ctx, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("409 conflict, failed to list datasources: %w", err)
+	}
+	for _, existing := range all {
+		if existing != nil && existing.Name == ds.Name {
+			if _, err := c.DeleteDatasourceInOrg(ctx, orgID, existing.UID); err != nil {
+				return nil, fmt.Errorf("409 conflict, failed to delete stale datasource %q: %w", existing.UID, err)
+			}
+			var res GrafanaDataSourceResponse
+			if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {
+				return nil, err
+			}
+			return &res, nil
+		}
+	}
+	return nil, fmt.Errorf("409 conflict but no datasource with name %q found in org %d", ds.Name, orgID)
+}
+
 // isNotFoundErr returns true if err represents HTTP 404.
 // Works with multiple possible error shapes to avoid brittle matching.
 func isNotFoundErr(err error) bool {
-	// a) Typed status interface
+	return isHTTPStatus(err, 404)
+}
+
+// isConflictErr returns true if err represents HTTP 409.
+func isConflictErr(err error) bool {
+	return isHTTPStatus(err, 409)
+}
+
+func isHTTPStatus(err error, code int) bool {
 	type statusCoder interface{ StatusCode() int }
 	var sc statusCoder
-	if errors.As(err, &sc) && sc.StatusCode() == 404 {
+	if errors.As(err, &sc) && sc.StatusCode() == code {
 		return true
 	}
-	// b) String fallback (as seen in your logs)
-	// e.g. "HttpClient GET /api/...: status 404"
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "status 404") || strings.Contains(msg, " 404")
+	needle := fmt.Sprintf("status %d", code)
+	return strings.Contains(strings.ToLower(err.Error()), needle)
 }

@@ -232,8 +232,8 @@ func (r *OperatorConfigReconciler) setDefaultSecretValues(s *corev1.Secret) {
 	defaults := map[string]string{
 		"scope":                "openid email profile groups offline_access",
 		"idTokenAttributeName": "id_token",
-		"roleAttributePath":    "groups",
-		"orgAttributePath":     "groups",
+		"roleAttributeName":    "groups",
+		"orgAttributeName":     "groups",
 		"emailAttributePath":   "email",
 		"loginAttributePath":   "preferred_username",
 		"nameAttributePath":    "name",
@@ -272,6 +272,7 @@ func (r *OperatorConfigReconciler) buildIdpSpecFromSecret(s *corev1.Secret) extv
 		Scope:                string(s.Data["scope"]),
 		IdTokenAttributeName: string(s.Data["idTokenAttributeName"]),
 		RoleAttributeName:    string(s.Data["roleAttributeName"]),
+		OrgAttributeName:     string(s.Data["orgAttributeName"]),
 		EmailAttributePath:   string(s.Data["emailAttributePath"]),
 		LoginAttributePath:   string(s.Data["loginAttributePath"]),
 		NameAttributePath:    string(s.Data["nameAttributePath"]),

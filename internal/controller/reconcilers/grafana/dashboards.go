@@ -228,7 +228,7 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 	opts := []client.ListOption{
 		client.InNamespace(cr.Spec.Server.Namespace),
 	}
-	err = r.client.List(context.TODO(), dashboardList, opts...)
+	err = r.client.List(ctx, dashboardList, opts...)
 	if err != nil || len(dashboardList.Items) == 0 {
 		return nil, err
 	}

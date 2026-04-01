@@ -146,7 +146,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 				"url", datasource.URL)
 
 			// Apply tenant customizations (uid suffix, header, loki url)
-			if err := r.changeTenant(org, datasource, source); err != nil {
+			if err := r.changeTenant(ctx, org, datasource, source); err != nil {
 				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
 				vars.RecordTenantError(org.Name, err)
 				errs = append(errs, fmt.Errorf("org %s: tenant-adjust %s: %w", org.Name, source.Name, err))
@@ -416,8 +416,8 @@ func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSourc
 	return 0, fmt.Errorf("tenant header not found in jsonData (expected httpHeaderName<N>=X-Scope-OrgID)")
 }
 
-func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
-	log := logf.FromContext(context.TODO()).WithName("Datasources.changeTenant")
+func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
+	log := logf.FromContext(ctx).WithName("Datasources.changeTenant")
 
 	// Validate base UID before constructing tenant-scoped UID
 	baseUID := source.Spec.Datasource.UID

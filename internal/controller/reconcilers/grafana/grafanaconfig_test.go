@@ -628,7 +628,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				GrafanaRole: extv1alpha1.GrafanaAdmin,
 			}
 
-			result := r.rolePatternTemplate(tenant, "owner", entry)
+			result := r.rolePatternTemplate(context.TODO(), tenant, "owner", entry)
 			Expect(result).To(Equal("tenant-my-team-owners"))
 		})
 
@@ -639,7 +639,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				GrafanaRole: extv1alpha1.GrafanaViewer,
 			}
 
-			result := r.rolePatternTemplate(tenant, "viewer", entry)
+			result := r.rolePatternTemplate(context.TODO(), tenant, "viewer", entry)
 			// Invalid template parse => returns raw pattern
 			Expect(result).To(Equal("bad-{{.Missing"))
 		})
@@ -651,7 +651,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				GrafanaRole: extv1alpha1.GrafanaEditor,
 			}
 
-			result := r.rolePatternTemplate(tenant, "editor", entry)
+			result := r.rolePatternTemplate(context.TODO(), tenant, "editor", entry)
 			Expect(result).To(BeEmpty())
 		})
 	})

@@ -274,15 +274,15 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 		trm := ext.Spec.TenantRoleMapping
 
 		// Owner group → orgID → owner role
-		ownerGroup := r.rolePatternTemplate(ten, "owner", trm.Owner)
+		ownerGroup := r.rolePatternTemplate(ctx, ten, "owner", trm.Owner)
 		appendMapping(ownerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole), ten.Name)
 
 		// Editor group → orgID → editor role
-		editorGroup := r.rolePatternTemplate(ten, "editor", trm.Editor)
+		editorGroup := r.rolePatternTemplate(ctx, ten, "editor", trm.Editor)
 		appendMapping(editorGroup, orgID, utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole), ten.Name)
 
 		// Viewer group → orgID → viewer role
-		viewerGroup := r.rolePatternTemplate(ten, "viewer", trm.Viewer)
+		viewerGroup := r.rolePatternTemplate(ctx, ten, "viewer", trm.Viewer)
 		appendMapping(viewerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole), ten.Name)
 	}
 
@@ -381,11 +381,12 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 }
 
 func (r *GrafanaConfigReconciler) rolePatternTemplate(
+	ctx context.Context,
 	tenant v1beta3.Tenant,
 	role string,
 	entry extv1alpha1.TenantRoleMappingEntry,
 ) string {
-	log := logf.FromContext(context.TODO())
+	log := logf.FromContext(ctx)
 	tmpl := utils.NewRoleMappingTemplate(tenant.Name, role)
 	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
 	if err != nil {

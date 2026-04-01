@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -170,7 +171,7 @@ func FuzzChangeTenantUID(f *testing.F) {
 		org := extv1alpha1.NewTenantOrgStatus(tenantName, 2, extv1alpha1.TenantOrgStatusActive)
 
 		r := &DatasourcesReconciler{}
-		err := r.changeTenant(org, ds, source)
+		err := r.changeTenant(context.TODO(), org, ds, source)
 
 		constructedUID := fmt.Sprintf("%s-%s", baseUID, tenantName)
 

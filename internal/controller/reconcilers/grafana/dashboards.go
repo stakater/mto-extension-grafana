@@ -103,6 +103,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	expectedUIDs := make(map[int64]map[string]struct{})
 
 	var errs []error
+	var succeededOrgs int
 	for _, org := range vars.Organisations {
 		if org == nil || org.OrgID64 <= 0 {
 			log.Error(nil, "invalid org id; skipping", "tenant", org)
@@ -119,6 +120,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		errs = append(errs, orgErrs...)
 		if len(orgErrs) == 0 {
 			vars.MarkTenantSynced(org.Name, time.Now())
+			succeededOrgs++
 		}
 	}
 
@@ -136,7 +138,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// to avoid deleting dashboards whose base CR is temporarily unhealthy.
 	r.cleanupOrphanDashboards(ctx, vars.Organisations, foldersByOrg, protectedUIDs)
 
-	if len(errs) > 0 && len(errs) >= len(vars.Organisations) {
+	if len(errs) > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)
 	}
 	return metav1.ConditionTrue, nil
@@ -352,7 +354,11 @@ func extractDashboardUID(source *grafanav1beta1.GrafanaDashboard) string {
 	}
 	if source.Spec.JSON != "" {
 		if parsed, err := ajson.Unmarshal([]byte(source.Spec.JSON)); err == nil && parsed.HasKey("uid") {
-			return parsed.MustKey("uid").MustString()
+			if uidNode, err := parsed.GetKey("uid"); err == nil {
+				if uid, err := uidNode.GetString(); err == nil {
+					return uid
+				}
+			}
 		}
 	}
 	return ""
@@ -373,7 +379,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	}
 
 	log.Info("update model for tenant", "org", org, "resource", cr.Name, "folderUID", folderUID)
-	err = r.changeTenant(jsonRoot, cr, vars)
+	err = r.changeTenant(ctx, jsonRoot, cr, vars)
 	if err != nil {
 		log.Error(err, "failed to update dashboard for tenant", "tenant", org.Name, "resource", cr.Name)
 		return nil, err
@@ -501,8 +507,8 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	return res, nil
 }
 
-func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars) error {
-	log := logf.FromContext(context.TODO()).WithName("changeTenant")
+func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars) error {
+	log := logf.FromContext(ctx).WithName("changeTenant")
 
 	// 1. Process panels and their targets
 	if jsonRoot.HasKey("panels") {
@@ -511,7 +517,7 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 			return fmt.Errorf("getting panels from json: %w", err)
 		}
 		for _, panel := range panels {
-			if err := r.replaceDatasourceRef(panel, vars); err != nil {
+			if err := r.replaceDatasourceRef(ctx, panel, vars); err != nil {
 				return fmt.Errorf("replacing panel datasource for %s: %w", source.Name, err)
 			}
 			if panel.HasKey("targets") {
@@ -525,7 +531,7 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 						if err != nil {
 							return fmt.Errorf("getting target %d: %w", i, err)
 						}
-						if err := r.replaceDatasourceRef(target, vars); err != nil {
+						if err := r.replaceDatasourceRef(ctx, target, vars); err != nil {
 							return fmt.Errorf("replacing target datasource for %s: %w", source.Name, err)
 						}
 					}
@@ -551,7 +557,7 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 					if err != nil {
 						return fmt.Errorf("getting templating item %d: %w", i, err)
 					}
-					if err := r.replaceDatasourceRef(item, vars); err != nil {
+					if err := r.replaceDatasourceRef(ctx, item, vars); err != nil {
 						return fmt.Errorf("replacing templating datasource for %s: %w", source.Name, err)
 					}
 				}
@@ -565,7 +571,7 @@ func (r *DashboardsReconciler) changeTenant(jsonRoot *ajson.Node, source *grafan
 
 // replaceDatasourceRef replaces the datasource UID in a node's "datasource" field.
 // Skips string-format refs ("-- Grafana --", "${DS_...}", etc).
-func (r *DashboardsReconciler) replaceDatasourceRef(node *ajson.Node, vars *extv1alpha1.OperatorReconcileVars) error {
+func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *ajson.Node, vars *extv1alpha1.OperatorReconcileVars) error {
 	if !node.HasKey("datasource") {
 		return nil
 	}
@@ -609,6 +615,10 @@ func (r *DashboardsReconciler) replaceDatasourceRef(node *ajson.Node, vars *extv
 	}
 
 	if len(candidates) != 1 {
+		if len(candidates) > 1 {
+			log := logf.FromContext(ctx).WithName("replaceDatasourceRef")
+			log.Info("multiple datasources match type, skipping UID replacement — dashboard may reference wrong datasource", "type", typeStr, "originalUID", uidStr, "candidates", candidates)
+		}
 		return nil
 	}
 

@@ -602,12 +602,14 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 	Context("changeTenant", Label("reconciler"), Label("dashboards"), Label("change-tenant"), func() {
 		var (
+			ctx    context.Context
 			r      *DashboardsReconciler
 			source *grafanav1beta1.GrafanaDashboard
 			vars   *extv1alpha1.OperatorReconcileVars
 		)
 
 		BeforeEach(func() {
+			ctx = context.TODO()
 			r = &DashboardsReconciler{}
 			source = &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{
@@ -629,7 +631,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			panels, err := jsonRoot.JSONPath("$.panels[0].datasource.uid")
@@ -652,7 +654,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// The datasource uid should remain unchanged
@@ -669,7 +671,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -678,7 +680,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify the JSON is unchanged
@@ -690,7 +692,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// The inner panel inside the row should NOT be processed by changeTenant.
@@ -710,7 +712,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Target 0: loki datasource replaced
@@ -729,7 +731,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel datasource replaced, target has no datasource to replace
@@ -743,7 +745,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			tplDS, _ := jsonRoot.JSONPath("$.templating.list[0].datasource.uid")
@@ -756,7 +758,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// String ref should be left untouched
@@ -770,7 +772,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource")
@@ -783,7 +785,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Datasource should still be replaced via datasource.type lookup
@@ -797,7 +799,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Target A: loki — managed, replaced
@@ -818,7 +820,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
@@ -830,7 +832,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -839,7 +841,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel datasource replaced
@@ -856,7 +858,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel datasource replaced
@@ -873,7 +875,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Var 0: prometheus — managed, replaced
@@ -894,7 +896,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})
@@ -1500,9 +1502,13 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 	})
 
 	Context("Known bug regression tests", Label("reconciler"), Label("dashboards"), Label("regression"), func() {
-		var r *DashboardsReconciler
+		var (
+			ctx context.Context
+			r   *DashboardsReconciler
+		)
 
 		BeforeEach(func() {
+			ctx = context.TODO()
 			r = &DashboardsReconciler{}
 		})
 
@@ -1514,7 +1520,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
 			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{"new-uid": "loki"}}
 
-			err = r.changeTenant(root, source, vars)
+			err = r.changeTenant(ctx, root, source, vars)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel-level datasource IS replaced
@@ -1550,7 +1556,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, multiVars)
+			err = r.changeTenant(ctx, jsonRoot, source, multiVars)
 			Expect(err).NotTo(HaveOccurred())
 
 			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
@@ -1569,7 +1575,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, multiVars)
+			err = r.changeTenant(ctx, jsonRoot, source, multiVars)
 			Expect(err).NotTo(HaveOccurred())
 
 			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
@@ -1587,7 +1593,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(jsonRoot, source, singleVars)
+			err = r.changeTenant(ctx, jsonRoot, source, singleVars)
 			Expect(err).NotTo(HaveOccurred())
 
 			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")

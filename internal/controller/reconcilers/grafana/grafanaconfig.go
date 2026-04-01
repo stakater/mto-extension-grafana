@@ -152,9 +152,9 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 	no_enforce := []string{
 		"name",
 		"scopes",
-		"email_attribute_path",
-		"login_attribute_path",
-		"name_attribute_path",
+		"emailAttributePath",
+		"loginAttributePath",
+		"nameAttributePath",
 	}
 
 	for k, v := range settings {

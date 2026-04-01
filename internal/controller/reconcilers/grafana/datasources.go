@@ -114,6 +114,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	// Per org, per datasource — track expected UIDs for orphan cleanup
 	expectedUIDs := map[int64]map[string]struct{}{}
 	var errs []error
+	var succeededOrgs int
 	for _, org := range vars.Organisations {
 		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
 		orgLog.Info("begin tenant datasource sync")
@@ -175,6 +176,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 
 		if !orgHadError {
 			vars.MarkTenantSynced(org.Name, time.Now())
+			succeededOrgs++
 		}
 		orgLog.Info("finished tenant datasource sync")
 	}
@@ -209,7 +211,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	log.V(1).Info("reconciliation complete")
-	if len(errs) > 0 && len(errs) >= len(vars.Organisations) {
+	if len(errs) > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)
 	}
 	return metav1.ConditionTrue, nil

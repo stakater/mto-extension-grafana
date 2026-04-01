@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	. "github.com/onsi/ginkgo/v2"
@@ -718,9 +719,13 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 		}
 
-		makeDatasourceWithDetails := func(name, uid, dsType, dsName string) *grafanav1beta1.GrafanaDatasource {
+		makeDatasourceWithDetails := func(name, uid, dsType, dsName string, created time.Time) *grafanav1beta1.GrafanaDatasource {
 			ds := &grafanav1beta1.GrafanaDatasource{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              name,
+					Namespace:         namespace,
+					CreationTimestamp: metav1.NewTime(created),
+				},
 				Spec: grafanav1beta1.GrafanaDatasourceSpec{
 					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
 						AllowCrossNamespaceImport: true,
@@ -744,9 +749,13 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			return ds
 		}
 
-		It("should skip datasource with duplicate UID and record error", func() {
-			ds1 := makeDatasourceWithDetails("prom-1", "shared-uid", "prometheus", "Prometheus 1")
-			ds2 := makeDatasourceWithDetails("prom-2", "shared-uid", "prometheus", "Prometheus 2")
+		now := time.Now()
+		earlier := now.Add(-1 * time.Hour)
+		later := now.Add(1 * time.Hour)
+
+		It("should keep the older CR and skip the newer duplicate UID", func() {
+			ds1 := makeDatasourceWithDetails("prom-1", "shared-uid", "prometheus", "Prometheus 1", earlier)
+			ds2 := makeDatasourceWithDetails("prom-2", "shared-uid", "prometheus", "Prometheus 2", later)
 
 			mock := newDatasourceMockClient()
 			cachedApiClient = mock
@@ -766,25 +775,23 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status).To(Equal(metav1.ConditionTrue))
 
-			By("only the first datasource should be in vars.Datasources")
+			By("only the older datasource should be in vars.Datasources")
 			Expect(vars.Datasources).To(HaveLen(1))
 			Expect(vars.Datasources).To(HaveKey("shared-uid"))
 
-			By("the duplicate should be recorded as a tenant error")
-			Expect(vars.TenantErrors).NotTo(BeEmpty())
-			found := false
-			for _, msg := range vars.TenantErrors {
-				if strings.Contains(msg, "duplicate datasource UID") && strings.Contains(msg, "shared-uid") {
-					found = true
-					break
-				}
-			}
-			Expect(found).To(BeTrue(), "expected a tenant error mentioning duplicate UID 'shared-uid'")
+			By("the newer duplicate (prom-2) should be recorded as a tenant error")
+			Expect(vars.TenantErrors).To(HaveKey("prom-2"))
+			Expect(vars.TenantErrors["prom-2"]).To(ContainSubstring("duplicate datasource UID"))
+			Expect(vars.TenantErrors["prom-2"]).To(ContainSubstring("shared-uid"))
+			Expect(vars.TenantErrors["prom-2"]).To(ContainSubstring("prom-1"))
+
+			By("the older CR (prom-1) should NOT have an error")
+			Expect(vars.TenantErrors).NotTo(HaveKey("prom-1"))
 		})
 
-		It("should skip datasource with duplicate name and record error", func() {
-			ds1 := makeDatasourceWithDetails("prom-1", "uid-1", "prometheus", "Shared Prometheus")
-			ds2 := makeDatasourceWithDetails("prom-2", "uid-2", "prometheus", "Shared Prometheus")
+		It("should keep the older CR and skip the newer duplicate name", func() {
+			ds1 := makeDatasourceWithDetails("prom-1", "uid-1", "prometheus", "Shared Prometheus", earlier)
+			ds2 := makeDatasourceWithDetails("prom-2", "uid-2", "prometheus", "Shared Prometheus", later)
 
 			mock := newDatasourceMockClient()
 			cachedApiClient = mock
@@ -803,20 +810,20 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status).To(Equal(metav1.ConditionTrue))
 			Expect(vars.Datasources).To(HaveLen(1))
+			Expect(vars.Datasources).To(HaveKey("uid-1"))
 
-			found := false
-			for _, msg := range vars.TenantErrors {
-				if strings.Contains(msg, "duplicate datasource name") && strings.Contains(msg, "Shared Prometheus") {
-					found = true
-					break
-				}
-			}
-			Expect(found).To(BeTrue(), "expected a tenant error mentioning duplicate name 'Shared Prometheus'")
+			By("the newer duplicate (prom-2) should be recorded as a tenant error")
+			Expect(vars.TenantErrors).To(HaveKey("prom-2"))
+			Expect(vars.TenantErrors["prom-2"]).To(ContainSubstring("duplicate datasource name"))
+			Expect(vars.TenantErrors["prom-2"]).To(ContainSubstring("Shared Prometheus"))
+
+			By("the older CR (prom-1) should NOT have an error")
+			Expect(vars.TenantErrors).NotTo(HaveKey("prom-1"))
 		})
 
 		It("should allow datasources with same type but different UIDs and names", func() {
-			ds1 := makeDatasourceWithDetails("prom-metrics", "prom-metrics-uid", "prometheus", "Prometheus Metrics")
-			ds2 := makeDatasourceWithDetails("prom-infra", "prom-infra-uid", "prometheus", "Prometheus Infra")
+			ds1 := makeDatasourceWithDetails("prom-metrics", "prom-metrics-uid", "prometheus", "Prometheus Metrics", earlier)
+			ds2 := makeDatasourceWithDetails("prom-infra", "prom-infra-uid", "prometheus", "Prometheus Infra", later)
 
 			mock := newDatasourceMockClient()
 			cachedApiClient = mock
@@ -841,8 +848,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 		})
 
 		It("should allow datasources with empty names (no name conflict check)", func() {
-			ds1 := makeDatasourceWithDetails("prom-1", "uid-1", "prometheus", "")
-			ds2 := makeDatasourceWithDetails("prom-2", "uid-2", "prometheus", "")
+			ds1 := makeDatasourceWithDetails("prom-1", "uid-1", "prometheus", "", earlier)
+			ds2 := makeDatasourceWithDetails("prom-2", "uid-2", "prometheus", "", later)
 
 			mock := newDatasourceMockClient()
 			cachedApiClient = mock

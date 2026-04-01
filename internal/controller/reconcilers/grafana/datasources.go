@@ -69,9 +69,54 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		"count", len(datasources),
 		"namespace", cr.Spec.Server.Namespace)
 
+	// Detect duplicate UIDs and names — keep the oldest CR (by CreationTimestamp), skip newer duplicates
+	type seenEntry struct {
+		crName    string
+		createdAt metav1.Time
+	}
 	vars.Datasources = map[string]string{}
-	seenUIDs := map[string]string{}  // baseUID -> CR name
-	seenNames := map[string]string{} // datasource name -> CR name
+	seenUIDs := map[string]seenEntry{}  // baseUID -> oldest CR
+	seenNames := map[string]seenEntry{} // datasource name -> oldest CR
+	skippedCRs := map[string]struct{}{}
+	for _, source := range datasources {
+		baseUID := source.Spec.Datasource.UID
+		if baseUID == "" {
+			continue
+		}
+		if existing, ok := seenUIDs[baseUID]; ok {
+			// Keep the older CR, skip the newer one
+			older, newer := existing.crName, source.Name
+			if source.CreationTimestamp.Before(&existing.createdAt) {
+				older, newer = source.Name, existing.crName
+				seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+			}
+			skippedCRs[newer] = struct{}{}
+			dupErr := fmt.Errorf("duplicate datasource UID %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", baseUID, newer, older)
+			log.Error(dupErr, "duplicate datasource UID detected")
+			vars.RecordTenantError(newer, dupErr)
+		} else {
+			seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+		}
+		dsName := source.Spec.Datasource.Name
+		if dsName != "" {
+			if existing, ok := seenNames[dsName]; ok {
+				older, newer := existing.crName, source.Name
+				if source.CreationTimestamp.Before(&existing.createdAt) {
+					older, newer = source.Name, existing.crName
+					seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+				}
+				if _, alreadySkipped := skippedCRs[newer]; !alreadySkipped {
+					skippedCRs[newer] = struct{}{}
+					dupErr := fmt.Errorf("duplicate datasource name %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", dsName, newer, older)
+					log.Error(dupErr, "duplicate datasource name detected")
+					vars.RecordTenantError(newer, dupErr)
+				}
+			} else {
+				seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+			}
+		}
+	}
+
 	var validDatasources []*grafanav1beta1.GrafanaDatasource
 	for _, source := range datasources {
 		baseType := source.Spec.Datasource.Type
@@ -80,22 +125,9 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			log.Info("skipping datasource with empty UID", "type", baseType, "name", source.Name)
 			continue
 		}
-		if existingCR, ok := seenUIDs[baseUID]; ok {
-			dupErr := fmt.Errorf("duplicate datasource UID %q: GrafanaDatasource %q conflicts with %q — each datasource must have a unique spec.datasource.uid", baseUID, source.Name, existingCR)
-			log.Error(dupErr, "skipping datasource with duplicate UID")
-			vars.RecordTenantError(source.Name, dupErr)
+		if _, skipped := skippedCRs[source.Name]; skipped {
+			log.Info("skipping newer duplicate datasource", "name", source.Name, "uid", baseUID)
 			continue
-		}
-		seenUIDs[baseUID] = source.Name
-		dsName := source.Spec.Datasource.Name
-		if dsName != "" {
-			if existingCR, ok := seenNames[dsName]; ok {
-				dupErr := fmt.Errorf("duplicate datasource name %q: GrafanaDatasource %q conflicts with %q — each datasource must have a unique spec.datasource.name", dsName, source.Name, existingCR)
-				log.Error(dupErr, "skipping datasource with duplicate name")
-				vars.RecordTenantError(source.Name, dupErr)
-				continue
-			}
-			seenNames[dsName] = source.Name
 		}
 		vars.Datasources[baseUID] = baseType
 		validDatasources = append(validDatasources, source)

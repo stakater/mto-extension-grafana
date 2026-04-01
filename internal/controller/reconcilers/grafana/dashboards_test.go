@@ -518,6 +518,86 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-a"))
 			Expect(mock.deletedUIDs[3]).To(ConsistOf("orphan-b"))
 		})
+
+		It("should not delete dashboard when base CR exists but is unsynchronized (protectedUIDs regression)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+			// protectedUIDs includes dash-unhealthy because its CR exists
+			// (even though DashboardSynchronized != True, getEligibleDashboards returns it)
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {"dash-healthy": {}, "dash-unhealthy": {}},
+			}
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "dash-healthy", Title: "Healthy", FolderUID: "folder-1"},
+				{UID: "dash-unhealthy", Title: "Unhealthy CR", FolderUID: "folder-1"},
+				{UID: "dash-deleted-cr", Title: "Deleted CR", FolderUID: "folder-1"},
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-deleted-cr"))
+		})
+
+		It("should delete all dashboards when protectedUIDs is empty (no eligible CRs)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"folder-1": {}},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{} // no eligible CRs at all
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "dash-1", Title: "One", FolderUID: "folder-1"},
+				{UID: "dash-2", Title: "Two", FolderUID: "folder-1"},
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(2))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-1", "dash-2"))
+		})
+	})
+
+	Context("extractDashboardUID", Label("reconciler"), Label("dashboards"), Label("uid-extraction"), func() {
+		newDashboard := func(customUID string, jsonSpec string) *grafanav1beta1.GrafanaDashboard {
+			return &grafanav1beta1.GrafanaDashboard{
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{
+						CustomUID: customUID,
+						JSON:      jsonSpec,
+					},
+				},
+			}
+		}
+
+		It("should return CustomUID when set", func() {
+			Expect(extractDashboardUID(newDashboard("my-dash", ""))).To(Equal("my-dash"))
+		})
+
+		It("should extract UID from JSON when CustomUID is empty", func() {
+			Expect(extractDashboardUID(newDashboard("", `{"uid":"json-uid","title":"Test"}`))).To(Equal("json-uid"))
+		})
+
+		It("should return empty when both CustomUID and JSON UID are absent", func() {
+			Expect(extractDashboardUID(newDashboard("", `{"title":"no uid here"}`))).To(Equal(""))
+		})
+
+		It("should return empty when JSON is empty", func() {
+			Expect(extractDashboardUID(newDashboard("", ""))).To(Equal(""))
+		})
+
+		It("should return empty when JSON is malformed", func() {
+			Expect(extractDashboardUID(newDashboard("", `not{valid json`))).To(Equal(""))
+		})
+
+		It("should prefer CustomUID over JSON UID", func() {
+			Expect(extractDashboardUID(newDashboard("custom", `{"uid":"json-uid","title":"Test"}`))).To(Equal("custom"))
+		})
 	})
 
 	Context("changeTenant", Label("reconciler"), Label("dashboards"), Label("change-tenant"), func() {

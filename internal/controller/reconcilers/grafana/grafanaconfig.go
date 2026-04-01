@@ -50,9 +50,9 @@ func (r *GrafanaConfigReconciler) Reconcile(
 ) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaConfig")
 
-	// Only manage SSO here when mode is inline. Otherwise skip.
-	if cr.Spec.Sso.Mode != extv1alpha1.ClusterModeInline {
-		log.V(1).Info("SSO mode is not 'inline'; skipping GrafanaConfig stage", "mode", cr.Spec.Sso.Mode)
+	// Skip SSO management when mode is disabled; both inline and secret populate vars.Idp.
+	if cr.Spec.Sso.Mode == extv1alpha1.ClusterModeDisabled {
+		log.V(1).Info("SSO mode is 'disabled'; skipping GrafanaConfig stage", "mode", cr.Spec.Sso.Mode)
 		return metav1.ConditionTrue, nil
 	}
 

@@ -195,7 +195,6 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 		It("Should complete without error", Label("mode:secret"), func() {
-			//log := logf.FromContext(context.TODO()).WithName("GrafanaConfigReconciler")
 			By("creating the secret for sso settings " + utils.IdpSecretName)
 			err := utils.CreateSecretFromFile(testHelper.GetGlobals().GetK8sWatchClient(), "grafana-ext-secret-values.yaml")
 			Expect(err).Should(Succeed())
@@ -206,10 +205,25 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
+			By("populating vars.Idp as the OperatorConfig stage would for secret mode")
+			secretVars := &extv1alpha1.OperatorReconcileVars{}
+			secretVars.Idp = extv1alpha1.SsoInlineSpec{
+				Issuer:            utils.IdpURL,
+				ClientID:          utils.ClientId,
+				ClientSecret:      utils.ClientSecret,
+				RedirectURI:       utils.RedirectURI,
+				Scope:             "openid email profile groups offline_access",
+				OrgAttributeName:  "groups",
+				RoleAttributeName: "groups",
+				AuthUrl:           utils.IdpURL + "/dex/auth",
+				TokenUrl:          utils.IdpURL + "/dex/token",
+				ApiUrl:            utils.IdpURL + "/dex/api",
+			}
+
 			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
 			Expect(r).NotTo(BeNil())
 
-			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
+			status, err := r.Reconcile(context.TODO(), ge, secretVars, testHelper.GetScheme(), ctrlReq)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status).To(Equal(metav1.ConditionTrue))
 

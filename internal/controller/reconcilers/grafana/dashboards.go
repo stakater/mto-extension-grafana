@@ -452,8 +452,6 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 				return nil, err
 			}
 		}
-
-		exists = false
 	}
 
 	// Remove status field if exists

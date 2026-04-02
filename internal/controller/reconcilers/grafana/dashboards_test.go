@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/grafana/grafana-openapi-client-go/client/dashboards"
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
@@ -713,6 +714,82 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should prefer CustomUID over JSON UID", func() {
 			Expect(extractDashboardUID(newDashboard("custom", `{"uid":"json-uid","title":"Test"}`))).To(Equal("custom"))
+		})
+	})
+
+	Context("detectDuplicateDashboards", Label("reconciler"), Label("dashboards"), Label("duplicate-detection"), func() {
+		newDash := func(name, customUID, jsonSpec string, createdAt metav1.Time) *grafanav1beta1.GrafanaDashboard {
+			d := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: createdAt},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{CustomUID: customUID, JSON: jsonSpec},
+				},
+			}
+			return d
+		}
+		now := metav1.Now()
+		earlier := metav1.NewTime(now.Add(-time.Hour))
+
+		It("should skip newer CR when two CRs have same customUID", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			dashboards := []*grafanav1beta1.GrafanaDashboard{
+				newDash("older-dash", "shared-uid", "", earlier),
+				newDash("newer-dash", "shared-uid", "", now),
+			}
+
+			skipped := detectDuplicateDashboards(context.TODO(), dashboards, vars)
+
+			Expect(skipped).To(HaveKey("newer-dash"))
+			Expect(skipped).NotTo(HaveKey("older-dash"))
+		})
+
+		It("should skip newer CR when one uses customUID and other uses JSON uid", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			dashboards := []*grafanav1beta1.GrafanaDashboard{
+				newDash("cr-a", "abc", "", earlier),
+				newDash("cr-b", "", `{"uid":"abc","title":"Test"}`, now),
+			}
+
+			skipped := detectDuplicateDashboards(context.TODO(), dashboards, vars)
+
+			Expect(skipped).To(HaveKey("cr-b"))
+			Expect(skipped).NotTo(HaveKey("cr-a"))
+		})
+
+		It("should not skip anything when UIDs are unique", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			dashboards := []*grafanav1beta1.GrafanaDashboard{
+				newDash("dash-1", "uid-1", "", now),
+				newDash("dash-2", "uid-2", "", now),
+			}
+
+			skipped := detectDuplicateDashboards(context.TODO(), dashboards, vars)
+
+			Expect(skipped).To(BeEmpty())
+		})
+
+		It("should skip dashboards with empty UID", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			dashboards := []*grafanav1beta1.GrafanaDashboard{
+				newDash("no-uid", "", `{"title":"No UID"}`, now),
+				newDash("has-uid", "my-uid", "", now),
+			}
+
+			skipped := detectDuplicateDashboards(context.TODO(), dashboards, vars)
+
+			Expect(skipped).To(BeEmpty())
+		})
+
+		It("should record tenant error for skipped CR", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+			dashboards := []*grafanav1beta1.GrafanaDashboard{
+				newDash("older", "dup-uid", "", earlier),
+				newDash("newer", "dup-uid", "", now),
+			}
+
+			detectDuplicateDashboards(context.TODO(), dashboards, vars)
+
+			Expect(vars.TenantErrors).To(HaveKey("newer"))
 		})
 	})
 
@@ -1435,7 +1512,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(req.OrgID).To(Equal(int64(2)))
 		})
 
-		It("should return nil when dashboard exists with same UID and folder", func() {
+		It("should return request (upsert) when dashboard exists with same UID and folder", func() {
 			source.Spec.JSON = `{"uid":"existing-dash","title":"Existing","panels":[]}`
 			source.Spec.CustomUID = "existing-dash"
 			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
@@ -1445,7 +1522,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(req).To(BeNil()) // nil means "skip, already exists"
+			Expect(req).NotTo(BeNil(), "should return request for upsert, CR is source of truth")
+			Expect(req.Overwrite).To(BeTrue())
 		})
 
 		It("should delete and recreate when dashboard exists with different UID", func() {
@@ -1530,7 +1608,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(req).To(BeNil(), "existing dashboard with same UID and folder should be skipped")
+			Expect(req).NotTo(BeNil(), "should return request for upsert")
 			Expect(mock.deleteCallCount).To(Equal(0), "no delete should happen when UIDs match")
 		})
 
@@ -1726,7 +1804,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		//
 		// These unit tests verify the UID extraction logic that feeds into the fix.
 
-		It("Bug 21: dashboard with no customUID and no uid in JSON has empty dashUID", func() {
+		It("dashboard with no customUID and no uid in JSON should be rejected (UID required)", func() {
 			source := &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{Name: "no-uid-dash"},
 				Spec: grafanav1beta1.GrafanaDashboardSpec{
@@ -1735,17 +1813,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 			source.Spec.JSON = `{"title":"No UID Dashboard","panels":[]}`
 
-			// This is the pre-sync UID extraction path from dashboards.go:148-156
-			dashUID := source.Spec.CustomUID
-			if dashUID == "" && source.Spec.JSON != "" {
-				if parsed, parseErr := ajson.Unmarshal([]byte(source.Spec.JSON)); parseErr == nil && parsed.HasKey("uid") {
-					dashUID = parsed.MustKey("uid").MustString()
-				}
-			}
-
+			dashUID := extractDashboardUID(source)
 			Expect(dashUID).To(BeEmpty(),
 				"Dashboard without customUID and without uid in JSON should have empty dashUID — "+
-					"this is the scenario where Bug 21 fix captures UID from Grafana response")
+					"the operator requires a UID and will reject this dashboard")
 		})
 
 		It("Bug 21: dashboard with uid in JSON extracts it correctly", func() {

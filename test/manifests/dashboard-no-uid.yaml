@@ -24,6 +24,7 @@ spec:
           }
         ]
       },
+      "uid": "no-uid-dashboard",
       "editable": true,
       "graphTooltip": 0,
       "links": [],

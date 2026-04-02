@@ -74,6 +74,8 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		vars.Dashboards[source.GetObjectMeta().GetName()] = source.Spec.CustomUID
 	}
 
+	skippedCRs := detectDuplicateDashboards(ctx, dashboards, vars)
+
 	permissions := api.GrafanaPermissionRequest{
 		Items: []*api.GrafanaPermission{
 			{
@@ -111,7 +113,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			expectedUIDs[org.OrgID64] = make(map[string]struct{})
 		}
 
-		orgErrs := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, foldersByOrg, expectedUIDs)
+		orgErrs := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, skippedCRs, foldersByOrg, expectedUIDs)
 		errs = append(errs, orgErrs...)
 		if len(orgErrs) == 0 {
 			vars.MarkTenantSynced(org.Name, time.Now())
@@ -153,11 +155,15 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	return metav1.ConditionTrue, nil
 }
 
-func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) []error {
+func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, skippedCRs map[string]struct{}, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) []error {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 	var errs []error
 
 	for _, source := range dashboards {
+		if _, skipped := skippedCRs[source.Name]; skipped {
+			log.Info("skipping duplicate dashboard", "resource", source.Name, "tenant", org.Name)
+			continue
+		}
 		if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
 			log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
 			continue
@@ -192,39 +198,31 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 
 		// Track expected dashboard UID for orphan cleanup
 		dashUID := extractDashboardUID(source)
-		if dashUID != "" {
-			expectedUIDs[org.OrgID64][dashUID] = struct{}{}
-		} else {
-			log.Info("dashboard CR has no UID (no spec.customUID, no uid in JSON); "+
-				"UID will be captured from Grafana response after sync",
-				"resource", source.Name, "tenant", org.Name)
+		if dashUID == "" {
+			e := fmt.Errorf("dashboard %s has no UID; set spec.customUID or add a uid field in spec.json", source.Name)
+			log.Error(e, "skipping dashboard without UID", "resource", source.Name, "tenant", org.Name)
+			vars.RecordTenantError(org.Name, e)
+			errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
+			continue
 		}
-
-		if req == nil {
-			log.Info("dashboard already exists, skipping", "resource", source.Name, "folderUID", folderUID)
-		} else {
-			log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
-			payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
-			if err != nil {
-				log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
-				vars.RecordTenantError(org.Name, err)
-				errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
-				continue
-			}
-			if payload.Status != "success" {
-				e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
-				log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
-				vars.RecordTenantError(org.Name, e)
-				errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
-				continue
-			}
-			// Bug 21 fix: capture Grafana-assigned UID for orphan-cleanup tracking
-			if payload.Uid != "" && dashUID == "" {
-				expectedUIDs[org.OrgID64][payload.Uid] = struct{}{}
-			}
-		}
-
+		expectedUIDs[org.OrgID64][dashUID] = struct{}{}
 		foldersByOrg[org.OrgID64][folderUID] = struct{}{}
+
+		log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
+		payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
+		if err != nil {
+			log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
+			vars.RecordTenantError(org.Name, err)
+			errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
+			continue
+		}
+		if payload.Status != "success" {
+			e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
+			log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
+			vars.RecordTenantError(org.Name, e)
+			errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
+			continue
+		}
 	}
 	return errs
 }
@@ -458,13 +456,6 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 		exists = false
 	}
 
-	log.Info("checking exists flag", "exists", exists)
-	// Some check here if dashboard has changed or not
-	if exists {
-		log.Info("dashboard already exists, skipping", "resource", cr.Name, "remoteUID", remoteUID, "uid", uid, "folderUID", folderUID, "dashWithMeta", dashWithMeta)
-		return nil, nil
-	}
-
 	// Remove status field if exists
 	// as it is not part of the models.DataSource
 	// and will cause deserialization to fail
@@ -635,6 +626,42 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		"type": ajson.StringNode("", typeStr),
 		"uid":  ajson.StringNode("", candidates[0]),
 	})
+}
+
+// detectDuplicateDashboards finds dashboards with duplicate UIDs,
+// keeps the oldest CR (by CreationTimestamp), and records errors for newer duplicates.
+// Returns a set of CR names that should be skipped during sync.
+func detectDuplicateDashboards(ctx context.Context, dashboards []*grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars) map[string]struct{} {
+	log := logf.FromContext(ctx).WithName("detectDuplicateDashboards")
+
+	type seenEntry struct {
+		crName    string
+		createdAt metav1.Time
+	}
+	seenUIDs := map[string]seenEntry{}
+	skippedCRs := map[string]struct{}{}
+
+	for _, source := range dashboards {
+		uid := extractDashboardUID(source)
+		if uid == "" {
+			continue
+		}
+		if existing, ok := seenUIDs[uid]; ok {
+			older, newer := existing.crName, source.Name
+			if source.CreationTimestamp.Before(&existing.createdAt) {
+				older, newer = source.Name, existing.crName
+				seenUIDs[uid] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+			}
+			skippedCRs[newer] = struct{}{}
+			dupErr := fmt.Errorf("duplicate dashboard UID %q: GrafanaDashboard %q conflicts with older %q — skipping the newer CR", uid, newer, older)
+			log.Error(dupErr, "duplicate dashboard UID detected")
+			vars.RecordTenantError(newer, dupErr)
+		} else {
+			seenUIDs[uid] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+		}
+	}
+
+	return skippedCRs
 }
 
 // cleanupOrphanDashboards removes dashboards from operator-managed folders that

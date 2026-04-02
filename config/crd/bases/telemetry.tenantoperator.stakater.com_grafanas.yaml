@@ -46,6 +46,10 @@ spec:
                 - Delete
                 - Orphan
                 type: string
+              resyncInterval:
+                description: ResyncInterval is the periodic reconciliation interval.
+                  Defaults to 30s.
+                type: string
               scaffolding:
                 description: Additional configuration for scaffolding resources.
                 properties:

@@ -182,12 +182,15 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
+	resync := ext.Spec.GetResyncInterval()
 	// Requeue if any tenants had errors, so they get retried
 	if len(vars.TenantErrors) > 0 {
-		log.Info("requeuing due to tenant errors", "count", len(vars.TenantErrors))
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		log.Info("requeuing due to tenant errors", "count", len(vars.TenantErrors), "after", resync)
 	}
-	return ctrl.Result{}, nil
+
+	// Periodic requeue ensures orphan cleanup runs even when delete events
+	// for GrafanaDatasource/GrafanaDashboard CRs are missed by the informer.
+	return ctrl.Result{RequeueAfter: resync}, nil
 }
 
 // updateStatusWithRetry re-fetches the latest CR, copies the desired status
@@ -212,6 +215,42 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		}
 		return nil
 	})
+}
+
+// mapResourceToExtGrafana maps any watched resource event to all Grafana
+// extension CRs so that each CR's reconciler can decide relevance internally.
+// This avoids namespace-mismatch issues when the watched resource (e.g.
+// GrafanaDatasource, GrafanaDashboard) lives in a different namespace than the
+// extension CR.
+func (r *GrafanaReconciler) mapResourceToExtGrafana(ctx context.Context, obj client.Object) []ctrl.Request {
+	log := logf.FromContext(ctx).WithName("mapResourceToExtGrafana")
+	var gl extv1alpha1.GrafanaList
+	if err := r.List(ctx, &gl); err != nil {
+		log.Error(err, "failed to list Grafana extension CRs",
+			"resourceName", obj.GetName(),
+			"resourceNamespace", obj.GetNamespace())
+		return nil
+	}
+	if len(gl.Items) == 0 {
+		log.Info("no Grafana extension CRs found",
+			"resourceName", obj.GetName(),
+			"resourceNamespace", obj.GetNamespace())
+		return nil
+	}
+	reqs := make([]ctrl.Request, 0, len(gl.Items))
+	for i := range gl.Items {
+		reqs = append(reqs, ctrl.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: gl.Items[i].Namespace,
+				Name:      gl.Items[i].Name,
+			},
+		})
+	}
+	log.V(1).Info("enqueuing Grafana extension CRs",
+		"resourceName", obj.GetName(),
+		"resourceNamespace", obj.GetNamespace(),
+		"matchedCRs", len(reqs))
+	return reqs
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -242,17 +281,6 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		},
 	}
 
-	grafanaNs := ""
-	{
-		var list extv1alpha1.GrafanaList
-		if err := r.List(context.Background(), &list); err == nil && len(list.Items) > 0 {
-			grafanaNs = list.Items[0].Spec.Server.Namespace
-		}
-	}
-	nsFilter := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return grafanaNs == "" || o.GetNamespace() == grafanaNs
-	})
-
 	// Target GVK for Tenant (unchanged)
 	tenantGVK := schema.GroupVersionKind{
 		Group:   "tenantoperator.stakater.com",
@@ -273,44 +301,6 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		tu.SetGroupVersionKind(tenantGVK)
 		tenantProto = tu
 	}
-
-	// index Grafana by spec.server.namespace to map DS.namespace -> matching Grafana CR(s)
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
-		&extv1alpha1.Grafana{}, "spec.serverNamespace",
-		func(obj client.Object) []string {
-			g := obj.(*extv1alpha1.Grafana)
-			if g.Spec.Server.Namespace == "" {
-				return nil
-			}
-			return []string{g.Spec.Server.Namespace}
-		},
-	); err != nil {
-		return err
-	}
-
-	// map GrafanaDatasource -> Grafana CR(s) whose spec.server.namespace == DS namespace
-	mapDsToExtByServerNs := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-		ds, ok := obj.(*grafanav1beta1.GrafanaDatasource)
-		if !ok {
-			return nil
-		}
-		var gl extv1alpha1.GrafanaList
-		if err := r.List(ctx, &gl, client.MatchingFields{
-			"spec.serverNamespace": ds.GetNamespace(),
-		}); err != nil {
-			return nil
-		}
-		reqs := make([]ctrl.Request, 0, len(gl.Items))
-		for i := range gl.Items {
-			reqs = append(reqs, ctrl.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: gl.Items[i].Namespace,
-					Name:      gl.Items[i].Name,
-				},
-			})
-		}
-		return reqs
-	})
 
 	// predicate that fires when a GrafanaDatasource becomes synchronized
 	// OR when an already-synchronized datasource's spec changes (generation bump).
@@ -375,25 +365,10 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
-		// fire reconcile when a GrafanaDatasource becomes Synchronized=True in the server namespace of a Grafana CR
-		Watches(&grafanav1beta1.GrafanaDatasource{}, mapDsToExtByServerNs, builder.WithPredicates(dsSyncPredicate)).
-		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-
-			var list extv1alpha1.GrafanaList
-			if err := r.Client.List(ctx, &list); err != nil {
-				return nil
-			}
-			reqs := make([]ctrl.Request, 0, len(list.Items))
-			for i := range list.Items {
-				reqs = append(reqs, ctrl.Request{
-					NamespacedName: types.NamespacedName{
-						Namespace: list.Items[i].Namespace,
-						Name:      list.Items[i].Name,
-					},
-				})
-			}
-			return reqs
-		}), builder.WithPredicates(dsPred, nsFilter)).
+		// fire reconcile when a GrafanaDatasource is synchronized, updated, or deleted
+		Watches(&grafanav1beta1.GrafanaDatasource{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsSyncPredicate)).
+		// fire reconcile when a GrafanaDashboard is created, updated, or deleted
+		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsPred)).
 		// fire reconcile when an SSO secret referenced by a Grafana CR changes
 		Watches(&corev1.Secret{}, mapSecretToExtGrafana).
 		Named("grafana").

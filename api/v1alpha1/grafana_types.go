@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -244,6 +246,20 @@ type GrafanaSpec struct {
 	// +kubebuilder:validation:Enum=Delete;Orphan
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:select:Delete","urn:alm:descriptor:com.tectonic.ui:select:Orphan"},displayName="Deletion Policy"
 	DeletionPolicy DeletionPolicyType `json:"deletionPolicy,omitempty"`
+	// ResyncInterval is the periodic reconciliation interval. Defaults to 30s.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Resync Interval"
+	ResyncInterval *metav1.Duration `json:"resyncInterval,omitempty"`
+}
+
+const DefaultResyncInterval = 30 * time.Second
+
+// GetResyncInterval returns the configured resync interval or the default (30s).
+func (s *GrafanaSpec) GetResyncInterval() time.Duration {
+	if s.ResyncInterval != nil {
+		return s.ResyncInterval.Duration
+	}
+	return DefaultResyncInterval
 }
 
 type StatusDetails struct {

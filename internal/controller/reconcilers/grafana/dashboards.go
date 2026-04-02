@@ -48,11 +48,6 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		log.Error(err, "failed to list synchronized dashboards")
 		return metav1.ConditionFalse, err
 	}
-	if len(dashboards) == 0 {
-		log.V(1).Info("No valid dashboards found")
-		return metav1.ConditionTrue, nil
-	}
-
 	// Bug 6: warn about dashboards in non-server namespaces with MTO annotations.
 	// These are NOT managed by MTO but may be synced by the Grafana Operator independently.
 	{
@@ -136,7 +131,21 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// Orphan cleanup: remove dashboards in operator-managed folders that no longer match a CR.
 	// Uses protectedUIDs (built from all eligible CRs) instead of expectedUIDs
 	// to avoid deleting dashboards whose base CR is temporarily unhealthy.
-	r.cleanupOrphanDashboards(ctx, vars.Organisations, foldersByOrg, protectedUIDs)
+	// Build cleanupFolders by merging synced folders with default folders so that
+	// cleanup still runs when all dashboard CRs have been deleted (foldersByOrg empty).
+	cleanupFolders := make(map[int64]map[string]struct{})
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		cleanupFolders[org.OrgID64] = map[string]struct{}{
+			fmt.Sprintf("org-%d-default", org.OrgID64): {},
+		}
+		for uid := range foldersByOrg[org.OrgID64] {
+			cleanupFolders[org.OrgID64][uid] = struct{}{}
+		}
+	}
+	r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
 
 	if len(errs) > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)

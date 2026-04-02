@@ -561,6 +561,122 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-1", "dash-2"))
 		})
+
+		// --- Edge case tests for dashboard deletion cleanup ---
+
+		It("should delete orphan in default folder when all CRs are deleted (cleanupFolders pre-populated)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// Simulates cleanupFolders built with default folder (no sync happened)
+			cleanupFolders := map[int64]map[string]struct{}{
+				2: {fmt.Sprintf("org-%d-default", int64(2)): {}},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{} // all CRs deleted
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "grafana-assigned-uid", Title: "Deleted CR Dashboard", FolderUID: "org-2-default"},
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(1))
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("grafana-assigned-uid"))
+		})
+
+		It("should not error when default folder does not exist in Grafana (search returns empty)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			cleanupFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{} // folder doesn't exist, empty results
+
+			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(1))
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+
+		It("should delete only orphan when multiple dashboards exist and one CR is deleted", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// cleanupFolders includes both default and synced folder
+			cleanupFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}, "custom-folder": {}},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{
+				2: {"dash-alive": {}}, // one CR still exists
+			}
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "dash-alive", Title: "Still Exists", FolderUID: "org-2-default"},
+				{UID: "dash-deleted", Title: "Deleted CR", FolderUID: "org-2-default"},
+				{UID: "dash-custom-deleted", Title: "Custom Folder Deleted", FolderUID: "custom-folder"},
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(2))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-deleted", "dash-custom-deleted"))
+		})
+
+		It("should delete Grafana-assigned UID dashboard when CR with no customUID is deleted", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			cleanupFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+			// CR had no customUID, Grafana assigned "auto-uid-abc123"
+			// After CR deletion, this UID is not in protectedUIDs
+			protectedUIDs := map[int64]map[string]struct{}{}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "auto-uid-abc123", Title: "No CustomUID Dashboard", FolderUID: "org-2-default"},
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("auto-uid-abc123"))
+		})
+
+		It("should not find orphan in custom folder when only default folder is in cleanupFolders (known limitation)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// Only default folder — custom folder not tracked because last CR in it was deleted
+			cleanupFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{}
+
+			// Orphan is in custom-folder, but we only search org-2-default
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{} // nothing in default folder
+
+			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(1))
+			Expect(mock.deleteCallCount).To(Equal(0)) // orphan in custom folder is missed
+		})
+
+		It("should be a no-op when orgs list is empty", func() {
+			orgs := []*extv1alpha1.TenantOrg{}
+			cleanupFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{}
+
+			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+
+			Expect(mock.searchCallCount).To(Equal(0))
+			Expect(mock.deleteCallCount).To(Equal(0))
+		})
 	})
 
 	Context("extractDashboardUID", Label("reconciler"), Label("dashboards"), Label("uid-extraction"), func() {

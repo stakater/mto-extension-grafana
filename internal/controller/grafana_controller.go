@@ -190,8 +190,8 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	resync := ext.Spec.GetResyncInterval()
-	if ext.Spec.ResyncInterval != nil && ext.Spec.ResyncInterval.Duration < v1alpha1.MinResyncInterval {
-		log.Info("resyncInterval too low, clamped to minimum", "requested", ext.Spec.ResyncInterval.Duration, "minimum", v1alpha1.MinResyncInterval)
+	if ext.Spec.ResyncInterval != nil && ext.Spec.ResyncInterval.Duration < extv1alpha1.MinResyncInterval {
+		log.Info("resyncInterval too low, clamped to minimum", "requested", ext.Spec.ResyncInterval.Duration, "minimum", extv1alpha1.MinResyncInterval)
 	}
 	// Requeue if any tenants had errors, so they get retried
 	if len(vars.TenantErrors) > 0 {

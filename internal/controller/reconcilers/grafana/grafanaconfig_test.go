@@ -27,6 +27,7 @@ import (
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -183,7 +184,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
-			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewGrafanaConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
@@ -220,7 +221,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				ApiUrl:            utils.IdpURL + "/dex/api",
 			}
 
-			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewGrafanaConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, secretVars, testHelper.GetScheme(), ctrlReq)
@@ -237,7 +238,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
-			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewGrafanaConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)

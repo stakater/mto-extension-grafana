@@ -29,6 +29,7 @@ import (
 	"github.com/spyzhov/ajson"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -142,7 +143,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("calling the reconciler")
-			r := NewDashboardsReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewDashboardsReconciler(reconcilers.ReconcilerDeps{
+				Client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				APIReader: testHelper.GetGlobals().GetK8sWatchClient(),
+			})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)

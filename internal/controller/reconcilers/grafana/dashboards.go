@@ -25,19 +25,21 @@ import (
 
 type DashboardsReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewDashboardsReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewDashboardsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &DashboardsReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
 func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
 	if err != nil {
 		return metav1.ConditionFalse, err
 	}

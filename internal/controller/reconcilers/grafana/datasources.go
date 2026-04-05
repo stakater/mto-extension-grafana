@@ -32,12 +32,14 @@ const (
 
 type DatasourcesReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewDatasourcesReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewDatasourcesReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &DatasourcesReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -51,7 +53,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	// Acquire/refresh API client
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
 	if err != nil {
 		log.Error(err, "failed to get Grafana API client")
 		return metav1.ConditionFalse, err
@@ -417,7 +419,7 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 		log.V(1).Info("applying ValuesFrom overrides", "resource", cr.Name, "count", len(cr.Spec.ValuesFrom))
 	}
 	for _, override := range cr.Spec.ValuesFrom {
-		val, key, err := getReferencedValue(ctx, r.client, cr, override.ValueFrom)
+		val, key, err := getReferencedValue(ctx, r.client, r.apiReader, cr, override.ValueFrom)
 		if err != nil {
 			return nil, fmt.Errorf("getting referenced value: %w", err)
 		}

@@ -21,12 +21,14 @@ import (
 
 type OrganisationsReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewOrganisationsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &OrganisationsReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -42,7 +44,7 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		}
 	}
 
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
 	if err != nil {
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err

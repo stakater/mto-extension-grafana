@@ -20,12 +20,14 @@ import (
 )
 
 type OperatorConfigReconciler struct {
-	client client.Client
+	client    client.Client
+	apiReader client.Reader
 }
 
-func NewOperatorConfigReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewOperatorConfigReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &OperatorConfigReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -191,9 +193,10 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 		Name:      cr.Spec.Sso.SecretRef.Name,
 	}
 
+	secretGetter := secretReaderOrFallback(r.apiReader, r.client)
 	s := &corev1.Secret{}
-	if err := r.client.Get(ctx, objectKey, s); err != nil {
-		return fmt.Errorf("unable to locate SSO settings, verify that they exists, key: %+v", objectKey)
+	if err := secretGetter.Get(ctx, objectKey, s); err != nil {
+		return fmt.Errorf("unable to locate SSO settings, verify that they exists, key: %+v: %w", objectKey, err)
 	}
 
 	if len(s.Data) <= 0 {
@@ -210,6 +213,11 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 
 	// Populate vars.Idp from secret data
 	vars.Idp = r.buildIdpSpecFromSecret(s)
+
+	// Label the secret so the manager's filtered cache includes it
+	if err := ensureSsoSecretLabel(ctx, r.client, s); err != nil {
+		return fmt.Errorf("ensuring SSO secret label: %w", err)
+	}
 
 	return nil
 }

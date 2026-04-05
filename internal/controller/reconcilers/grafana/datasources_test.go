@@ -29,6 +29,7 @@ import (
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -251,7 +252,10 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("calling the reconciler")
-			r := NewDatasourcesReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewDatasourcesReconciler(reconcilers.ReconcilerDeps{
+				Client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				APIReader: testHelper.GetGlobals().GetK8sWatchClient(),
+			})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)

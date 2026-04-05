@@ -250,7 +250,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			ctx := context.Background()
 			By("trying to get a configured API client instance")
 			var apiClient api.Client
-			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
 			Expect(err).Should(HaveOccurred())
 			Expect(apiClient).Should(BeNil())
 		})
@@ -260,7 +260,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			testHelper.InstallGrafana()
 			By("trying to get a configured API client instance")
 			var apiClient api.Client
-			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(apiClient).ShouldNot(BeNil())
 		})
@@ -274,7 +274,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			Expect(instance.Spec.Server.Name).To(Equal("grafana"))
 
 			var apiClient api.Client
-			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetGlobals().GetK8sWatchClient(), instance, &apiClient)
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(apiClient).ShouldNot(BeNil())
 		})
@@ -291,7 +291,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 				},
 			}
 			var apiClient api.Client
-			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), ext, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetGlobals().GetK8sWatchClient(), ext, &apiClient)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("nonexistent"))
 		})
@@ -308,7 +308,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 				},
 			}
 			var apiClient api.Client
-			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), ext, &apiClient)
+			err := getApiClient(ctx, testHelper.GetGlobals().GetK8sWatchClient(), testHelper.GetGlobals().GetK8sWatchClient(), ext, &apiClient)
 			Expect(err).Should(HaveOccurred())
 		})
 
@@ -848,14 +848,14 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 	Context("getApiClient edge cases", Label("unit"), Label("common"), func() {
 		It("returns error when extension is nil", func() {
 			var apiClient api.Client
-			err := getApiClient(context.Background(), nil, nil, &apiClient)
+			err := getApiClient(context.Background(), nil, nil, nil, &apiClient)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("extension cannot be nil"))
 		})
 
 		It("returns error when apiClient pointer is nil", func() {
 			ext := &extensionv1alpha1.Grafana{}
-			err := getApiClient(context.Background(), nil, ext, nil)
+			err := getApiClient(context.Background(), nil, nil, ext, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("apiClient cannot be nil"))
 		})

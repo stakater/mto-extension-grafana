@@ -46,6 +46,10 @@ import (
 const (
 	defaultDisabledAnnotationKey = "mto.grafana/disabled"
 	defaultTenantAnnotationKey   = "mto.grafana/tenant"
+
+	// LabelSsoSecret is applied to SSO secrets so the manager's
+	// label-filtered cache only watches relevant secrets.
+	LabelSsoSecret = "mto.grafana/sso-secret"
 )
 
 func resolveScaffoldingAnnotationKeys(ext *extensionv1alpha1.Grafana) (string, string) {
@@ -172,7 +176,7 @@ func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *exte
 	return fmt.Errorf("grafana instance %s/%s not found", ext.Spec.Server.Namespace, ext.Spec.Server.Name)
 }
 
-func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
+func getApiClient(ctx context.Context, k8sClient client.Client, apiReader client.Reader, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
 	log := logf.FromContext(ctx).WithName("getApiClient")
 
 	// Validate inputs
@@ -205,8 +209,9 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 	adminSecretName := fmt.Sprintf("%s-admin-credentials", graf.Name)
 	secretKey := types.NamespacedName{Namespace: graf.Namespace, Name: adminSecretName}
 
+	secretGetter := secretReaderOrFallback(apiReader, k8sClient)
 	var credentials corev1.Secret
-	if err := k8sClient.Get(ctx, secretKey, &credentials); err != nil {
+	if err := secretGetter.Get(ctx, secretKey, &credentials); err != nil {
 		log.Error(err, "failed to retrieve Grafana admin credentials", "namespace", secretKey.Namespace, "secretName", secretKey.Name)
 		return fmt.Errorf("failed to retrieve Grafana admin credentials %s/%s: %w", secretKey.Namespace, secretKey.Name, err)
 	}
@@ -245,25 +250,26 @@ func ResetApiClientCache() {
 
 // getOrInitApiClient returns the cached API client if available,
 // or initializes a new one and caches it for subsequent stages.
-func getOrInitApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana) (api.Client, error) {
+func getOrInitApiClient(ctx context.Context, k8sClient client.Client, apiReader client.Reader, ext *extensionv1alpha1.Grafana) (api.Client, error) {
 	if cachedApiClient != nil {
 		return cachedApiClient, nil
 	}
 	var c api.Client
-	if err := getApiClient(ctx, k8sClient, ext, &c); err != nil {
+	if err := getApiClient(ctx, k8sClient, apiReader, ext, &c); err != nil {
 		return nil, err
 	}
 	cachedApiClient = c
 	return c, nil
 }
 
-func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectMetaAccessor, source grafanav1beta1.ValueFromSource) (string, string, error) {
+func getReferencedValue(ctx context.Context, cl client.Client, apiReader client.Reader, cr metav1.ObjectMetaAccessor, source grafanav1beta1.ValueFromSource) (string, string, error) {
 	objMeta := cr.GetObjectMeta()
 
 	if source.SecretKeyRef != nil {
 		s := &corev1.Secret{}
 
-		err := cl.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.SecretKeyRef.Name}, s)
+		secretGetter := secretReaderOrFallback(apiReader, cl)
+		err := secretGetter.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.SecretKeyRef.Name}, s)
 		if err != nil {
 			return "", "", err
 		}
@@ -304,6 +310,34 @@ func toSettingValue(v string) any {
 
 func trimBytes(val []byte) string {
 	return trimStr(string(val))
+}
+
+// secretReaderOrFallback returns apiReader if non-nil, otherwise falls back to fallback.
+func secretReaderOrFallback(apiReader client.Reader, fallback client.Reader) client.Reader {
+	if apiReader != nil {
+		return apiReader
+	}
+	return fallback
+}
+
+// ensureSsoSecretLabel patches the LabelSsoSecret label onto the secret
+// so the manager's label-filtered cache includes it in future watch events.
+func ensureSsoSecretLabel(ctx context.Context, cl client.Client, secret *corev1.Secret) error {
+	if secret == nil {
+		return fmt.Errorf("cannot label nil secret")
+	}
+	if secret.Labels != nil && secret.Labels[LabelSsoSecret] == "true" {
+		return nil
+	}
+	patch := client.MergeFrom(secret.DeepCopy())
+	if secret.Labels == nil {
+		secret.Labels = make(map[string]string)
+	}
+	secret.Labels[LabelSsoSecret] = "true"
+	if err := cl.Patch(ctx, secret, patch); err != nil {
+		return fmt.Errorf("labeling SSO secret %s/%s: %w", secret.Namespace, secret.Name, err)
+	}
+	return nil
 }
 
 // getFolderUID returns the folderUID from an existing GrafanaFolder CR within the same namespace

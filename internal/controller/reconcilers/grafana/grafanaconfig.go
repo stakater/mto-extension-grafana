@@ -32,12 +32,14 @@ const roleAttributeStrict = "false"
 
 type GrafanaConfigReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewGrafanaConfigReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewGrafanaConfigReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &GrafanaConfigReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -64,7 +66,7 @@ func (r *GrafanaConfigReconciler) Reconcile(
 	}
 
 	// Initialize API client (includes health check in your implementation)
-	apiClient, err := getOrInitApiClient(ctx, r.client, cr)
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
 	if err != nil {
 		log.Error(err, "failed to initialize Grafana API client")
 		return metav1.ConditionFalse, err

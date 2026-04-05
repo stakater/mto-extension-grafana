@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	corev1 "k8s.io/api/core/v1"
@@ -125,7 +126,10 @@ var _ = Describe("Grafana Reconciler 'Organisations'", Ordered, func() {
 			err = testHelper.GetGlobals().GetK8sWatchClient().Get(context.TODO(), secretNamespaced, credentials)
 			Expect(err).ToNot(HaveOccurred())
 
-			r := NewOrganisationsReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewOrganisationsReconciler(reconcilers.ReconcilerDeps{
+				Client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				APIReader: testHelper.GetGlobals().GetK8sWatchClient(),
+			})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)

@@ -39,6 +39,7 @@ type GrafanaReconciler struct {
 	Metrics     *utils.Metrics
 	PerfMonitor *utils.PerformanceMonitor
 	Recorder    record.EventRecorder
+	APIReader   client.Reader
 }
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
@@ -106,7 +107,10 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
-		reconciler := GetReconcilerForStage(stage, r.Client)
+		reconciler := GetReconcilerForStage(stage, reconcilers.ReconcilerDeps{
+			Client:    r.Client,
+			APIReader: r.APIReader,
+		})
 		if reconciler == nil {
 			log.Info("no reconciler known for stage", "stage", stage)
 			continue
@@ -410,7 +414,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-var stageFactories = map[extv1alpha1.OperatorStageName]func(client.Client) reconcilers.OperatorReconciler{
+var stageFactories = map[extv1alpha1.OperatorStageName]func(reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler{
 	extv1alpha1.OperatorStageOperatorConfig:  reconcilers_grafana.NewOperatorConfigReconciler,
 	extv1alpha1.OperatorStageGrafanaConfig:   reconcilers_grafana.NewGrafanaConfigReconciler,
 	extv1alpha1.OperatorStageOrganisations:   reconcilers_grafana.NewOrganisationsReconciler,
@@ -419,9 +423,9 @@ var stageFactories = map[extv1alpha1.OperatorStageName]func(client.Client) recon
 	extv1alpha1.OperatorStageComplete:        reconcilers_grafana.NewCompleteReconciler,
 }
 
-func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, client client.Client) reconcilers.OperatorReconciler {
+func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	if factory, ok := stageFactories[stage]; ok {
-		return factory(client)
+		return factory(deps)
 	}
 	return nil
 }

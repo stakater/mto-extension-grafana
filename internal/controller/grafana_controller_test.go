@@ -24,6 +24,7 @@ import (
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -44,43 +45,50 @@ var _ = Describe("Grafana Controller", Ordered, func() {
 
 		It("should return non-nil for OperatorStageOperatorConfig", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageOperatorConfig, fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageOperatorConfig, deps)
 			Expect(r).NotTo(BeNil())
 		})
 
 		It("should return non-nil for OperatorStageGrafanaConfig", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageGrafanaConfig, fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageGrafanaConfig, deps)
 			Expect(r).NotTo(BeNil())
 		})
 
 		It("should return non-nil for OperatorStageOrganisations", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageOrganisations, fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageOrganisations, deps)
 			Expect(r).NotTo(BeNil())
 		})
 
 		It("should return non-nil for OperatorStageSyncDatasources", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageSyncDatasources, fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageSyncDatasources, deps)
 			Expect(r).NotTo(BeNil())
 		})
 
 		It("should return non-nil for OperatorStageSyncDashboards", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageSyncDashboards, fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageSyncDashboards, deps)
 			Expect(r).NotTo(BeNil())
 		})
 
 		It("should return non-nil for OperatorStageComplete", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageComplete, fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageComplete, deps)
 			Expect(r).NotTo(BeNil())
 		})
 
 		It("should return nil for unknown stage", func() {
 			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			r := GetReconcilerForStage(extv1alpha1.OperatorStageName("UnknownStage"), fc)
+			deps := reconcilers.ReconcilerDeps{Client: fc, APIReader: fc}
+			r := GetReconcilerForStage(extv1alpha1.OperatorStageName("UnknownStage"), deps)
 			Expect(r).To(BeNil())
 		})
 	})

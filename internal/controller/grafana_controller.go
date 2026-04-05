@@ -130,7 +130,9 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
 			utils.RecomputeReadyInPlace(ext)
-			_ = r.updateStatusWithRetry(ctx, req.NamespacedName, ext)
+			if statusErr := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); statusErr != nil {
+				log.Error(statusErr, "failed to persist failure status; will be retried on next reconcile", "stage", stage)
+			}
 			if r.Recorder != nil {
 				r.Recorder.Eventf(ext, corev1.EventTypeWarning, "ReconcileFailed", "Stage %s failed: %v", stage, err)
 			}
@@ -153,7 +155,12 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	vars.TenantErrors = allTenantErrors
 
 	if r.Recorder != nil {
-		r.Recorder.Event(ext, corev1.EventTypeNormal, "ReconcileSuccess", "All stages completed successfully")
+		if len(vars.TenantErrors) > 0 {
+			r.Recorder.Event(ext, corev1.EventTypeWarning, "ReconcilePartialSuccess",
+				fmt.Sprintf("All stages completed with %d tenant error(s)", len(vars.TenantErrors)))
+		} else {
+			r.Recorder.Event(ext, corev1.EventTypeNormal, "ReconcileSuccess", "All stages completed successfully")
+		}
 	}
 
 	// Update resource metrics
@@ -183,6 +190,9 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	resync := ext.Spec.GetResyncInterval()
+	if ext.Spec.ResyncInterval != nil && ext.Spec.ResyncInterval.Duration < v1alpha1.MinResyncInterval {
+		log.Info("resyncInterval too low, clamped to minimum", "requested", ext.Spec.ResyncInterval.Duration, "minimum", v1alpha1.MinResyncInterval)
+	}
 	// Requeue if any tenants had errors, so they get retried
 	if len(vars.TenantErrors) > 0 {
 		log.Info("requeuing due to tenant errors", "count", len(vars.TenantErrors), "after", resync)
@@ -251,6 +261,51 @@ func (r *GrafanaReconciler) mapResourceToExtGrafana(ctx context.Context, obj cli
 		"resourceNamespace", obj.GetNamespace(),
 		"matchedCRs", len(reqs))
 	return reqs
+}
+
+// mapSecretToExtGrafana maps SSO secret changes to the Grafana CRs that
+// reference them via Spec.Sso.SecretRef.Name. Only returns requests for CRs
+// whose SecretRef name matches the changed secret and that live in the same
+// namespace.
+func (r *GrafanaReconciler) mapSecretToExtGrafana(ctx context.Context, obj client.Object) []ctrl.Request {
+	log := logf.FromContext(ctx).WithName("mapSecretToExtGrafana")
+	secret, ok := obj.(*corev1.Secret)
+	if !ok {
+		log.Error(fmt.Errorf("expected *corev1.Secret, got %T", obj), "unexpected object type")
+		return nil
+	}
+	var extList extv1alpha1.GrafanaList
+	if err := r.List(ctx, &extList); err != nil {
+		log.Error(err, "failed to list Grafana extension CRs",
+			"secretName", secret.Name,
+			"secretNamespace", secret.Namespace)
+		return nil
+	}
+	var reqs []ctrl.Request
+	for i := range extList.Items {
+		g := &extList.Items[i]
+		if g.Spec.Sso.SecretRef.Name == secret.Name &&
+			g.Namespace == secret.Namespace {
+			reqs = append(reqs, ctrl.Request{
+				NamespacedName: types.NamespacedName{Namespace: g.Namespace, Name: g.Name},
+			})
+		}
+	}
+	log.V(1).Info("enqueuing Grafana extension CRs for secret change",
+		"secretName", secret.Name,
+		"secretNamespace", secret.Namespace,
+		"matchedCRs", len(reqs))
+	return reqs
+}
+
+// secretPredicate filters Secret events for the SSO secret watcher.
+// GenericEvents are suppressed because they originate from external event
+// sources, not from Kubernetes API watches.
+var secretPredicate = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return true },
+	UpdateFunc:  func(event.UpdateEvent) bool { return true },
+	DeleteFunc:  func(event.DeleteEvent) bool { return true },
+	GenericFunc: func(event.GenericEvent) bool { return false },
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -342,26 +397,6 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}
 
-	// Map SSO secret changes to the Grafana CRs that reference them
-	mapSecretToExtGrafana := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-		secret := obj.(*corev1.Secret)
-		var extList extv1alpha1.GrafanaList
-		if err := r.List(ctx, &extList); err != nil {
-			return nil
-		}
-		var reqs []ctrl.Request
-		for i := range extList.Items {
-			g := &extList.Items[i]
-			if g.Spec.Sso.SecretRef.Name == secret.Name &&
-				g.Namespace == secret.Namespace {
-				reqs = append(reqs, ctrl.Request{
-					NamespacedName: types.NamespacedName{Namespace: g.Namespace, Name: g.Name},
-				})
-			}
-		}
-		return reqs
-	})
-
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
@@ -370,7 +405,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// fire reconcile when a GrafanaDashboard is created, updated, or deleted
 		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsPred)).
 		// fire reconcile when an SSO secret referenced by a Grafana CR changes
-		Watches(&corev1.Secret{}, mapSecretToExtGrafana).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate)).
 		Named("grafana").
 		Complete(r)
 }

@@ -97,7 +97,10 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 	log.Info("synchronizing datasources per organisation", "orgCount", len(vars.Organisations))
 
-	protectedUIDs := r.buildDatasourceProtectedUIDs(ctx, cr, vars)
+	protectedUIDs, protectedErr := r.buildDatasourceProtectedUIDs(ctx, cr, vars)
+	if protectedErr != nil {
+		log.Error(protectedErr, "skipping orphan cleanup to avoid mass deletion")
+	}
 
 	// Per org, per datasource — track expected UIDs for orphan cleanup
 	expectedUIDs := map[int64]map[string]struct{}{}
@@ -170,30 +173,32 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
-	for _, org := range vars.Organisations {
-		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
-		suffix := "-" + org.Name
+	if protectedErr == nil {
+		for _, org := range vars.Organisations {
+			orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+			suffix := "-" + org.Name
 
-		remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
-		if err != nil {
-			orgLog.Error(err, "failed to list datasources for orphan cleanup")
-			continue
-		}
-
-		protected := protectedUIDs[org.OrgID64]
-		if protected == nil {
-			protected = map[string]struct{}{}
-		}
-		for _, ds := range remote {
-			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+			remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
+			if err != nil {
+				orgLog.Error(err, "failed to list datasources for orphan cleanup")
 				continue
 			}
-			if _, ok := protected[ds.UID]; ok {
-				continue
+
+			protected := protectedUIDs[org.OrgID64]
+			if protected == nil {
+				protected = map[string]struct{}{}
 			}
-			orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
-			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
-				orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+			for _, ds := range remote {
+				if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+					continue
+				}
+				if _, ok := protected[ds.UID]; ok {
+					continue
+				}
+				orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
+				if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
+					orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+				}
 			}
 		}
 	}
@@ -208,12 +213,12 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 // buildDatasourceProtectedUIDs builds a per-org set of datasource UIDs that must not be
 // deleted during orphan cleanup. Built from ALL eligible CRs (regardless of sync status)
 // so orphan cleanup won't delete tenant datasources whose base CR exists but is temporarily unhealthy.
-func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) map[int64]map[string]struct{} {
+func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) (map[int64]map[string]struct{}, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceProtectedUIDs")
 
 	eligible, eligibleErr := r.getEligibleDatasources(ctx, cr)
 	if eligibleErr != nil {
-		log.Error(eligibleErr, "failed to list eligible datasources for orphan protection; orphan cleanup will use synced set only")
+		return nil, fmt.Errorf("failed to list eligible datasources for orphan protection: %w", eligibleErr)
 	}
 	protectedUIDs := map[int64]map[string]struct{}{}
 	for _, org := range vars.Organisations {
@@ -230,7 +235,7 @@ func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context
 		}
 	}
 	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
-	return protectedUIDs
+	return protectedUIDs, nil
 }
 
 // detectDuplicateDatasources finds datasources with duplicate UIDs or names,
@@ -478,6 +483,9 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 }
 
 func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSource) (int, error) {
+	if datasource.JsonData == nil {
+		return 0, fmt.Errorf("jsonData is nil (expected httpHeaderName<N>=X-Scope-OrgID)")
+	}
 	// Expect jsonData to have httpHeaderName<N>: "X-Scope-OrgID"
 	for k, v := range datasource.JsonData.MustMap() {
 		if strings.HasPrefix(k, "httpHeaderName") && v == "X-Scope-OrgID" {

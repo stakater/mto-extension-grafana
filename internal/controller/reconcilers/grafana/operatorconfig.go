@@ -41,11 +41,11 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 	err = r.client.Update(ctx, cr)
 	if err != nil {
 		if apierrors.IsConflict(err) {
-			// Someone else updated the CR; log and let the next reconcile handle it
+			// Someone else updated the CR; defaults are applied in memory for
+			// downstream stages, persist will succeed on the next reconcile.
 			log.V(1).Info("conflict updating resource with default values; will retry on next reconcile",
 				"name", cr.Name, "namespace", cr.Namespace)
-			// Do NOT propagate the error, so this stage is not marked as FAIL
-			return metav1.ConditionFalse, nil
+			return metav1.ConditionTrue, nil
 		}
 
 		log.V(1).Error(err, "failed to update resource with default values")

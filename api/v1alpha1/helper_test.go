@@ -23,6 +23,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestHelpers(t *testing.T) {
@@ -277,6 +278,37 @@ var _ = Describe("TenantOrg Helper Functions", func() {
 			vars.MarkTenantSynced("tenant-y", syncTime)
 
 			Expect(vars.TenantLastSync).To(HaveKeyWithValue("tenant-y", "2026-03-26T12:30:00Z"))
+		})
+	})
+
+	Describe("GetResyncInterval", func() {
+		It("should return default when ResyncInterval is nil", func() {
+			spec := &GrafanaSpec{}
+			Expect(spec.GetResyncInterval()).To(Equal(DefaultResyncInterval))
+		})
+
+		It("should return the configured value when above minimum", func() {
+			d := metav1.Duration{Duration: 60 * time.Second}
+			spec := &GrafanaSpec{ResyncInterval: &d}
+			Expect(spec.GetResyncInterval()).To(Equal(60 * time.Second))
+		})
+
+		It("should clamp to minimum when configured value is below minimum", func() {
+			d := metav1.Duration{Duration: 2 * time.Second}
+			spec := &GrafanaSpec{ResyncInterval: &d}
+			Expect(spec.GetResyncInterval()).To(Equal(MinResyncInterval))
+		})
+
+		It("should clamp zero to minimum", func() {
+			d := metav1.Duration{Duration: 0}
+			spec := &GrafanaSpec{ResyncInterval: &d}
+			Expect(spec.GetResyncInterval()).To(Equal(MinResyncInterval))
+		})
+
+		It("should return exact minimum when configured at minimum", func() {
+			d := metav1.Duration{Duration: MinResyncInterval}
+			spec := &GrafanaSpec{ResyncInterval: &d}
+			Expect(spec.GetResyncInterval()).To(Equal(MinResyncInterval))
 		})
 	})
 

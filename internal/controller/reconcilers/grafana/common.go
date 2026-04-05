@@ -355,14 +355,10 @@ func getTenantsAndOrgs(ctx context.Context, k8sClient client.Client, apiClient a
 	// --- Tenants from MTO ---
 	mtoList, err := getTenants(ctx, k8sClient)
 	if err != nil {
-		log.V(1).Error(err, "failed to get Tenant resources")
+		log.Error(err, "failed to get Tenant resources")
+		return nil, fmt.Errorf("failed to get Tenant resources: %w", err)
 	}
-	var tenantItems []mto.Tenant
-	if mtoList != nil {
-		tenantItems = mtoList.Items
-	} else {
-		tenantItems = nil
-	}
+	tenantItems := mtoList.Items
 	if len(tenantItems) == 0 {
 		log.V(1).Info("no Tenant resources found")
 	}

@@ -1497,6 +1497,22 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(req).To(BeNil())
 		})
 
+		It("should return error when uid is not a string", func() {
+			source.Spec.JSON = `{"uid":123,"title":"Test","panels":[]}`
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("invalid uid type"))
+			Expect(req).To(BeNil())
+		})
+
+		It("should return error when title is not a string", func() {
+			source.Spec.JSON = `{"uid":"dash-1","title":null,"panels":[]}`
+			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("invalid title type"))
+			Expect(req).To(BeNil())
+		})
+
 		It("should build request when dashboard does not exist (404)", func() {
 			source.Spec.JSON = `{"uid":"new-dash","title":"New Dashboard","panels":[]}`
 			source.Spec.CustomUID = "new-dash"

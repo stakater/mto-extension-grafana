@@ -880,7 +880,8 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				},
 			}
 
-			result := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
 			// "same-group" must appear exactly once (the owner entry wins)
 			Expect(strings.Count(result, "same-group")).To(Equal(1),
 				"Bug 34 fix: duplicate pattern+orgID pair should be deduplicated")
@@ -922,7 +923,8 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				},
 			}
 
-			result := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
 			// All three patterns are distinct, so all should appear
 			Expect(strings.Count(result, testHelper.GetTenantName())).To(Equal(3),
 				"Bug 34 fix: distinct patterns for the same org should all appear")
@@ -955,7 +957,8 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				},
 			}
 
-			result := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.Count(result, "all-roles-group")).To(Equal(1),
 				"Bug 34 fix: triple-duplicate pattern should appear only once")
 			Expect(result).To(Equal("all-roles-group:5:Admin"),

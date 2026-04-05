@@ -24,11 +24,13 @@ import (
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 var _ = Describe("Grafana Controller", Ordered, func() {
@@ -190,6 +192,164 @@ var _ = Describe("Grafana Controller", Ordered, func() {
 			Expect(reqs[0]).To(Equal(ctrl.Request{
 				NamespacedName: types.NamespacedName{Namespace: "ext-ns", Name: "grafana-ext"},
 			}))
+		})
+	})
+
+	Context("mapSecretToExtGrafana", Label("controller"), Label("watcher"), func() {
+		var (
+			fakeScheme *runtime.Scheme
+			ctx        context.Context
+		)
+
+		BeforeEach(func() {
+			fakeScheme = runtime.NewScheme()
+			_ = extv1alpha1.AddToScheme(fakeScheme)
+			_ = corev1.AddToScheme(fakeScheme)
+			ctx = context.TODO()
+		})
+
+		newExtCRWithSecret := func(name, namespace, secretRefName string) *extv1alpha1.Grafana {
+			return &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: "server-ns"},
+					Sso: extv1alpha1.SsoSpec{
+						Mode:      extv1alpha1.ClusterModeSecret,
+						SecretRef: extv1alpha1.SecretRef{Name: secretRefName},
+					},
+				},
+			}
+		}
+
+		It("should return request when secret matches CR's SecretRef name and namespace", func() {
+			extCR := newExtCRWithSecret("grafana-ext", "ns-a", "my-sso-secret")
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(extCR).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-sso-secret", Namespace: "ns-a"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(HaveLen(1))
+			Expect(reqs[0].NamespacedName).To(Equal(types.NamespacedName{Namespace: "ns-a", Name: "grafana-ext"}))
+		})
+
+		It("should return empty when secret name matches but namespace differs", func() {
+			extCR := newExtCRWithSecret("grafana-ext", "ns-a", "my-sso-secret")
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(extCR).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-sso-secret", Namespace: "ns-b"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(BeEmpty())
+		})
+
+		It("should return empty when namespace matches but secret name differs", func() {
+			extCR := newExtCRWithSecret("grafana-ext", "ns-a", "my-sso-secret")
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(extCR).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "other-secret", Namespace: "ns-a"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(BeEmpty())
+		})
+
+		It("should return only matching CR when multiple CRs exist", func() {
+			ext1 := newExtCRWithSecret("grafana-1", "ns-a", "sso-cred")
+			ext2 := newExtCRWithSecret("grafana-2", "ns-b", "other-cred")
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(ext1, ext2).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "sso-cred", Namespace: "ns-a"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(HaveLen(1))
+			Expect(reqs[0].NamespacedName).To(Equal(types.NamespacedName{Namespace: "ns-a", Name: "grafana-1"}))
+		})
+
+		It("should return all matching CRs when multiple CRs reference the same secret", func() {
+			ext1 := newExtCRWithSecret("grafana-1", "ns-a", "shared-secret")
+			ext2 := newExtCRWithSecret("grafana-2", "ns-a", "shared-secret")
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(ext1, ext2).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "shared-secret", Namespace: "ns-a"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(HaveLen(2))
+			names := []types.NamespacedName{reqs[0].NamespacedName, reqs[1].NamespacedName}
+			Expect(names).To(ContainElements(
+				types.NamespacedName{Namespace: "ns-a", Name: "grafana-1"},
+				types.NamespacedName{Namespace: "ns-a", Name: "grafana-2"},
+			))
+		})
+
+		It("should return empty when no Grafana CRs exist", func() {
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "any-secret", Namespace: "any-ns"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(BeEmpty())
+		})
+
+		It("should return empty when CR has empty SecretRef (inline/disabled mode)", func() {
+			extCR := &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{Name: "grafana-ext", Namespace: "ns-a"},
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: "server-ns"},
+					Sso: extv1alpha1.SsoSpec{
+						Mode: extv1alpha1.ClusterModeInline,
+					},
+				},
+			}
+			fc := crfake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(extCR).Build()
+			r := &GrafanaReconciler{Client: fc, Scheme: fakeScheme}
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "some-secret", Namespace: "ns-a"},
+			}
+			reqs := r.mapSecretToExtGrafana(ctx, secret)
+			Expect(reqs).To(BeEmpty())
+		})
+	})
+
+	Context("secretPredicate", Label("controller"), Label("watcher"), func() {
+		It("should accept CreateEvent", func() {
+			result := secretPredicate.Create(event.CreateEvent{
+				Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}},
+			})
+			Expect(result).To(BeTrue())
+		})
+
+		It("should accept UpdateEvent", func() {
+			result := secretPredicate.Update(event.UpdateEvent{
+				ObjectOld: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}},
+				ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}},
+			})
+			Expect(result).To(BeTrue())
+		})
+
+		It("should accept DeleteEvent", func() {
+			result := secretPredicate.Delete(event.DeleteEvent{
+				Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}},
+			})
+			Expect(result).To(BeTrue())
+		})
+
+		It("should reject GenericEvent", func() {
+			result := secretPredicate.Generic(event.GenericEvent{
+				Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}},
+			})
+			Expect(result).To(BeFalse())
 		})
 	})
 })

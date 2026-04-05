@@ -118,9 +118,12 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 
 	orgIDMap := buildOrgIDMapFromVars(vars)
 
-	orgMapping := r.buildOrgMapping(ctx, cr, orgIDMap)
+	orgMapping, err := r.buildOrgMapping(ctx, cr, orgIDMap)
+	if err != nil {
+		return fmt.Errorf("building org mapping: %w", err)
+	}
 	if orgMapping == "" {
-		log.V(1).Error(nil, "no TenantOrgMapping defined, skipping SSO configuration")
+		log.V(1).Info("no TenantOrgMapping defined, skipping SSO configuration")
 		return nil
 	}
 
@@ -229,13 +232,16 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 //	tenant-tenant-a-owners:2:GrafanaAdmin,
 //	tenant-tenant-a-editors:2:Editor,
 //	tenant-tenant-a-viewers:2:Viewer
-func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana, orgIDMap map[string]string) string {
+func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana, orgIDMap map[string]string) (string, error) {
 	log := logf.FromContext(ctx)
 
 	mtoList, err := getTenants(ctx, r.client)
-	if err != nil || len(mtoList.Items) == 0 {
-		log.V(1).Info("failed to get Tenant resources")
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("failed to list Tenant resources: %w", err)
+	}
+	if len(mtoList.Items) == 0 {
+		log.V(1).Info("no Tenant resources found, skipping org mapping")
+		return "", nil
 	}
 	log.V(1).Info("got Tenant resources", "tenants", mtoList.Items)
 
@@ -286,7 +292,7 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 		appendMapping(viewerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole), ten.Name)
 	}
 
-	return strings.TrimSuffix(result, ",")
+	return strings.TrimSuffix(result, ","), nil
 }
 
 // buildRoleAttributePath builds the role_attribute_path for Grafana SSO settings.

@@ -252,11 +252,18 @@ type GrafanaSpec struct {
 	ResyncInterval *metav1.Duration `json:"resyncInterval,omitempty"`
 }
 
-const DefaultResyncInterval = 30 * time.Second
+const (
+	DefaultResyncInterval = 30 * time.Second
+	MinResyncInterval     = 10 * time.Second
+)
 
-// GetResyncInterval returns the configured resync interval or the default (30s).
+// GetResyncInterval returns the configured resync interval, clamped to MinResyncInterval.
+// Returns DefaultResyncInterval (30s) when not explicitly set.
 func (s *GrafanaSpec) GetResyncInterval() time.Duration {
 	if s.ResyncInterval != nil {
+		if s.ResyncInterval.Duration < MinResyncInterval {
+			return MinResyncInterval
+		}
 		return s.ResyncInterval.Duration
 	}
 	return DefaultResyncInterval

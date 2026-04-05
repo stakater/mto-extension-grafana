@@ -89,12 +89,15 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		},
 	}
 
-	log.Info("vars", "vars", vars)
+	log.V(1).Info("vars", "vars", vars)
 
 	// Build protection set from ALL eligible CRs (regardless of sync status)
 	// so orphan cleanup won't delete tenant dashboards whose base CR exists
 	// but is temporarily unhealthy (DashboardSynchronized != True).
-	protectedUIDs := r.buildProtectedUIDs(ctx, cr, vars)
+	protectedUIDs, protectedErr := r.buildProtectedUIDs(ctx, cr, vars)
+	if protectedErr != nil {
+		log.Error(protectedErr, "skipping orphan cleanup to avoid mass deletion")
+	}
 
 	foldersByOrg := make(map[int64]map[string]struct{})
 	expectedUIDs := make(map[int64]map[string]struct{})
@@ -135,19 +138,21 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// to avoid deleting dashboards whose base CR is temporarily unhealthy.
 	// Build cleanupFolders by merging synced folders with default folders so that
 	// cleanup still runs when all dashboard CRs have been deleted (foldersByOrg empty).
-	cleanupFolders := make(map[int64]map[string]struct{})
-	for _, org := range vars.Organisations {
-		if org == nil || org.OrgID64 <= 0 {
-			continue
+	if protectedErr == nil {
+		cleanupFolders := make(map[int64]map[string]struct{})
+		for _, org := range vars.Organisations {
+			if org == nil || org.OrgID64 <= 0 {
+				continue
+			}
+			cleanupFolders[org.OrgID64] = map[string]struct{}{
+				fmt.Sprintf("org-%d-default", org.OrgID64): {},
+			}
+			for uid := range foldersByOrg[org.OrgID64] {
+				cleanupFolders[org.OrgID64][uid] = struct{}{}
+			}
 		}
-		cleanupFolders[org.OrgID64] = map[string]struct{}{
-			fmt.Sprintf("org-%d-default", org.OrgID64): {},
-		}
-		for uid := range foldersByOrg[org.OrgID64] {
-			cleanupFolders[org.OrgID64][uid] = struct{}{}
-		}
+		r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
 	}
-	r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
 
 	if len(errs) > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)
@@ -307,12 +312,12 @@ func (r *DashboardsReconciler) getEligibleDashboards(ctx context.Context, cr *ex
 // buildProtectedUIDs returns a per-org set of dashboard UIDs that must not be
 // deleted during orphan cleanup.  It considers ALL eligible CRs (regardless of
 // sync status) so that temporarily-unhealthy CRs keep their tenant dashboards.
-func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) map[int64]map[string]struct{} {
+func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) (map[int64]map[string]struct{}, error) {
 	log := logf.FromContext(ctx).WithName("buildProtectedUIDs")
 
 	eligibleDash, eligibleErr := r.getEligibleDashboards(ctx, cr)
 	if eligibleErr != nil {
-		log.Error(eligibleErr, "failed to list eligible dashboards for orphan protection; orphan cleanup will use synced set only")
+		return nil, fmt.Errorf("failed to list eligible dashboards for orphan protection: %w", eligibleErr)
 	}
 
 	protectedUIDs := make(map[int64]map[string]struct{})
@@ -331,7 +336,7 @@ func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1
 		}
 	}
 	log.V(1).Info("built dashboard orphan protection set", "orgCount", len(protectedUIDs))
-	return protectedUIDs
+	return protectedUIDs, nil
 }
 
 // ensureFolderInOrg checks whether the given folder exists in the Grafana org
@@ -372,7 +377,7 @@ func extractDashboardUID(source *grafanav1beta1.GrafanaDashboard) string {
 }
 
 func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, folderUID string, org *extv1alpha1.TenantOrg) (*api.GrafanaDashboardRequest, error) {
-	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
+	log := logf.FromContext(ctx).WithName("buildDashboardModel")
 
 	if folderUID == "" {
 		return nil, fmt.Errorf("folderUID cannot be empty for dashboard %s", cr.Name)
@@ -398,11 +403,19 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 		title     string
 	)
 	if jsonRoot.HasKey("uid") {
-		uid = jsonRoot.MustKey("uid").MustString()
+		uidStr, err := jsonRoot.MustKey("uid").GetString()
+		if err != nil {
+			return nil, fmt.Errorf("dashboard %s has invalid uid type: %w", cr.Name, err)
+		}
+		uid = uidStr
 		remoteUID = uid
 	}
 	if jsonRoot.HasKey("title") {
-		title = jsonRoot.MustKey("title").MustString()
+		titleStr, err := jsonRoot.MustKey("title").GetString()
+		if err != nil {
+			return nil, fmt.Errorf("dashboard %s has invalid title type: %w", cr.Name, err)
+		}
+		title = titleStr
 	}
 
 	if cr.Spec.CustomUID == "" {

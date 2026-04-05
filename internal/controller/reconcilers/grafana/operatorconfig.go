@@ -112,7 +112,7 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 
 	r.reconcileRoleMapping(ctx, cr, scheme, req)
 
-	if trimStr(string(cr.Spec.Scaffolding.Mode)) != string(extv1alpha1.ScaffoldingModeOnAnnotation) {
+	if trimStr(string(cr.Spec.Scaffolding.Mode)) == "" {
 		cr.Spec.Scaffolding.Mode = extv1alpha1.ScaffoldingModeOnAnnotation
 	}
 

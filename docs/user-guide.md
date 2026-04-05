@@ -44,6 +44,20 @@ spec:
 
 For Loki datasources, the operator also adjusts the base URL path to include the tenant name.
 
+### Annotations
+
+Use annotations on the CR to control which tenants the datasource is synced to. The following table applies when the scaffolding mode is `OnAnnotation` (the default):
+
+| Annotation | Effect |
+|------------|--------|
+| `mto.grafana/tenant: "tenant-a,tenant-b"` | Sync only to the listed tenants (comma-separated, case-insensitive) |
+| `mto.grafana/disabled: "true"` | Skip this datasource entirely, do not sync to any tenant |
+| *(no annotation)* | Datasource is synced to **all** tenants |
+
+In `Always` mode, annotations are ignored and all datasources sync to all tenants regardless of annotations.
+
+If you deploy a GrafanaDatasource in the same namespace as the Grafana Extension but do **not** want MTO to manage it, set `spec.allowCrossNamespaceImport: false` and omit the tenant annotation. The operator skips any datasource that does not have `allowCrossNamespaceImport` set to `true`.
+
 ### Lifecycle
 
 The CR is the **source of truth**. The operator syncs the CR content to Grafana on every reconcile cycle.
@@ -189,14 +203,15 @@ spec:
 
 ## Scaffolding Annotations
 
-Control which tenants receive a datasource or dashboard using annotations on the CR:
+Control which tenants receive a datasource or dashboard using annotations on the CR. The following table applies when the scaffolding mode is `OnAnnotation` (the default):
 
 | Annotation | Effect |
 |------------|--------|
 | `mto.grafana/tenant: "tenant-a,tenant-b"` | Sync only to the listed tenants (comma-separated, case-insensitive) |
 | `mto.grafana/disabled: "true"` | Skip this resource entirely, do not sync to any tenant |
+| *(no annotation)* | Resource is synced to **all** tenants |
 
-These annotations are respected when the Grafana Extension's scaffolding mode is `OnAnnotation` (the default). In `Always` mode, annotations are ignored and resources sync to all tenants.
+In `Always` mode, annotations are ignored and all resources sync to all tenants regardless of annotations.
 
 The annotation keys can be customized via `spec.scaffolding.annotations` on the Grafana Extension CR.
 

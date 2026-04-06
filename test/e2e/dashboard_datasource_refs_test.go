@@ -105,7 +105,7 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 		Expect(ok).To(BeTrue(), "dashboard should contain 'panels' array")
 		Expect(panels).NotTo(BeEmpty())
 
-		expectedUID := baseDSUID // vars.Datasources["loki"] = "loki-datasource"
+		expectedUID := baseDSUID + "-" + tenantName // tenant-scoped UID: loki-datasource-mytenant
 
 		for _, p := range panels {
 			panel, ok := p.(map[string]interface{})

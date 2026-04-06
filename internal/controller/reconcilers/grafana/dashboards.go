@@ -268,7 +268,22 @@ func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr
 			}
 		}
 		if !hasSyncTrue {
-			log.V(1).Info("skipping dashboard: not synchronized", "resource", ds.Name)
+			syncMsg := ""
+			syncReason := ""
+			for _, condition := range ds.Status.Conditions {
+				if condition.Type == "DashboardSynchronized" {
+					syncMsg = condition.Message
+					syncReason = condition.Reason
+					break
+				}
+			}
+			log.Info("skipping dashboard: not synchronized by Grafana Operator",
+				"resource", ds.Name,
+				"reason", syncReason,
+				"message", syncMsg,
+				"folderUID", ds.Spec.FolderUID,
+				"folderRef", ds.Spec.FolderRef,
+			)
 			continue
 		}
 
@@ -393,7 +408,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	}
 
 	log.Info("update model for tenant", "org", org, "resource", cr.Name, "folderUID", folderUID)
-	err = r.changeTenant(ctx, jsonRoot, cr, vars)
+	err = r.changeTenant(ctx, jsonRoot, cr, vars, org.Name)
 	if err != nil {
 		log.Error(err, "failed to update dashboard for tenant", "tenant", org.Name, "resource", cr.Name)
 		return nil, err
@@ -520,7 +535,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	return res, nil
 }
 
-func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars) error {
+func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, orgName string) error {
 	log := logf.FromContext(ctx).WithName("changeTenant")
 
 	// 1. Process panels and their targets
@@ -530,7 +545,7 @@ func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson
 			return fmt.Errorf("getting panels from json: %w", err)
 		}
 		for _, panel := range panels {
-			if err := r.replaceDatasourceRef(ctx, panel, vars); err != nil {
+			if err := r.replaceDatasourceRef(ctx, panel, vars, orgName); err != nil {
 				return fmt.Errorf("replacing panel datasource for %s: %w", source.Name, err)
 			}
 			if panel.HasKey("targets") {
@@ -544,7 +559,7 @@ func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson
 						if err != nil {
 							return fmt.Errorf("getting target %d: %w", i, err)
 						}
-						if err := r.replaceDatasourceRef(ctx, target, vars); err != nil {
+						if err := r.replaceDatasourceRef(ctx, target, vars, orgName); err != nil {
 							return fmt.Errorf("replacing target datasource for %s: %w", source.Name, err)
 						}
 					}
@@ -570,7 +585,7 @@ func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson
 					if err != nil {
 						return fmt.Errorf("getting templating item %d: %w", i, err)
 					}
-					if err := r.replaceDatasourceRef(ctx, item, vars); err != nil {
+					if err := r.replaceDatasourceRef(ctx, item, vars, orgName); err != nil {
 						return fmt.Errorf("replacing templating datasource for %s: %w", source.Name, err)
 					}
 				}
@@ -582,9 +597,10 @@ func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson
 	return nil
 }
 
-// replaceDatasourceRef replaces the datasource UID in a node's "datasource" field.
+// replaceDatasourceRef replaces the datasource UID in a node's "datasource" field
+// with the tenant-scoped UID (baseUID-orgName).
 // Skips string-format refs ("-- Grafana --", "${DS_...}", etc).
-func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *ajson.Node, vars *extv1alpha1.OperatorReconcileVars) error {
+func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *ajson.Node, vars *extv1alpha1.OperatorReconcileVars, orgName string) error {
 	if !node.HasKey("datasource") {
 		return nil
 	}
@@ -616,10 +632,21 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		return nil
 	}
 
-	if _, ok := vars.Datasources[uidStr]; ok {
+	// Already has the tenant suffix — nothing to do
+	if strings.HasSuffix(uidStr, "-"+orgName) {
 		return nil
 	}
 
+	// Direct match: base UID is a managed datasource — apply tenant suffix
+	if _, ok := vars.Datasources[uidStr]; ok {
+		tenantUID := fmt.Sprintf("%s-%s", uidStr, orgName)
+		return ds.SetObject(map[string]*ajson.Node{
+			"type": ajson.StringNode("", typeStr),
+			"uid":  ajson.StringNode("", tenantUID),
+		})
+	}
+
+	// Fallback: match by type when UID is unknown
 	var candidates []string
 	for uid, dsType := range vars.Datasources {
 		if dsType == typeStr {
@@ -635,9 +662,10 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		return nil
 	}
 
+	tenantUID := fmt.Sprintf("%s-%s", candidates[0], orgName)
 	return ds.SetObject(map[string]*ajson.Node{
 		"type": ajson.StringNode("", typeStr),
-		"uid":  ajson.StringNode("", candidates[0]),
+		"uid":  ajson.StringNode("", tenantUID),
 	})
 }
 

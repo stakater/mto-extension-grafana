@@ -123,11 +123,14 @@ The dashboard must also have the status condition `DashboardSynchronized=True` s
 
 | Option | Description |
 |--------|-------------|
-| `spec.folderUID` | Use a specific folder UID directly |
-| `spec.folderRef` | Reference a GrafanaFolder CR by name (must be in the same namespace) |
-| Neither | Dashboard is placed in a default folder |
+| `spec.folderRef` **(recommended)** | Reference a GrafanaFolder CR by name (must be in the same namespace). The Grafana Operator creates the folder, then the extension replicates it into each tenant org automatically. |
+| `spec.folderUID` | Use a specific folder UID directly. The folder must already exist in Grafana (e.g. created by a GrafanaFolder CR with a matching `spec.customUID`). |
+| Neither | Dashboard is placed in a per-org default folder. |
 
-Folders are created automatically if they don't exist in Grafana.
+> **Note:** Using `spec.folderUID` without a backing GrafanaFolder CR will cause the
+> Grafana Operator to fail syncing the dashboard (`folder not found`), and the extension
+> will never process it because `DashboardSynchronized` never becomes `True`.
+> Always prefer `spec.folderRef` to avoid this issue.
 
 ### Datasource UID Rewriting
 

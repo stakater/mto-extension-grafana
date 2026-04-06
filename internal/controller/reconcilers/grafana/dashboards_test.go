@@ -36,6 +36,8 @@ import (
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+const testOrgName = "test-tenant"
+
 // dashboardMockClient embeds FullMockGrafanaClient and overrides SearchInOrg
 // (with pagination simulation) and DeleteDashboardInOrg (with per-UID errors).
 type dashboardMockClient struct {
@@ -828,7 +830,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			panels, err := jsonRoot.JSONPath("$.panels[0].datasource.uid")
@@ -836,7 +838,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(panels).To(HaveLen(1))
 			uid, err := panels[0].GetString()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(uid).To(Equal("mimir-uid"))
+			Expect(uid).To(Equal("mimir-uid-" + testOrgName))
 
 			dsType, err := jsonRoot.JSONPath("$.panels[0].datasource.type")
 			Expect(err).NotTo(HaveOccurred())
@@ -851,7 +853,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// The datasource uid should remain unchanged
@@ -868,7 +870,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -877,7 +879,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify the JSON is unchanged
@@ -889,7 +891,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// The inner panel inside the row should NOT be processed by changeTenant.
@@ -909,18 +911,18 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Target 0: loki datasource replaced
 			t0DS, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource.uid")
 			t0UID, _ := t0DS[0].GetString()
-			Expect(t0UID).To(Equal("loki-uid"))
+			Expect(t0UID).To(Equal("loki-uid-" + testOrgName))
 
 			// Target 1: prometheus datasource replaced
 			t1DS, _ := jsonRoot.JSONPath("$.panels[0].targets[1].datasource.uid")
 			t1UID, _ := t1DS[0].GetString()
-			Expect(t1UID).To(Equal("mimir-uid"))
+			Expect(t1UID).To(Equal("mimir-uid-" + testOrgName))
 		})
 
 		It("should skip targets without datasource field", func() {
@@ -928,13 +930,13 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel datasource replaced, target has no datasource to replace
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
 			panelUID, _ := panelDS[0].GetString()
-			Expect(panelUID).To(Equal("loki-uid"))
+			Expect(panelUID).To(Equal("loki-uid-" + testOrgName))
 		})
 
 		It("should replace datasource in templating variables", func() {
@@ -942,12 +944,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			tplDS, _ := jsonRoot.JSONPath("$.templating.list[0].datasource.uid")
 			tplUID, _ := tplDS[0].GetString()
-			Expect(tplUID).To(Equal("mimir-uid"))
+			Expect(tplUID).To(Equal("mimir-uid-" + testOrgName))
 		})
 
 		It("should skip string-format datasource refs in templating", func() {
@@ -955,7 +957,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// String ref should be left untouched
@@ -969,7 +971,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource")
@@ -982,13 +984,13 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Datasource should still be replaced via datasource.type lookup
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
 			panelUID, _ := panelDS[0].GetString()
-			Expect(panelUID).To(Equal("loki-uid"))
+			Expect(panelUID).To(Equal("loki-uid-" + testOrgName))
 		})
 
 		It("should replace mixed managed and unmanaged targets in same panel", func() {
@@ -996,12 +998,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Target A: loki — managed, replaced
 			t0, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource.uid")
-			Expect(t0[0].MustString()).To(Equal("loki-uid"))
+			Expect(t0[0].MustString()).To(Equal("loki-uid-" + testOrgName))
 
 			// Target B: elasticsearch — unmanaged, left unchanged
 			t1, _ := jsonRoot.JSONPath("$.panels[0].targets[1].datasource.uid")
@@ -1009,7 +1011,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			// Target C: prometheus — managed, replaced
 			t2, _ := jsonRoot.JSONPath("$.panels[0].targets[2].datasource.uid")
-			Expect(t2[0].MustString()).To(Equal("mimir-uid"))
+			Expect(t2[0].MustString()).To(Equal("mimir-uid-" + testOrgName))
 		})
 
 		It("should handle empty targets array without error", func() {
@@ -1017,11 +1019,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
-			Expect(panelDS[0].MustString()).To(Equal("loki-uid"))
+			Expect(panelDS[0].MustString()).To(Equal("loki-uid-" + testOrgName))
 		})
 
 		It("should handle empty templating list without error", func() {
@@ -1029,7 +1031,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -1038,12 +1040,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel datasource replaced
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
-			Expect(panelDS[0].MustString()).To(Equal("loki-uid"))
+			Expect(panelDS[0].MustString()).To(Equal("loki-uid-" + testOrgName))
 
 			// Target datasource has no type — left unchanged
 			targetDS, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource.uid")
@@ -1055,12 +1057,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel datasource replaced
 			panelDS, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
-			Expect(panelDS[0].MustString()).To(Equal("loki-uid"))
+			Expect(panelDS[0].MustString()).To(Equal("loki-uid-" + testOrgName))
 
 			// Target datasource missing uid — left unchanged (no uid to check)
 			targetDS, _ := jsonRoot.JSONPath("$.panels[0].targets[0].datasource")
@@ -1072,12 +1074,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Var 0: prometheus — managed, replaced
 			v0, _ := jsonRoot.JSONPath("$.templating.list[0].datasource.uid")
-			Expect(v0[0].MustString()).To(Equal("mimir-uid"))
+			Expect(v0[0].MustString()).To(Equal("mimir-uid-" + testOrgName))
 
 			// Var 1: elasticsearch — unmanaged, left unchanged
 			v1, _ := jsonRoot.JSONPath("$.templating.list[1].datasource.uid")
@@ -1093,7 +1095,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, vars)
+			err = r.changeTenant(ctx, jsonRoot, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})
@@ -1734,18 +1736,18 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			source := &grafanav1beta1.GrafanaDashboard{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
 			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{"new-uid": "loki"}}
 
-			err = r.changeTenant(ctx, root, source, vars)
+			err = r.changeTenant(ctx, root, source, vars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Panel-level datasource IS replaced
 			panelDS, _ := root.JSONPath("$.panels[0].datasource.uid")
 			panelUID, _ := panelDS[0].GetString()
-			Expect(panelUID).To(Equal("new-uid"))
+			Expect(panelUID).To(Equal("new-uid-" + testOrgName))
 
 			// Target-level datasource IS now replaced
 			targetDS, _ := root.JSONPath("$.panels[0].targets[0].datasource.uid")
 			targetUID, _ := targetDS[0].GetString()
-			Expect(targetUID).To(Equal("new-uid"), "Bug 19 fixed: targets[*].datasource.uid should be replaced")
+			Expect(targetUID).To(Equal("new-uid-"+testOrgName), "Bug 19 fixed: targets[*].datasource.uid should be replaced")
 		})
 
 		It("should support multiple datasources of the same type in the map", func() {
@@ -1770,11 +1772,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, multiVars)
+			err = r.changeTenant(ctx, jsonRoot, source, multiVars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
-			Expect(uid[0].MustString()).To(Equal("prom-metrics"), "known UID should be preserved")
+			Expect(uid[0].MustString()).To(Equal("prom-metrics-"+testOrgName), "known UID should get tenant suffix")
 		})
 
 		It("should leave UID untouched when panel has unknown UID and multiple DS share the type", func() {
@@ -1789,7 +1791,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, multiVars)
+			err = r.changeTenant(ctx, jsonRoot, source, multiVars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
@@ -1807,11 +1809,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			jsonRoot, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
 
-			err = r.changeTenant(ctx, jsonRoot, source, singleVars)
+			err = r.changeTenant(ctx, jsonRoot, source, singleVars, testOrgName)
 			Expect(err).NotTo(HaveOccurred())
 
 			uid, _ := jsonRoot.JSONPath("$.panels[0].datasource.uid")
-			Expect(uid[0].MustString()).To(Equal("mimir-uid"))
+			Expect(uid[0].MustString()).To(Equal("mimir-uid-" + testOrgName))
 		})
 
 		// Bug 21: The UID capture from Grafana response is deeply embedded in

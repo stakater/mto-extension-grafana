@@ -340,20 +340,22 @@ func ensureSsoSecretLabel(ctx context.Context, cl client.Client, secret *corev1.
 	return nil
 }
 
-// getFolderUID returns the folderUID from an existing GrafanaFolder CR within the same namespace
-func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.FolderReferencer) (string, error) {
+// getFolderUID returns the folderUID and folder title from a GrafanaFolder CR
+// within the same namespace. The title is non-empty only for the FolderRef path;
+// for direct FolderUID the caller must resolve the title separately.
+func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.FolderReferencer) (string, string, error) {
 	log := logf.FromContext(ctx).WithName("getFolderUID")
 
-	// Return existing folderUID if available
+	// Return existing folderUID if available (title resolved later by caller)
 	if ref.FolderUID() != "" {
 		log.V(1).Info("using existing folderUID", "folderUID", ref.FolderUID(), "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
-		return ref.FolderUID(), nil
+		return ref.FolderUID(), "", nil
 	}
 
 	// Return empty string if no folder reference is provided
 	if ref.FolderRef() == "" {
 		log.V(1).Info("no folderRef provided, using default folder", "namespace", ref.FolderNamespace())
-		return "", nil
+		return "", "", nil
 	}
 
 	folder := &grafanav1beta1.GrafanaFolder{}
@@ -365,17 +367,18 @@ func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.F
 	if err != nil {
 		if kuberr.IsNotFound(err) {
 			log.Error(err, "Folder not found", "name", ref.FolderRef(), "namespace", ref.FolderNamespace())
-			return "", err
+			return "", "", err
 		}
 
 		log.Error(err, "Failed to fetch folder", "name", ref.FolderRef(), "namespace", ref.FolderNamespace())
-		return "", err
+		return "", "", err
 	}
 
 	uid := folder.CustomUIDOrUID()
-	log.Info("going with customUID or UID", "uid", uid, "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
+	title := folder.GetTitle()
+	log.Info("going with customUID or UID", "uid", uid, "title", title, "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
 
-	return uid, nil
+	return uid, title, nil
 }
 
 func getTenantsAndOrgs(ctx context.Context, k8sClient client.Client, apiClient api.Client) ([]*extensionv1alpha1.TenantOrg, error) {

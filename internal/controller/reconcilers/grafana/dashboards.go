@@ -175,7 +175,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			log.V(1).Info("skipping dashboard due to scaffolding annotations", "resource", source.Name, "tenant", org.Name)
 			continue
 		}
-		folderUID, err := getFolderUID(ctx, r.client, source)
+		folderUID, folderTitle, err := getFolderUID(ctx, r.client, source)
 		if err != nil {
 			vars.RecordTenantError(org.Name, err)
 			errs = append(errs, fmt.Errorf("org %s: getFolderUID: %w", org.Name, err))
@@ -184,9 +184,10 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 
 		if folderUID == "" {
 			folderUID = fmt.Sprintf("org-%d-default", org.OrgID64)
+			folderTitle = "Default"
 		}
 
-		if err := r.ensureFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
+		if err := r.ensureFolderInOrg(ctx, org.OrgID64, folderUID, folderTitle); err != nil {
 			log.Error(err, "folder setup failed", "orgID", org.OrgID64, "folderUID", folderUID)
 			vars.RecordTenantError(org.Name, err)
 			errs = append(errs, fmt.Errorf("org %s: folder: %w", org.Name, err))
@@ -357,13 +358,24 @@ func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1
 }
 
 // ensureFolderInOrg checks whether the given folder exists in the Grafana org
-// and creates it when missing.
-func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int64, folderUID string) error {
+// and creates it when missing. When folderTitle is empty (FolderUID path), the
+// title is resolved from the main Grafana org (ID 1) where the folder is
+// guaranteed to exist by the time this code runs.
+func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int64, folderUID, folderTitle string) error {
+	log := logf.FromContext(ctx).WithName("ensureFolderInOrg")
 	if _, err := r.apiClient.GetFolderInOrg(ctx, orgID, folderUID); err != nil {
 		if strings.Contains(err.Error(), "status 404") {
+			if folderTitle == "" {
+				if mainFolder, mErr := r.apiClient.GetFolderInOrg(ctx, 1, folderUID); mErr == nil {
+					folderTitle = mainFolder.Title
+				} else {
+					log.Info("folder not found in main org, using UID as title", "folderUID", folderUID)
+					folderTitle = folderUID
+				}
+			}
 			payload := map[string]any{
 				"uid":   folderUID,
-				"title": "Default",
+				"title": folderTitle,
 			}
 			if _, err := r.apiClient.CreateFolderInOrg(ctx, orgID, payload); err != nil {
 				return fmt.Errorf("creating folder %s in org %d: %w", folderUID, orgID, err)

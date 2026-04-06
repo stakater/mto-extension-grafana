@@ -1915,4 +1915,102 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				"Bug 22 fixed: should NOT delete by the desired uid from JSON")
 		})
 	})
+
+	Context("ensureFolderInOrg", Label("reconciler"), Label("dashboards"), Label("folder-title"), func() {
+		It("should pass custom title when creating a new folder", func() {
+			mock := newDashboardMockClient()
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "my-folder", "Team Dashboards")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(1))
+			createCall := mock.CallLog[1] // [0]=GetFolderInOrg, [1]=CreateFolderInOrg
+			payload, ok := createCall.Args[0].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(payload["title"]).To(Equal("Team Dashboards"))
+			Expect(payload["uid"]).To(Equal("my-folder"))
+		})
+
+		It("should preserve Default title for auto-generated folders", func() {
+			mock := newDashboardMockClient()
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "org-2-default", "Default")
+			Expect(err).NotTo(HaveOccurred())
+			createCall := mock.CallLog[1]
+			payload, ok := createCall.Args[0].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(payload["title"]).To(Equal("Default"))
+		})
+
+		It("should not call CreateFolderInOrg when folder already exists", func() {
+			mock := newDashboardMockClient()
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "existing-folder", Title: "Existing"}}
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "existing-folder", "Any Title")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(0))
+		})
+
+		It("should be idempotent when called twice", func() {
+			mock := newDashboardMockClient()
+			r := &DashboardsReconciler{apiClient: mock}
+			// First call: folder doesn't exist, creates it
+			err := r.ensureFolderInOrg(context.Background(), 2, "new-folder", "My Folder")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(1))
+
+			// Simulate folder now exists after first creation
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "new-folder", Title: "My Folder"}}
+			// Second call: folder exists, no creation
+			err = r.ensureFolderInOrg(context.Background(), 2, "new-folder", "My Folder")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(1))
+		})
+
+		It("should propagate CreateFolderInOrg error", func() {
+			mock := newDashboardMockClient()
+			mock.ErrorsByOrg["CreateFolderInOrg"] = map[int64]error{2: fmt.Errorf("api error")}
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "fail-folder", "Title")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("creating folder fail-folder in org 2"))
+		})
+
+		It("should propagate GetFolderInOrg non-404 error", func() {
+			mock := newDashboardMockClient()
+			mock.ErrorsByOrg["GetFolderInOrg"] = map[int64]error{2: fmt.Errorf("connection refused")}
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "fail-folder", "Title")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("getting folder fail-folder in org 2"))
+		})
+
+		It("should resolve title from main org when folderTitle is empty", func() {
+			mock := newDashboardMockClient()
+			// Folder exists in main org (ID 1) with a real title
+			mock.FoldersByOrg[1] = []*api.GrafanaFolder{{UID: "abc", Title: "Team Dashboards"}}
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "abc", "")
+			Expect(err).NotTo(HaveOccurred())
+			// Should have called GetFolderInOrg twice: once for org 2 (404), once for org 1 (found)
+			Expect(mock.GetCallCount("GetFolderInOrg")).To(Equal(2))
+			createCall := mock.CallLog[2] // [0]=Get org2, [1]=Get org1, [2]=Create org2
+			payload, ok := createCall.Args[0].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(payload["title"]).To(Equal("Team Dashboards"))
+		})
+
+		It("should fall back to UID when main org lookup also fails", func() {
+			mock := newDashboardMockClient()
+			// No folder in main org either
+			r := &DashboardsReconciler{apiClient: mock}
+			err := r.ensureFolderInOrg(context.Background(), 2, "unknown-uid", "")
+			Expect(err).NotTo(HaveOccurred())
+			// Should have called GetFolderInOrg twice: once for org 2 (404), once for org 1 (404)
+			Expect(mock.GetCallCount("GetFolderInOrg")).To(Equal(2))
+			createCall := mock.CallLog[2] // [0]=Get org2, [1]=Get org1, [2]=Create org2
+			payload, ok := createCall.Args[0].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(payload["title"]).To(Equal("unknown-uid"))
+		})
+	})
 })

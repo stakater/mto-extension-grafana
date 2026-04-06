@@ -717,7 +717,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 	Context("getFolderUID", Label("unit"), Label("common"), Label("bug-38"), func() {
 		ctx := context.Background()
 
-		It("returns folderUID directly when set on dashboard", func() {
+		It("returns folderUID directly with empty title when set on dashboard", func() {
 			dash := &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "default"},
 				Spec: grafanav1beta1.GrafanaDashboardSpec{
@@ -725,23 +725,25 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 				},
 			}
 			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
-			uid, err := getFolderUID(ctx, k8s, dash)
+			uid, title, err := getFolderUID(ctx, k8s, dash)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(uid).To(Equal("my-folder-uid"))
+			Expect(title).To(BeEmpty())
 		})
 
-		It("returns empty string when no folder reference provided", func() {
+		It("returns empty string and empty title when no folder reference provided", func() {
 			dash := &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "default"},
 				Spec:       grafanav1beta1.GrafanaDashboardSpec{},
 			}
 			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
-			uid, err := getFolderUID(ctx, k8s, dash)
+			uid, title, err := getFolderUID(ctx, k8s, dash)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(uid).To(BeEmpty())
+			Expect(title).To(BeEmpty())
 		})
 
-		It("returns folder CustomUIDOrUID when FolderRef points to existing folder", func() {
+		It("returns folder CustomUIDOrUID and ObjectMeta.Name when FolderRef points to existing folder", func() {
 			folder := &grafanav1beta1.GrafanaFolder{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-folder",
@@ -759,9 +761,59 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 					FolderRef: "test-folder",
 				},
 			}
-			uid, err := getFolderUID(ctx, k8s, dash)
+			uid, title, err := getFolderUID(ctx, k8s, dash)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(uid).To(Equal("custom-folder-uid"))
+			Expect(title).To(Equal("test-folder"))
+		})
+
+		It("returns Spec.Title when set on GrafanaFolder", func() {
+			folder := &grafanav1beta1.GrafanaFolder{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-folder",
+					Namespace: "grafana-ns",
+				},
+				Spec: grafanav1beta1.GrafanaFolderSpec{
+					CustomUID: "custom-folder-uid",
+					Title:     "My Custom Folder",
+				},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(folder).Build()
+
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "grafana-ns"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					FolderRef: "test-folder",
+				},
+			}
+			uid, title, err := getFolderUID(ctx, k8s, dash)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("custom-folder-uid"))
+			Expect(title).To(Equal("My Custom Folder"))
+		})
+
+		It("returns ObjectMeta.Name when Spec.Title is empty", func() {
+			folder := &grafanav1beta1.GrafanaFolder{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "infra-dashboards",
+					Namespace: "grafana-ns",
+				},
+				Spec: grafanav1beta1.GrafanaFolderSpec{
+					CustomUID: "infra-uid",
+				},
+			}
+			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).WithObjects(folder).Build()
+
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "grafana-ns"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					FolderRef: "infra-dashboards",
+				},
+			}
+			uid, title, err := getFolderUID(ctx, k8s, dash)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(uid).To(Equal("infra-uid"))
+			Expect(title).To(Equal("infra-dashboards"))
 		})
 
 		It("returns error when FolderRef points to nonexistent folder", func() {
@@ -772,9 +824,10 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 					FolderRef: "nonexistent-folder",
 				},
 			}
-			uid, err := getFolderUID(ctx, k8s, dash)
+			uid, title, err := getFolderUID(ctx, k8s, dash)
 			Expect(err).To(HaveOccurred())
 			Expect(uid).To(BeEmpty())
+			Expect(title).To(BeEmpty())
 		})
 	})
 

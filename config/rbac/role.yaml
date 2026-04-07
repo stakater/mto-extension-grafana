@@ -46,6 +46,14 @@ rules:
 - apiGroups:
   - grafana.integreatly.org
   resources:
+  - grafanafolders
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - grafana.integreatly.org
+  resources:
   - grafanadashboards/finalizers
   - grafanadashboards/status
   - grafanadatasources/finalizers

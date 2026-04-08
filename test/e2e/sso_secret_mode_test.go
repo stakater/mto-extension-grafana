@@ -12,15 +12,15 @@ import (
 )
 
 const (
-	secretModeExtFile    = "test/manifests/grafana-extension-secret-e2e.yaml"
-	ssoSecretValuesFile  = "test/manifests/grafana-ext-secret-values.yaml"
-	demoExtFile          = "test/manifests/grafana-ext-inline-demo.yaml"
-	ssoSecretTenantFile  = "test/manifests/tenant-a.yaml"
-	ssoSecretTenantName  = "tenant-a"
-	ssoSecretName        = "grafana-sso-credentials"
-	ssoSecretNamespace   = "mto-extension-grafana-system"
-	originalClientID     = "fake-client"
-	updatedClientID      = "updated-client"
+	secretModeExtFile   = "test/manifests/grafana-extension-secret-e2e.yaml"
+	ssoSecretValuesFile = "test/manifests/grafana-ext-secret-values.yaml"
+	demoExtFile         = "test/manifests/grafana-ext-inline-demo.yaml"
+	ssoSecretTenantFile = "test/manifests/tenant-a.yaml"
+	ssoSecretTenantName = "tenant-a"
+	ssoSecretName       = "grafana-sso-credentials"
+	ssoSecretNamespace  = "mto-extension-grafana-system"
+	originalClientID    = "fake-client"
+	updatedClientID     = "updated-client"
 )
 
 var _ = Describe("SSO secret mode reconciliation", Ordered, Label("e2e", "sso", "secret"), func() {

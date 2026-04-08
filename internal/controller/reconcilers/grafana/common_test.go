@@ -713,8 +713,8 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 		})
 	})
 
-	// ---- getFolderUID tests (Bug 38) ----
-	Context("getFolderUID", Label("unit"), Label("common"), Label("bug-38"), func() {
+	// ---- getFolderUID tests ----
+	Context("getFolderUID", Label("unit"), Label("common"), func() {
 		ctx := context.Background()
 
 		It("returns folderUID directly with empty title when set on dashboard", func() {

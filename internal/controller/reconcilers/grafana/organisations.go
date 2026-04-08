@@ -36,7 +36,12 @@ func NewOrganisationsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.Ope
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 
-	if mtoList, err := getTenants(ctx, r.client); err == nil && mtoList != nil {
+	mtoList, err := getTenants(ctx, r.client)
+	if err != nil {
+		log.Error(err, "failed to list Tenants for namespace mapping")
+		return metav1.ConditionFalse, fmt.Errorf("listing tenants: %w", err)
+	}
+	if mtoList != nil {
 		for _, tenant := range mtoList.Items {
 			if ns := getPrimaryTenantNamespace(tenant); ns != "" {
 				vars.SetTenantNamespace(tenant.Name, ns)

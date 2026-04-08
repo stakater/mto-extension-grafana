@@ -279,7 +279,7 @@ func getReferencedValue(ctx context.Context, cl client.Client, apiReader client.
 		} else {
 			return "", "", fmt.Errorf("missing key %s in secret %s", source.SecretKeyRef.Key, source.SecretKeyRef.Name)
 		}
-	} else {
+	} else if source.ConfigMapKeyRef != nil {
 		s := &corev1.ConfigMap{}
 
 		err := cl.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.ConfigMapKeyRef.Name}, s)
@@ -292,6 +292,8 @@ func getReferencedValue(ctx context.Context, cl client.Client, apiReader client.
 		} else {
 			return "", "", fmt.Errorf("missing key %s in configmap %s", source.ConfigMapKeyRef.Key, source.ConfigMapKeyRef.Name)
 		}
+	} else {
+		return "", "", fmt.Errorf("valueFrom source has neither secretKeyRef nor configMapKeyRef set")
 	}
 }
 

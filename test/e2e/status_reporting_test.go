@@ -91,7 +91,7 @@ var _ = Describe("Status reporting", Ordered, Label("e2e"), func() {
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 
-	// This test requires the operator to be deployed with EventRecorder support (Bug 36 fix).
+	// This test requires the operator to be deployed with EventRecorder support.
 	// If the running operator binary predates the fix, events will be <none>.
 	It("should emit ReconcileSuccess events visible via describe", func() {
 		k8sCli := testutils.NewK8SCli()
@@ -103,7 +103,7 @@ var _ = Describe("Status reporting", Ordered, Label("e2e"), func() {
 
 		describeOutput := out.String()
 		if !strings.Contains(describeOutput, "ReconcileSuccess") {
-			Skip("ReconcileSuccess event not found — operator may not have EventRecorder deployed yet (Bug 36)")
+			Skip("ReconcileSuccess event not found — operator may not have EventRecorder deployed yet")
 		}
 		Expect(describeOutput).To(ContainSubstring("ReconcileSuccess"),
 			"kubectl describe should show ReconcileSuccess events from the controller")

@@ -108,13 +108,13 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 
 	orgAttributePath := r.buildOrgAttributePath(ctx, cr, vars)
 	if orgAttributePath == "" {
-		log.V(1).Error(nil, "no TenantOrgAttributePath defined, skipping SSO configuration")
+		log.Info("no TenantOrgAttributePath defined, skipping SSO configuration")
 		return nil
 	}
 
 	roleAttributePath := r.buildRoleAttributePath(ctx, cr, vars)
 	if roleAttributePath == "" {
-		log.V(1).Error(nil, "no TenantRoleAttributePath defined, skipping SSO configuration")
+		log.Info("no TenantRoleAttributePath defined, skipping SSO configuration")
 		return nil
 	}
 
@@ -154,7 +154,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		"orgMapping":              orgMapping,
 	}
 
-	no_enforce := []string{
+	noEnforce := []string{
 		"name",
 		"scopes",
 		"emailAttributePath",
@@ -167,7 +167,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		val := fmt.Sprintf("%v", rawValue)
 
 		if k == "autoAssignOrgRole" && trimStr(val) != "" && val != "<nil>" {
-			log.V(1).Error(nil, "'[auth.generic_auth].autoAssignOrgRole' setting is known to disturb the behavior of the configuration set by the operator", "current_value", val)
+			log.V(1).Info("'[auth.generic_auth].autoAssignOrgRole' setting is known to disturb the behavior of the configuration set by the operator", "current_value", val)
 		}
 
 		// Convert boolean strings to actual booleans so the Grafana API
@@ -176,7 +176,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 
 		if !ok || trimStr(val) == "" {
 			ssoSettings.Settings[k] = settingValue
-		} else if val != v && !slices.Contains(no_enforce, k) {
+		} else if val != v && !slices.Contains(noEnforce, k) {
 			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
 			ssoSettings.Settings[k] = settingValue
 		}

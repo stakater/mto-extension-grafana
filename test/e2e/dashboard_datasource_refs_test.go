@@ -92,8 +92,8 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 		// The cluster is ephemeral (Kind), so cleanup is not required.
 	})
 
-	// Bug 19: verify target-level datasource UIDs are replaced in tenant org
-	It("should replace datasource UIDs in panel targets (Bug 19)", func() {
+	// Verify target-level datasource UIDs are replaced in tenant org
+	It("should replace datasource UIDs in panel targets", func() {
 		var raw map[string]interface{}
 		err := api.RequestWithOrgID(ctx, httpclient.GET, "/api/dashboards/uid/"+dashboardUID, orgID, nil, &raw, true)
 		Expect(err).NotTo(HaveOccurred())
@@ -121,7 +121,7 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 				}
 			}
 
-			// Check target-level datasources (Bug 19)
+			// Check target-level datasources
 			targets, ok := panel["targets"].([]interface{})
 			if !ok {
 				continue
@@ -138,7 +138,7 @@ var _ = Describe("Dashboard datasource reference replacement", Ordered, Label("e
 				dsType, _ := ds["type"].(string)
 				if dsType == "loki" {
 					Expect(ds["uid"]).To(Equal(expectedUID),
-						"Bug 19: target datasource UID should be %q, got %q", expectedUID, ds["uid"])
+						"target datasource UID should be %q, got %q", expectedUID, ds["uid"])
 				}
 			}
 		}

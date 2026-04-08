@@ -892,8 +892,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 		})
 	})
 
-	Context("Known bug regression tests", Label("reconciler"), Label("datasources"), Label("regression"), func() {
-		It("Bug 10: should document Loki URL path handling with special tenant names", func() {
+	Context("Regression tests", Label("reconciler"), Label("datasources"), Label("regression"), func() {
+		It("should document Loki URL path handling with special tenant names", func() {
 			r := &DatasourcesReconciler{}
 			org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
 			jsonData := simplejson.New()
@@ -913,13 +913,13 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 
 			err := r.changeTenant(context.TODO(), org, ds, source)
 			Expect(err).NotTo(HaveOccurred())
-			// Bug 10 FIXED: tenant name is now URL-escaped via url.PathEscape + RawPath.
+			// Tenant name is now URL-escaped via url.PathEscape + RawPath.
 			// "../../admin" is percent-encoded in the URL — no path traversal possible.
 			Expect(ds.URL).NotTo(ContainSubstring("/../../admin/"),
-				"Bug 10 fixed: raw path traversal must not appear in URL")
+				"raw path traversal must not appear in URL")
 		})
 
-		It("Bug 13: changeTenant rejects empty base UID", func() {
+		It("changeTenant rejects empty base UID", func() {
 			r := &DatasourcesReconciler{}
 			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newDatasource("")
@@ -930,8 +930,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				"changeTenant must reject datasource with empty spec.datasource.uid")
 		})
 
-		It("Bug 13 FIX: sync loop should attempt all datasources even when one fails", func() {
-			// FIXED: datasources.go now uses `continue` instead of `return` on error.
+		It("sync loop should attempt all datasources even when one fails", func() {
+			// datasources.go uses `continue` instead of `return` on error.
 			// If upsert fails for DS #1, DS #2 and #3 are still attempted.
 			mock := newDatasourceMockClient()
 			mock.upsertError["prom-tenant-a"] = fmt.Errorf("simulated Grafana 500")
@@ -948,15 +948,15 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 
 			Expect(errs).To(HaveLen(1), "only first DS should fail")
 			Expect(mock.upsertCount).To(Equal(3),
-				"Bug 13 FIXED: all 3 datasources should be attempted, got %d",
+				"all 3 datasources should be attempted, got %d",
 				mock.upsertCount)
 		})
 
-		It("Bug 27: should document suffix matching risk with short tenant names (known limitation)", func() {
+		It("should document suffix matching risk with short tenant names (known limitation)", func() {
 			// A manually-created datasource "custom-prometheus-dev" matches suffix "-dev" for tenant "dev"
 			suffix := "-" + "dev"
 			Expect(strings.HasSuffix("custom-prometheus-dev", suffix)).To(BeTrue(),
-				"Bug 27: non-MTO datasource 'custom-prometheus-dev' matches tenant 'dev' suffix "+
+				"non-MTO datasource 'custom-prometheus-dev' matches tenant 'dev' suffix "+
 					"and would be deleted as orphan if it exists in that tenant's org")
 
 			// This is safe ONLY because orphan cleanup runs per-org, and the manually-created DS
@@ -988,8 +988,8 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 		}
 	}
 
-	It("Bug 10 FIX: Loki URL must not contain path traversal from tenant name", func() {
-		// BUG: datasources.go:350 concatenates org.Name raw into the URL path.
+	It("Loki URL must not contain path traversal from tenant name", func() {
+		// datasources.go:350 concatenates org.Name raw into the URL path.
 		// A tenant named "../../admin" produces a URL with path traversal.
 		// CORRECT: url.PathEscape(org.Name) should be used.
 		r := &DatasourcesReconciler{}
@@ -1081,10 +1081,10 @@ var _ = Describe("Datasource buildDatasourceModel", Label("reconciler"), Label("
 	// NOTE: nil Datasource spec causes a panic — see bug-exposing test below.
 })
 
-var _ = Describe("Bug fix regression tests", Label("regression"), func() {
+var _ = Describe("Datasource regression tests", Label("regression"), func() {
 
-	// Bug 10: URL escaping in Loki tenant path
-	Context("Bug 10: Loki URL tenant name escaping", func() {
+	// URL escaping in Loki tenant path
+	Context("Loki URL tenant name escaping", func() {
 		var r *DatasourcesReconciler
 
 		BeforeEach(func() {
@@ -1177,8 +1177,8 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 		})
 	})
 
-	// Bug 13: Datasource sync continues on error (partial success)
-	Context("Bug 13: Datasource sync error aggregation", func() {
+	// Datasource sync continues on error (partial success)
+	Context("Datasource sync error aggregation", func() {
 		It("should upsert all orgs even when one fails", func() {
 			mock := newDatasourceMockClient()
 			mock.upsertError["prom-org2"] = fmt.Errorf("org2 Grafana 500")
@@ -1256,7 +1256,7 @@ var _ = Describe("Bug fix regression tests", Label("regression"), func() {
 		})
 	})
 
-	Context("Bug 13: partial org failure returns ConditionTrue", func() {
+	Context("partial org failure returns ConditionTrue", func() {
 		It("should return ConditionTrue when some orgs succeed and some fail", func() {
 			mock := newDatasourceMockClient()
 			mock.upsertError["ds-org2"] = fmt.Errorf("org 2 broken")

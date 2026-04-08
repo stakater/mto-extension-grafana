@@ -54,7 +54,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// These are NOT managed by MTO but may be synced by the Grafana Operator independently.
 	{
 		allDashboards := &grafanav1beta1.GrafanaDashboardList{}
-		if listErr := r.client.List(ctx, allDashboards); listErr == nil {
+		if listErr := r.client.List(ctx, allDashboards); listErr != nil {
+			log.Error(listErr, "failed to list all GrafanaDashboards for Bug 6 advisory check")
+		} else {
 			for i := range allDashboards.Items {
 				d := &allDashboards.Items[i]
 				if d.Namespace != cr.Spec.Server.Namespace {
@@ -554,8 +556,6 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 }
 
 func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, orgName string) error {
-	log := logf.FromContext(ctx).WithName("changeTenant")
-
 	// 1. Process panels and their targets
 	if jsonRoot.HasKey("panels") {
 		panels, err := jsonRoot.JSONPath("$.panels[*]")
@@ -611,7 +611,6 @@ func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson
 		}
 	}
 
-	_ = log
 	return nil
 }
 
@@ -633,20 +632,25 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 	if !ds.HasKey("type") || !ds.HasKey("uid") {
 		return nil
 	}
+	log := logf.FromContext(ctx).WithName("replaceDatasourceRef")
 	typeNode, err := ds.GetKey("type")
 	if err != nil {
+		log.V(1).Info("skipping datasource ref: failed to get type key", "error", err)
 		return nil
 	}
 	typeStr, err := typeNode.GetString()
 	if err != nil {
+		log.V(1).Info("skipping datasource ref: type is not a string", "error", err)
 		return nil
 	}
 	uidNode, err := ds.GetKey("uid")
 	if err != nil {
+		log.V(1).Info("skipping datasource ref: failed to get uid key", "error", err)
 		return nil
 	}
 	uidStr, err := uidNode.GetString()
 	if err != nil {
+		log.V(1).Info("skipping datasource ref: uid is not a string", "error", err)
 		return nil
 	}
 
@@ -674,7 +678,6 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 
 	if len(candidates) != 1 {
 		if len(candidates) > 1 {
-			log := logf.FromContext(ctx).WithName("replaceDatasourceRef")
 			log.Info("multiple datasources match type, skipping UID replacement — dashboard may reference wrong datasource", "type", typeStr, "originalUID", uidStr, "candidates", candidates)
 		}
 		return nil

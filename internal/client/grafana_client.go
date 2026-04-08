@@ -501,7 +501,7 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 }
 
 // createOrResolveConflict attempts POST; on 409 (name conflict) it finds the
-// conflicting datasource and updates it in-place via PUT.
+// conflicting datasource, deletes it, and retries the POST.
 func (c *httpClient) createOrResolveConflict(ctx context.Context, orgID int64, payload any) (*GrafanaDataSourceResponse, error) {
 	var res GrafanaDataSourceResponse
 	if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {

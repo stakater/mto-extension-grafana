@@ -1591,8 +1591,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(req).NotTo(BeNil())
 		})
 
-		// Bug 8: typed GetDashboardByUIDNotFound error should nil dashWithMeta
-		It("Bug 8: should handle typed GetDashboardByUIDNotFound error and create dashboard", func() {
+		// Typed GetDashboardByUIDNotFound error should nil dashWithMeta
+		It("should handle typed GetDashboardByUIDNotFound error and create dashboard", func() {
 			source.Spec.JSON = `{"uid":"bug8-dash","title":"Bug 8 Test","panels":[]}`
 			source.Spec.CustomUID = "bug8-dash"
 			// Inject a typed GetDashboardByUIDNotFound error (not a string-based 404)
@@ -1606,8 +1606,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(req.FolderUID).To(Equal("folder-1"))
 		})
 
-		// Bug 8: non-404 errors from GetDashboardInOrg should still propagate
-		It("Bug 8: should propagate non-404 errors from GetDashboardInOrg", func() {
+		// Non-404 errors from GetDashboardInOrg should still propagate
+		It("should propagate non-404 errors from GetDashboardInOrg", func() {
 			source.Spec.JSON = `{"uid":"bug8-err","title":"Bug 8 Error","panels":[]}`
 			source.Spec.CustomUID = "bug8-err"
 			mock.SetOrgError("GetDashboardInOrg", 2, fmt.Errorf("HttpClient GET /api/dashboards/uid/bug8-err: status 500"))
@@ -1619,8 +1619,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(req).To(BeNil())
 		})
 
-		// Bug 22: no-conflict case — when uid == remoteUID, no delete should happen
-		It("Bug 22: should not delete when uid matches remoteUID (no conflict)", func() {
+		// No-conflict case — when uid == remoteUID, no delete should happen
+		It("should not delete when uid matches remoteUID (no conflict)", func() {
 			source.Spec.JSON = `{"uid":"same-uid","title":"No Conflict","panels":[]}`
 			source.Spec.CustomUID = "same-uid"
 			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
@@ -1634,8 +1634,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(mock.deleteCallCount).To(Equal(0), "no delete should happen when UIDs match")
 		})
 
-		// Bug 22: folder mismatch should trigger delete with remoteUID
-		It("Bug 22: should delete by remoteUID when folder differs", func() {
+		// Folder mismatch should trigger delete with remoteUID
+		It("should delete by remoteUID when folder differs", func() {
 			source.Spec.JSON = `{"uid":"folder-mismatch","title":"Folder Test","panels":[]}`
 			// No CustomUID → Exists() searches by title
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
@@ -1654,8 +1654,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				"should delete by remoteUID when folder differs")
 		})
 
-		// Bug 8 additional: string-based 404 through the Exists path (no CustomUID) should still build model
-		It("Bug 8: should handle string 404 via Exists path and create dashboard (no CustomUID)", func() {
+		// String-based 404 through the Exists path (no CustomUID) should still build model
+		It("should handle string 404 via Exists path and create dashboard (no CustomUID)", func() {
 			source.Spec.JSON = `{"uid":"bug8-exists","title":"Bug 8 Exists Path","panels":[]}`
 			source.Spec.CustomUID = "" // force the Exists() call path
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
@@ -1668,8 +1668,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(req.OrgID).To(Equal(int64(2)))
 		})
 
-		// Bug 22 additional: delete-on-conflict returns 404 (race condition) -- should still proceed
-		It("Bug 22: should handle 404 from DeleteDashboardInOrg during conflict resolution", func() {
+		// Delete-on-conflict returns 404 (race condition) -- should still proceed
+		It("should handle 404 from DeleteDashboardInOrg during conflict resolution", func() {
 			source.Spec.JSON = `{"uid":"bug22-race","title":"Bug 22 Race","panels":[]}`
 			// No CustomUID -> Exists() searches and finds a different UID
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
@@ -1690,8 +1690,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				"delete should have been attempted with the remote UID")
 		})
 
-		// Bug 22 additional: remoteUID differs from desired uid -- delete uses remoteUID
-		It("Bug 22: should delete by remoteUID when Exists finds dashboard with different UID", func() {
+		// remoteUID differs from desired uid -- delete uses remoteUID
+		It("should delete by remoteUID when Exists finds dashboard with different UID", func() {
 			source.Spec.JSON = `{"uid":"new-uid","title":"Both Differ","panels":[]}`
 			// No CustomUID -> Exists() searches by title+folder match
 			// Search result has same title + same folder as requested, but different UID
@@ -1717,7 +1717,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		})
 	})
 
-	Context("Known bug regression tests", Label("reconciler"), Label("dashboards"), Label("regression"), func() {
+	Context("Regression tests", Label("reconciler"), Label("dashboards"), Label("regression"), func() {
 		var (
 			ctx context.Context
 			r   *DashboardsReconciler
@@ -1728,8 +1728,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			r = &DashboardsReconciler{}
 		})
 
-		// Bug 19: changeTenant now replaces both panel.datasource AND panel.targets[*].datasource.
-		It("Bug 19 fixed: should replace datasource in panel targets", func() {
+		// changeTenant replaces both panel.datasource AND panel.targets[*].datasource.
+		It("should replace datasource in panel targets", func() {
 			jsonStr := `{"panels":[{"type":"loki","datasource":{"type":"loki","uid":"panel-uid"},"targets":[{"datasource":{"type":"loki","uid":"target-uid"},"expr":"test"}]}]}`
 			root, err := ajson.Unmarshal([]byte(jsonStr))
 			Expect(err).NotTo(HaveOccurred())
@@ -1747,7 +1747,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			// Target-level datasource IS now replaced
 			targetDS, _ := root.JSONPath("$.panels[0].targets[0].datasource.uid")
 			targetUID, _ := targetDS[0].GetString()
-			Expect(targetUID).To(Equal("new-uid-"+testOrgName), "Bug 19 fixed: targets[*].datasource.uid should be replaced")
+			Expect(targetUID).To(Equal("new-uid-"+testOrgName), "targets[*].datasource.uid should be replaced")
 		})
 
 		It("should support multiple datasources of the same type in the map", func() {
@@ -1816,7 +1816,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(uid[0].MustString()).To(Equal("mimir-uid-" + testOrgName))
 		})
 
-		// Bug 21: The UID capture from Grafana response is deeply embedded in
+		// The UID capture from Grafana response is deeply embedded in
 		// the Reconcile loop and cannot be unit-tested without calling the full
 		// Reconcile method (which requires envtest + mock HTTP server).
 		// The fix is verified through:
@@ -1841,7 +1841,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					"the operator requires a UID and will reject this dashboard")
 		})
 
-		It("Bug 21: dashboard with uid in JSON extracts it correctly", func() {
+		It("dashboard with uid in JSON extracts it correctly", func() {
 			source := &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{Name: "has-uid-dash"},
 				Spec: grafanav1beta1.GrafanaDashboardSpec{
@@ -1859,10 +1859,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			Expect(dashUID).To(Equal("existing-uid"),
 				"dashUID should be extracted from JSON uid field — "+
-					"Bug 21 fix guard skips response capture when dashUID is non-empty")
+					"fix guard skips response capture when dashUID is non-empty")
 		})
 
-		It("Bug 21: dashboard with spec.customUID uses it over JSON uid", func() {
+		It("dashboard with spec.customUID uses it over JSON uid", func() {
 			source := &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{Name: "custom-uid-dash"},
 				Spec: grafanav1beta1.GrafanaDashboardSpec{
@@ -1883,9 +1883,9 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				"spec.customUID takes precedence over JSON uid")
 		})
 
-		// Bug 22 fixed: delete-on-conflict now correctly uses remoteUID (the actual UID in Grafana)
+		// Delete-on-conflict now correctly uses remoteUID (the actual UID in Grafana)
 		// instead of uid (the desired UID from the CR JSON).
-		It("Bug 22 fixed: delete-on-conflict should use remoteUID from Grafana search", func() {
+		It("delete-on-conflict should use remoteUID from Grafana search", func() {
 			mock := newDashboardMockClient()
 			r := &DashboardsReconciler{apiClient: mock}
 			ctx := context.TODO()
@@ -1908,11 +1908,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
-			// Bug 22 fixed: The delete is now called with remoteUID from Grafana search
+			// The delete is now called with remoteUID from Grafana search
 			Expect(mock.deletedUIDs[2]).To(ContainElement("grafana-assigned-uid"),
-				"Bug 22 fixed: delete should use remoteUID from Grafana search")
+				"delete should use remoteUID from Grafana search")
 			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("desired-uid"),
-				"Bug 22 fixed: should NOT delete by the desired uid from JSON")
+				"should NOT delete by the desired uid from JSON")
 		})
 	})
 

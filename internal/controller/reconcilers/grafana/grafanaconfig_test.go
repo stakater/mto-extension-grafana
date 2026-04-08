@@ -738,9 +738,9 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 		})
 	})
 
-	// ---- Known bug regression tests ----
-	Context("Known bug regression tests", Label("reconciler"), Label("grafanaconfig"), Label("regression"), func() {
-		It("Bug 11: should document that scope validation uses substring matching (known limitation)", func() {
+	// ---- Regression tests ----
+	Context("Regression tests", Label("reconciler"), Label("grafanaconfig"), Label("regression"), func() {
+		It("should document that scope validation uses substring matching (known limitation)", func() {
 			// verifyScope in operatorconfig.go uses strings.Contains which matches substrings
 			r := &OperatorConfigReconciler{}
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -748,27 +748,27 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 					Scope: "myopenid noemail profile groups offline_access",
 				},
 			}
-			// BUG 11: "myopenid" contains "openid" as substring, passes validation
+			// "myopenid" contains "openid" as substring, passes validation
 			// "noemail" contains "email" as substring, passes validation
 			err := r.verifyScope(vars)
 			Expect(err).NotTo(HaveOccurred(),
-				"Bug 11: 'myopenid' passes 'openid' check and 'noemail' passes 'email' check via substring match")
+				"'myopenid' passes 'openid' check and 'noemail' passes 'email' check via substring match")
 			// After fix: should return error because "openid" and "email" are not standalone scope tokens
 		})
 
-		It("Bug 12: should document that issuer with trailing slash creates double-slash in token URL", func() {
+		It("should document that issuer with trailing slash creates double-slash in token URL", func() {
 			issuer := "https://idp.example.com/"
 			tokenUrl := issuer + "/token"
 			apiUrl := issuer + "/userinfo"
 
 			Expect(tokenUrl).To(Equal("https://idp.example.com//token"),
-				"Bug 12: trailing slash on issuer + '/token' creates double-slash")
+				"trailing slash on issuer + '/token' creates double-slash")
 			Expect(apiUrl).To(Equal("https://idp.example.com//userinfo"),
-				"Bug 12: trailing slash on issuer + '/userinfo' creates double-slash")
+				"trailing slash on issuer + '/userinfo' creates double-slash")
 			// After fix: should trim trailing slash from issuer before concatenation
 		})
 
-		It("Bug 29: should document that tokenUrl and apiUrl are always derived from issuer (known limitation)", func() {
+		It("should document that tokenUrl and apiUrl are always derived from issuer (known limitation)", func() {
 			// In ssoSettings() at grafanaconfig.go:144-145, tokenUrl and apiUrl are hardcoded:
 			//   "tokenUrl": vars.Idp.Issuer + "/token",
 			//   "apiUrl":   vars.Idp.Issuer + "/userinfo",
@@ -778,10 +778,10 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			customTokenUrl := "https://idp.example.com/oauth/token"
 
 			Expect(hardcodedTokenUrl).NotTo(Equal(customTokenUrl),
-				"Bug 29: user-configured tokenUrl is ignored, always derived from issuer+'/token'")
+				"user-configured tokenUrl is ignored, always derived from issuer+'/token'")
 		})
 
-		It("Bug 30 (fixed): buildOrgIDMapFromVars builds correct map from vars", func() {
+		It("buildOrgIDMapFromVars builds correct map from vars", func() {
 			vars := &extv1alpha1.OperatorReconcileVars{
 				Organisations: []*extv1alpha1.TenantOrg{
 					{Name: "tenant-a", OrgID64: 2},
@@ -794,7 +794,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(orgIDMap["tenant-b"]).To(Equal("3"))
 		})
 
-		It("Bug 30 (fixed): buildOrgIDMapFromVars skips nil and zero-ID orgs", func() {
+		It("buildOrgIDMapFromVars skips nil and zero-ID orgs", func() {
 			vars := &extv1alpha1.OperatorReconcileVars{
 				Organisations: []*extv1alpha1.TenantOrg{
 					nil,
@@ -808,14 +808,14 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(orgIDMap["valid"]).To(Equal("5"))
 		})
 
-		It("Bug 30 (fixed): buildOrgIDMapFromVars returns empty map for nil Organisations", func() {
+		It("buildOrgIDMapFromVars returns empty map for nil Organisations", func() {
 			vars := &extv1alpha1.OperatorReconcileVars{Organisations: nil}
 			orgIDMap := buildOrgIDMapFromVars(vars)
 			Expect(orgIDMap).NotTo(BeNil())
 			Expect(orgIDMap).To(BeEmpty())
 		})
 
-		It("Bug 30 (fixed): ssoSettings does NOT call GetAllOrganizations", func() {
+		It("ssoSettings does NOT call GetAllOrganizations", func() {
 			// The fix replaces r.buildOrgIDMap(ctx) (which calls GetAllOrganizations)
 			// with buildOrgIDMapFromVars(vars). If the old code path were still used,
 			// the sentinel error from the mock would propagate and fail ssoSettings.
@@ -847,11 +847,11 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			// or an SSO update error — but it must NOT return the sentinel error.
 			if err != nil {
 				Expect(err.Error()).NotTo(ContainSubstring("SENTINEL"),
-					"Bug 30 fix: ssoSettings must not call GetAllOrganizations")
+					"ssoSettings must not call GetAllOrganizations")
 			}
 		})
 
-		It("Bug 34: should deduplicate org mapping when owner and editor patterns resolve to the same group", func() {
+		It("should deduplicate org mapping when owner and editor patterns resolve to the same group", func() {
 			// When owner and editor patterns both resolve to "same-group" for the same org,
 			// only the first (owner) entry should be kept; the duplicate editor entry is skipped.
 			mock := newConfigMockClient()
@@ -885,16 +885,16 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			// "same-group" must appear exactly once (the owner entry wins)
 			Expect(strings.Count(result, "same-group")).To(Equal(1),
-				"Bug 34 fix: duplicate pattern+orgID pair should be deduplicated")
+				"duplicate pattern+orgID pair should be deduplicated")
 			Expect(result).To(ContainSubstring("same-group:2:Admin"),
-				"Bug 34 fix: the first role (Admin from owner) should be kept")
+				"the first role (Admin from owner) should be kept")
 			Expect(result).NotTo(ContainSubstring("same-group:2:Editor"),
-				"Bug 34 fix: the duplicate Editor mapping should be skipped")
+				"the duplicate Editor mapping should be skipped")
 			Expect(result).To(ContainSubstring("viewer-group:2:Viewer"),
-				"Bug 34 fix: non-duplicate patterns should still appear")
+				"non-duplicate patterns should still appear")
 		})
 
-		It("Bug 34: should allow the same pattern for different orgs", func() {
+		It("should allow the same pattern for different orgs", func() {
 			// The same group name is valid for different orgs (different orgIDs).
 			// Deduplication only applies when both pattern AND orgID match.
 			mock := newConfigMockClient()
@@ -928,10 +928,10 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			// All three patterns are distinct, so all should appear
 			Expect(strings.Count(result, testHelper.GetTenantName())).To(Equal(3),
-				"Bug 34 fix: distinct patterns for the same org should all appear")
+				"distinct patterns for the same org should all appear")
 		})
 
-		It("Bug 34: should deduplicate when all three roles resolve to the same pattern", func() {
+		It("should deduplicate when all three roles resolve to the same pattern", func() {
 			mock := newConfigMockClient()
 			r := &GrafanaConfigReconciler{
 				client:    testHelper.GetGlobals().GetK8sWatchClient(),
@@ -961,9 +961,9 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.Count(result, "all-roles-group")).To(Equal(1),
-				"Bug 34 fix: triple-duplicate pattern should appear only once")
+				"triple-duplicate pattern should appear only once")
 			Expect(result).To(Equal("all-roles-group:5:Admin"),
-				"Bug 34 fix: only the first role (Admin) should survive deduplication")
+				"only the first role (Admin) should survive deduplication")
 		})
 	})
 })

@@ -183,8 +183,8 @@ var _ = Describe("Dashboard API paths", func() {
 		})
 	})
 
-	Context("Known bug regression tests", Label("client"), Label("regression"), func() {
-		It("Bug 9: should document that dashboard UID is not URL-escaped in API paths (known limitation)", func() {
+	Context("Regression tests", Label("client"), Label("regression"), func() {
+		It("should document that dashboard UID is not URL-escaped in API paths (known limitation)", func() {
 			// Datasource code correctly uses url.PathEscape:
 			//   pathUID := "/api/datasources/uid/" + url.PathEscape(uid)
 			// But dashboard code does NOT:
@@ -195,12 +195,12 @@ var _ = Describe("Dashboard API paths", func() {
 			// Dashboard path (current buggy behavior)
 			dashPath := "/api/dashboards/uid/" + uid + "/permissions"
 			Expect(dashPath).To(Equal("/api/dashboards/uid/dash/with/slashes/permissions"),
-				"Bug 9: slashes in UID corrupt the URL path")
+				"slashes in UID corrupt the URL path")
 
 			// What it should be (after fix):
 			safePath := "/api/dashboards/uid/" + url.PathEscape(uid) + "/permissions"
 			Expect(safePath).To(Equal("/api/dashboards/uid/dash%2Fwith%2Fslashes/permissions"),
-				"After Bug 9 fix: slashes should be percent-encoded")
+				"slashes should be percent-encoded")
 		})
 	})
 })

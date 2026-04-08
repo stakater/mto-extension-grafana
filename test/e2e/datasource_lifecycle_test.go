@@ -263,13 +263,13 @@ var _ = Describe("Orphan cleanup preserves admin-created datasources", Ordered, 
 		adminDS := &apiclient.GrafanaDataSource{
 			Name: "Custom Prometheus", Type: "prometheus",
 			Access: "proxy", URL: "http://prometheus:9090",
-			UID: orphanCustomDSUID + "-" + orphanTenantName,
+			UID: orphanCustomDSUID,
 		}
 		_, err = api.UpsertDatasourceInOrg(ctx, orgID, adminDS.UID, adminDS)
 		Expect(err).NotTo(HaveOccurred())
 
 		DeferCleanup(func() {
-			_, _ = api.DeleteDatasourceInOrg(ctx, orgID, orphanCustomDSUID+"-"+orphanTenantName)
+			_, _ = api.DeleteDatasourceInOrg(ctx, orgID, orphanCustomDSUID)
 			deleteManifest(orphanDSFile)
 			deleteManifest(orphanTenantFile)
 			_, _ = k8sCli.Delete("tenant", orphanTenantName).Do()
@@ -277,7 +277,7 @@ var _ = Describe("Orphan cleanup preserves admin-created datasources", Ordered, 
 	})
 
 	It("should preserve admin datasource after orphan cleanup", func() {
-		adminUID := orphanCustomDSUID + "-" + orphanTenantName
+		adminUID := orphanCustomDSUID
 
 		By("triggering a reconcile")
 		patchCmd := exec.Command("kubectl", "patch",

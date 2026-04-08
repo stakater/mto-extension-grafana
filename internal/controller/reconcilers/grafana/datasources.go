@@ -457,7 +457,9 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 			return nil, e
 		}
 		if err = status.Delete(); err != nil {
-			log.Error(err, "failed to delete status field", "resource", cr.Name)
+			e := fmt.Errorf("deleting status field from datasource model: %w", err)
+			log.Error(e, "failed to delete status field", "resource", cr.Name)
+			return nil, e
 		}
 	}
 

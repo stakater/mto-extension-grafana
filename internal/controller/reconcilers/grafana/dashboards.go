@@ -107,8 +107,12 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	var errs []error
 	var succeededOrgs int
 	for _, org := range vars.Organisations {
-		if org == nil || org.OrgID64 <= 0 {
-			log.Error(nil, "invalid org id; skipping", "tenant", org)
+		if org == nil {
+			log.Error(nil, "nil org entry; skipping")
+			continue
+		}
+		if org.OrgID64 <= 0 {
+			log.Error(nil, "invalid org id; skipping", "tenant", org.Name)
 			continue
 		}
 		if _, ok := foldersByOrg[org.OrgID64]; !ok {
@@ -507,7 +511,9 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			return nil, e
 		}
 		if err = status.Delete(); err != nil {
-			log.Error(err, "failed to delete status field", "resource", cr.Name)
+			e := fmt.Errorf("deleting status field from dashboard model: %w", err)
+			log.Error(e, "failed to delete status field", "resource", cr.Name)
+			return nil, e
 		}
 	}
 
@@ -793,7 +799,7 @@ func (r *DashboardsReconciler) Exists(ctx context.Context, orgID int64, uid stri
 
 		for _, hit := range hits {
 			if hit.UID == uid || (hit.Title == title && hit.FolderUID == folderUID) {
-				return hit.UID, err
+				return hit.UID, nil
 			}
 		}
 

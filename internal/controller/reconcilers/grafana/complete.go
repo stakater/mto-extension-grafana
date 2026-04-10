@@ -18,9 +18,9 @@ type CompleteReconciler struct {
 	client client.Client
 }
 
-func NewCompleteReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewCompleteReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &CompleteReconciler{
-		client: client,
+		client: deps.Client,
 	}
 }
 

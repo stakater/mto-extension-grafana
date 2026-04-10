@@ -238,6 +238,53 @@ Configure SSO via `spec.sso.mode` in the Grafana CR:
 | `inline` | SSO config defined directly in the CR (good for development) |
 | `secret` | SSO config stored in a Kubernetes Secret (recommended for production) |
 
+#### SSO secret reference
+
+When using `mode: secret`, create a Kubernetes Secret in the **same namespace** as the
+Grafana extension CR. The secret must contain the following keys:
+
+| Key | Required | Description |
+|-----|----------|-------------|
+| `issuer` | yes | OIDC provider URL |
+| `clientId` | yes | OAuth2 client ID |
+| `clientSecret` | yes | OAuth2 client secret |
+| `redirectUri` | yes | Grafana OAuth callback URL |
+| `scope` | no | OAuth2 scopes (default: `openid email profile groups offline_access`) |
+| `authUrl` | no | Authorization endpoint (default: `{issuer}/dex/auth`) |
+| `tokenUrl` | no | Token endpoint (default: `{issuer}/dex/token`) |
+| `apiUrl` | no | UserInfo endpoint (default: `{issuer}/dex/api`) |
+
+Example secret:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-sso-credentials
+  namespace: mto-extension-grafana-system
+type: Opaque
+stringData:
+  issuer: https://dex.example.com
+  clientId: grafana-client
+  clientSecret: my-client-secret
+  redirectUri: https://grafana.example.com/login/generic_oauth
+```
+
+Then reference it in the Grafana CR:
+
+```yaml
+spec:
+  sso:
+    mode: secret
+    secretRef:
+      name: grafana-sso-credentials
+```
+
+**Cache labeling:** The controller automatically adds the label `mto.grafana/sso-secret: "true"`
+to referenced SSO secrets on first reconcile. This label scopes the Secret informer cache so that
+only SSO secrets are watched, reducing memory overhead in large clusters. No manual labeling is
+required.
+
 ### Group-to-role mapping
 
 The extension maps IDP groups to Grafana organization roles using two Grafana SSO settings:
@@ -322,6 +369,12 @@ The demo uses an external Keycloak instance configured in `test/dex/dex-keycloak
 1. Update the secret config in `test/dex/keycloak-connector-secret.yaml` with your Keycloak details
 1. Base64 encode and update the `config` field in `test/dex/dex-keycloak-connector.yaml`
 1. Redeploy with `make deploy`
+
+---
+
+## Datasources and dashboards
+
+For detailed guidance on deploying `GrafanaDatasource` and `GrafanaDashboard` CRs — including required fields, UID rules, tenant header setup, datasource UID rewriting, folder placement, scaffolding annotations, and lifecycle behavior — see the [User Guide](docs/user-guide.md).
 
 ---
 

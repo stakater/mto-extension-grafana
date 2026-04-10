@@ -1,0 +1,50 @@
+kind: GrafanaDashboard
+apiVersion: grafana.integreatly.org/v1beta1
+metadata:
+  name: no-uid-dashboard
+  namespace: telemetry
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  allowCrossNamespaceImport: true
+  resyncPeriod: 10m0s
+  json: |
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "uid": "no-uid-dashboard",
+      "editable": true,
+      "graphTooltip": 0,
+      "links": [],
+      "panels": [
+        {
+          "id": 1,
+          "title": "Simple text panel",
+          "type": "text",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "options": {
+            "content": "Hello from no-uid dashboard",
+            "mode": "markdown"
+          }
+        }
+      ],
+      "schemaVersion": 41,
+      "tags": ["no-uid-test"],
+      "templating": { "list": [] },
+      "time": { "from": "now-6h", "to": "now" },
+      "timezone": "browser",
+      "title": "No UID Dashboard",
+      "version": 1
+    }

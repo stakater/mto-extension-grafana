@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,7 +35,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("operatorconfig"), Label("config"), func() {
 		ctx := context.Background()
 		log := logf.FromContext(ctx).WithName("OperatorConfig")
-		//r := NewOperatorConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+		//r := NewOperatorConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 		ctrlReq := ctrl.Request{}
 		//ctrlReq.NamespacedName = testHelper.GetExtension().GetNamespacedName()
 
@@ -43,6 +44,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 		BeforeAll(func() {
 			if Label("reconciler").MatchesLabelFilter(GinkgoLabelFilter()) || Label("operatorconfig").MatchesLabelFilter(GinkgoLabelFilter()) ||
 				Label("config").MatchesLabelFilter(GinkgoLabelFilter()) {
+				ResetApiClientCache()
 				testHelper.ContextBeforeAllHttpTest()
 				testHelper.ContextBeforeAll()
 				// Add Custom BeforeAll steps here
@@ -190,7 +192,7 @@ var _ = Describe("Grafana Reconciler 'OperatorConfig'", Ordered, func() {
 		})
 
 		It("Should complete with error", func() {
-			r := NewOperatorConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewOperatorConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			ge := &extv1alpha1.Grafana{}
 			err := utils.InstallGrafanaExtension(testHelper.GetGlobals().GetK8sWatchClient(), string(extv1alpha1.ClusterModeDisabled), ge)
 			Expect(err).NotTo(HaveOccurred())

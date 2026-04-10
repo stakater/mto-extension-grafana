@@ -82,15 +82,28 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		// Sanity: Grafana must be reachable (port-forward started in BeforeSuite)
 		_, err := api.GetHealth(ctx)
 		Expect(err).NotTo(HaveOccurred())
-	})
 
-	It("creates an org for the Tenant, then creates a tenant-scoped datasource from the datasource CR", func() {
 		// Ensure clean start (best-effort delete Tenant & ignore errors)
 		_, _ = k8sCli.Delete("tenant", tenantName).Do()
 		Eventually(func() bool {
 			ok, _, _ := orgByName(tenantName)
 			return !ok
 		}).WithTimeout(30*time.Second).WithPolling(2*time.Second).Should(BeTrue(), "org should not exist before the test")
+
+		DeferCleanup(func() {
+			By("ensuring mytenant resources are cleaned up")
+			deleteManifest(dashboardFile)
+			deleteManifest(datasourceFile)
+			_, _ = k8sCli.Delete("tenant", tenantName).Do()
+			Eventually(func() bool {
+				ok, _, _ := orgByName(tenantName)
+				return !ok
+			}).WithTimeout(2*time.Minute).WithPolling(2*time.Second).Should(BeTrue(),
+				"org %q should be removed during cleanup", tenantName)
+		})
+	})
+
+	It("creates an org for the Tenant, then creates a tenant-scoped datasource from the datasource CR", func() {
 
 		By("applying the Tenant manifest")
 		out, err := exec.Command("kubectl", "apply", "-f", repoRelative(tenantFile)).CombinedOutput()
@@ -107,7 +120,6 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			orgID = int64(id) // capture for org-scoped datasource queries
 		}).WithTimeout(90 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 
-		// Apply the datasource CR that your reconciler will read and replicate into Grafana per-tenant
 		By("applying the datasource CR")
 		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(datasourceFile)).CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), "kubectl apply of datasource failed: %s", string(out))
@@ -121,8 +133,11 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 			g.Expect(ok).To(BeTrue(), "expected datasource UID %q to exist in org %d", expectedUID, orgID)
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
-		// Apply the dashboard CR that your reconciler will read and replicate into Grafana per-tenant
-		By("applying the dashboard CR")
+		// Delete then re-create the dashboard CR to guarantee a fresh create event
+		// triggers the reconciler, even if the CR already exists from a prior test.
+		By("applying the dashboard CR (delete+create to force reconcile)")
+		deleteManifest(dashboardFile)
+		time.Sleep(2 * time.Second)
 		out, err = exec.Command("kubectl", "apply", "-f", repoRelative(dashboardFile)).CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), "kubectl apply of dashboard failed: %s", string(out))
 
@@ -151,17 +166,6 @@ var _ = Describe("Tenant ⇒ Grafana organization lifecycle", Ordered, func() {
 		// Print the slice for debugging
 		fmt.Printf("DASHBOARD PERMISSIONS RESPONSE:\n%+v\n", perms)
 
-		// Cleanup so repeated runs are safe. We keep the existing org deletion check.
-		By("deleting the Tenant")
-		_, err = k8sCli.Delete("tenant", tenantName).Do()
-		Expect(err).NotTo(HaveOccurred())
-
-		By("eventually seeing the org removed from Grafana")
-		Eventually(func(g Gomega) {
-			ok, _, e := orgByName(tenantName)
-			g.Expect(e).NotTo(HaveOccurred())
-			g.Expect(ok).To(BeFalse(), "expected Grafana org %q to be deleted", tenantName)
-		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
 	})
 })
 

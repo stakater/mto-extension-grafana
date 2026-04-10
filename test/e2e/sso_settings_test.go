@@ -395,54 +395,53 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 			orgID = int64(id)
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
-		By("fetching SSO settings from Grafana")
-		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
-		if err != nil {
-			errMsg := strings.ToLower(err.Error())
-			if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
-				Skip("Grafana SSO settings endpoint is not available in this environment")
+		By("waiting for SSO settings to be reconciled with tenant-a org mapping")
+		Eventually(func(g Gomega) {
+			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+			if err != nil {
+				errMsg := strings.ToLower(err.Error())
+				if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
+					Skip("Grafana SSO settings endpoint is not available in this environment")
+				}
 			}
-		}
-		Expect(err).NotTo(HaveOccurred())
-		Expect(settings).NotTo(BeNil())
-		Expect(settings.Settings).NotTo(BeNil())
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(settings).NotTo(BeNil())
+			g.Expect(settings.Settings).NotTo(BeNil())
 
-		orgMappingRaw, ok := settings.Settings["orgMapping"]
-		Expect(ok).To(BeTrue(), "orgMapping must be present in SSO settings")
-		orgMapping := fmt.Sprintf("%v", orgMappingRaw)
+			orgMappingRaw, ok := settings.Settings["orgMapping"]
+			g.Expect(ok).To(BeTrue(), "orgMapping must be present in SSO settings")
+			orgMapping := fmt.Sprintf("%v", orgMappingRaw)
 
-		Expect(orgMapping).To(ContainSubstring(
-			fmt.Sprintf("tenant-%s-owners:%d:Admin", tenantName, orgID),
-		))
-		Expect(orgMapping).To(ContainSubstring(
-			fmt.Sprintf("tenant-%s-editors:%d:Editor", tenantName, orgID),
-		))
-		Expect(orgMapping).To(ContainSubstring(
-			fmt.Sprintf("tenant-%s-viewers:%d:Viewer", tenantName, orgID),
-		))
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-owners:%d:Admin", tenantName, orgID),
+			))
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-editors:%d:Editor", tenantName, orgID),
+			))
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tenant-%s-viewers:%d:Viewer", tenantName, orgID),
+			))
 
-		roleAttributeRaw, ok := settings.Settings["roleAttributePath"]
-		Expect(ok).To(BeTrue(), "roleAttributePath must be present in SSO settings")
-		roleAttributePath := fmt.Sprintf("%v", roleAttributeRaw)
+			roleAttributeRaw, ok := settings.Settings["roleAttributePath"]
+			g.Expect(ok).To(BeTrue(), "roleAttributePath must be present in SSO settings")
+			roleAttributePath := fmt.Sprintf("%v", roleAttributeRaw)
 
-		By("verifying cluster-admin patterns are present in roleAttributePath")
-		Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'clusteradmin') && 'grafanaadmin'"))
-		Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'cluster-admin') && 'grafanaadmin'"))
+			g.Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'clusteradmin') && 'grafanaadmin'"))
+			g.Expect(roleAttributePath).To(ContainSubstring("contains(join(' ', groups), 'cluster-admin') && 'grafanaadmin'"))
 
-		By("verifying tenant patterns are NOT in roleAttributePath — tenant roles handled by orgMapping only")
-		Expect(roleAttributePath).NotTo(ContainSubstring("owners"))
-		Expect(roleAttributePath).NotTo(ContainSubstring("editors"))
-		Expect(roleAttributePath).NotTo(ContainSubstring("viewers"))
-		Expect(roleAttributePath).NotTo(ContainSubstring(fmt.Sprintf("tenant-%s", tenantName)))
+			g.Expect(roleAttributePath).NotTo(ContainSubstring("owners"))
+			g.Expect(roleAttributePath).NotTo(ContainSubstring("editors"))
+			g.Expect(roleAttributePath).NotTo(ContainSubstring("viewers"))
+			g.Expect(roleAttributePath).NotTo(ContainSubstring(fmt.Sprintf("tenant-%s", tenantName)))
 
-		Expect(roleAttributePath).To(ContainSubstring("'None'"))
+			g.Expect(roleAttributePath).To(ContainSubstring("'None'"))
 
-		By("verifying roleAttributeStrict is false so tenant users are not blocked")
-		strictRaw, ok := settings.Settings["roleAttributeStrict"]
-		Expect(ok).To(BeTrue(), "roleAttributeStrict must be present in SSO settings")
-		Expect(fmt.Sprintf("%v", strictRaw)).To(Equal("false"),
-			"roleAttributeStrict must be false; tenant users get 'None' from roleAttributePath "+
-				"but orgMapping assigns their per-org roles")
+			strictRaw, ok := settings.Settings["roleAttributeStrict"]
+			g.Expect(ok).To(BeTrue(), "roleAttributeStrict must be present in SSO settings")
+			g.Expect(fmt.Sprintf("%v", strictRaw)).To(Equal("false"),
+				"roleAttributeStrict must be false; tenant users get 'None' from roleAttributePath "+
+					"but orgMapping assigns their per-org roles")
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 
 	It("includes all tenants in orgMapping and excludes tenant roles from roleAttributePath", func() {
@@ -612,5 +611,68 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 		}).WithTimeout(60 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
 		Expect(ownerOrg).NotTo(BeNil())
 		Expect(ownerOrg.ID).To(Equal(orgID))
+	})
+})
+
+// Verify SSO org mapping correctness: valid org IDs and no duplicates.
+// Skips automatically when SSO is not configured (no Dex).
+var _ = Describe("SSO org mapping correctness", Label("e2e", "bugfix", "sso"), func() {
+	ctx := context.Background()
+
+	ssoOrgMapping := func() (string, bool) {
+		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+		if err != nil || settings == nil || settings.Settings == nil {
+			return "", false
+		}
+		raw, ok := settings.Settings["orgMapping"]
+		if !ok {
+			return "", false
+		}
+		s := fmt.Sprintf("%v", raw)
+		if s == "" || s == "<nil>" || s == "[]" {
+			return "", false
+		}
+		return s, true
+	}
+
+	It("should reference active tenant org IDs in orgMapping", func() {
+		orgMapping, available := ssoOrgMapping()
+		if !available {
+			Skip("SSO orgMapping not configured (requires Dex + inline SSO mode)")
+		}
+		Expect(orgMapping).To(MatchRegexp(`:\d+:`),
+			"orgMapping entries should contain numeric org IDs")
+	})
+
+	It("should have no duplicate (pattern:orgID) pairs in orgMapping", func() {
+		orgMapping, available := ssoOrgMapping()
+		if !available {
+			Skip("SSO orgMapping not configured (requires Dex + inline SSO mode)")
+		}
+
+		cleaned := strings.TrimPrefix(orgMapping, "[")
+		cleaned = strings.TrimSuffix(cleaned, "]")
+
+		var entries []string
+		for _, part := range strings.FieldsFunc(cleaned, func(r rune) bool {
+			return r == ',' || r == ' '
+		}) {
+			if t := strings.TrimSpace(part); t != "" {
+				entries = append(entries, t)
+			}
+		}
+
+		seen := make(map[string]bool, len(entries))
+		for _, entry := range entries {
+			parts := strings.SplitN(entry, ":", 3)
+			key := entry
+			if len(parts) >= 2 {
+				key = parts[0] + ":" + parts[1]
+			}
+			Expect(seen[key]).To(BeFalse(),
+				"duplicate orgMapping entry: %q (full: %s)", entry, orgMapping)
+			seen[key] = true
+		}
+		Expect(entries).NotTo(BeEmpty())
 	})
 })

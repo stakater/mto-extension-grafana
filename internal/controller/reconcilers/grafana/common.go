@@ -46,6 +46,10 @@ import (
 const (
 	defaultDisabledAnnotationKey = "mto.grafana/disabled"
 	defaultTenantAnnotationKey   = "mto.grafana/tenant"
+
+	// LabelSsoSecret is applied to SSO secrets so the manager's
+	// label-filtered cache only watches relevant secrets.
+	LabelSsoSecret = "mto.grafana/sso-secret"
 )
 
 func resolveScaffoldingAnnotationKeys(ext *extensionv1alpha1.Grafana) (string, string) {
@@ -172,7 +176,7 @@ func findGrafanaInstance(ctx context.Context, k8sClient client.Client, ext *exte
 	return fmt.Errorf("grafana instance %s/%s not found", ext.Spec.Server.Namespace, ext.Spec.Server.Name)
 }
 
-func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
+func getApiClient(ctx context.Context, k8sClient client.Client, apiReader client.Reader, ext *extensionv1alpha1.Grafana, apiClient *api.Client) error {
 	log := logf.FromContext(ctx).WithName("getApiClient")
 
 	// Validate inputs
@@ -205,8 +209,9 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 	adminSecretName := fmt.Sprintf("%s-admin-credentials", graf.Name)
 	secretKey := types.NamespacedName{Namespace: graf.Namespace, Name: adminSecretName}
 
+	secretGetter := secretReaderOrFallback(apiReader, k8sClient)
 	var credentials corev1.Secret
-	if err := k8sClient.Get(ctx, secretKey, &credentials); err != nil {
+	if err := secretGetter.Get(ctx, secretKey, &credentials); err != nil {
 		log.Error(err, "failed to retrieve Grafana admin credentials", "namespace", secretKey.Namespace, "secretName", secretKey.Name)
 		return fmt.Errorf("failed to retrieve Grafana admin credentials %s/%s: %w", secretKey.Namespace, secretKey.Name, err)
 	}
@@ -234,13 +239,37 @@ func getApiClient(ctx context.Context, k8sClient client.Client, ext *extensionv1
 	return nil
 }
 
-func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectMetaAccessor, source grafanav1beta1.ValueFromSource) (string, string, error) {
+// cachedApiClient holds the API client for the current reconcile cycle,
+// initialized once and reused by all stages.
+var cachedApiClient api.Client
+
+// ResetApiClientCache clears the cached API client. Call at the start of each reconcile cycle.
+func ResetApiClientCache() {
+	cachedApiClient = nil
+}
+
+// getOrInitApiClient returns the cached API client if available,
+// or initializes a new one and caches it for subsequent stages.
+func getOrInitApiClient(ctx context.Context, k8sClient client.Client, apiReader client.Reader, ext *extensionv1alpha1.Grafana) (api.Client, error) {
+	if cachedApiClient != nil {
+		return cachedApiClient, nil
+	}
+	var c api.Client
+	if err := getApiClient(ctx, k8sClient, apiReader, ext, &c); err != nil {
+		return nil, err
+	}
+	cachedApiClient = c
+	return c, nil
+}
+
+func getReferencedValue(ctx context.Context, cl client.Client, apiReader client.Reader, cr metav1.ObjectMetaAccessor, source grafanav1beta1.ValueFromSource) (string, string, error) {
 	objMeta := cr.GetObjectMeta()
 
 	if source.SecretKeyRef != nil {
 		s := &corev1.Secret{}
 
-		err := cl.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.SecretKeyRef.Name}, s)
+		secretGetter := secretReaderOrFallback(apiReader, cl)
+		err := secretGetter.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.SecretKeyRef.Name}, s)
 		if err != nil {
 			return "", "", err
 		}
@@ -250,7 +279,7 @@ func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectM
 		} else {
 			return "", "", fmt.Errorf("missing key %s in secret %s", source.SecretKeyRef.Key, source.SecretKeyRef.Name)
 		}
-	} else {
+	} else if source.ConfigMapKeyRef != nil {
 		s := &corev1.ConfigMap{}
 
 		err := cl.Get(ctx, client.ObjectKey{Namespace: objMeta.GetNamespace(), Name: source.ConfigMapKeyRef.Name}, s)
@@ -263,6 +292,8 @@ func getReferencedValue(ctx context.Context, cl client.Client, cr metav1.ObjectM
 		} else {
 			return "", "", fmt.Errorf("missing key %s in configmap %s", source.ConfigMapKeyRef.Key, source.ConfigMapKeyRef.Name)
 		}
+	} else {
+		return "", "", fmt.Errorf("valueFrom source has neither secretKeyRef nor configMapKeyRef set")
 	}
 }
 
@@ -283,20 +314,50 @@ func trimBytes(val []byte) string {
 	return trimStr(string(val))
 }
 
-// getFolderUID returns the folderUID from an existing GrafanaFolder CR within the same namespace
-func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.FolderReferencer) (string, error) {
+// secretReaderOrFallback returns apiReader if non-nil, otherwise falls back to fallback.
+func secretReaderOrFallback(apiReader client.Reader, fallback client.Reader) client.Reader {
+	if apiReader != nil {
+		return apiReader
+	}
+	return fallback
+}
+
+// ensureSsoSecretLabel patches the LabelSsoSecret label onto the secret
+// so the manager's label-filtered cache includes it in future watch events.
+func ensureSsoSecretLabel(ctx context.Context, cl client.Client, secret *corev1.Secret) error {
+	if secret == nil {
+		return fmt.Errorf("cannot label nil secret")
+	}
+	if secret.Labels != nil && secret.Labels[LabelSsoSecret] == "true" {
+		return nil
+	}
+	patch := client.MergeFrom(secret.DeepCopy())
+	if secret.Labels == nil {
+		secret.Labels = make(map[string]string)
+	}
+	secret.Labels[LabelSsoSecret] = "true"
+	if err := cl.Patch(ctx, secret, patch); err != nil {
+		return fmt.Errorf("labeling SSO secret %s/%s: %w", secret.Namespace, secret.Name, err)
+	}
+	return nil
+}
+
+// getFolderUID returns the folderUID and folder title from a GrafanaFolder CR
+// within the same namespace. The title is non-empty only for the FolderRef path;
+// for direct FolderUID the caller must resolve the title separately.
+func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.FolderReferencer) (string, string, error) {
 	log := logf.FromContext(ctx).WithName("getFolderUID")
 
-	// Return existing folderUID if available
+	// Return existing folderUID if available (title resolved later by caller)
 	if ref.FolderUID() != "" {
 		log.V(1).Info("using existing folderUID", "folderUID", ref.FolderUID(), "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
-		return ref.FolderUID(), nil
+		return ref.FolderUID(), "", nil
 	}
 
 	// Return empty string if no folder reference is provided
 	if ref.FolderRef() == "" {
 		log.V(1).Info("no folderRef provided, using default folder", "namespace", ref.FolderNamespace())
-		return "", nil
+		return "", "", nil
 	}
 
 	folder := &grafanav1beta1.GrafanaFolder{}
@@ -308,17 +369,18 @@ func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.F
 	if err != nil {
 		if kuberr.IsNotFound(err) {
 			log.Error(err, "Folder not found", "name", ref.FolderRef(), "namespace", ref.FolderNamespace())
-			return "", err
+			return "", "", err
 		}
 
 		log.Error(err, "Failed to fetch folder", "name", ref.FolderRef(), "namespace", ref.FolderNamespace())
-		return "", err
+		return "", "", err
 	}
 
 	uid := folder.CustomUIDOrUID()
-	log.Info("going with customUID or UID", "uid", uid, "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
+	title := folder.GetTitle()
+	log.Info("going with customUID or UID", "uid", uid, "title", title, "folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
 
-	return uid, nil
+	return uid, title, nil
 }
 
 func getTenantsAndOrgs(ctx context.Context, k8sClient client.Client, apiClient api.Client) ([]*extensionv1alpha1.TenantOrg, error) {
@@ -332,14 +394,10 @@ func getTenantsAndOrgs(ctx context.Context, k8sClient client.Client, apiClient a
 	// --- Tenants from MTO ---
 	mtoList, err := getTenants(ctx, k8sClient)
 	if err != nil {
-		log.V(1).Error(err, "failed to get Tenant resources")
+		log.Error(err, "failed to get Tenant resources")
+		return nil, fmt.Errorf("failed to get Tenant resources: %w", err)
 	}
-	var tenantItems []mto.Tenant
-	if mtoList != nil {
-		tenantItems = mtoList.Items
-	} else {
-		tenantItems = nil
-	}
+	tenantItems := mtoList.Items
 	if len(tenantItems) == 0 {
 		log.V(1).Info("no Tenant resources found")
 	}

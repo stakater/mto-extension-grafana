@@ -3,12 +3,17 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	krtunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -33,6 +38,8 @@ type GrafanaReconciler struct {
 	Scheme      *runtime.Scheme
 	Metrics     *utils.Metrics
 	PerfMonitor *utils.PerformanceMonitor
+	Recorder    record.EventRecorder
+	APIReader   client.Reader
 }
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
@@ -54,6 +61,7 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
 	ctx = logf.IntoContext(ctx, log)
 
+	start := time.Now()
 	var result ctrl.Result
 	var finalErr error
 
@@ -68,11 +76,13 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if r.Metrics != nil {
+		duration := time.Since(start)
 		status := "success"
 		if finalErr != nil {
 			status = "error"
+			r.Metrics.RecordReconciliationError("GrafanaReconciler", "reconcile")
 		}
-		r.Metrics.RecordReconciliation("GrafanaReconciler", status, 0)
+		r.Metrics.RecordReconciliation("GrafanaReconciler", status, duration)
 	}
 
 	return result, finalErr
@@ -81,45 +91,91 @@ func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 //nolint:unparam
 func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
+	reconcilers_grafana.ResetApiClientCache()
 
 	ext := &extv1alpha1.Grafana{}
 	if err := r.Get(ctx, req.NamespacedName, ext); err != nil {
 		errorString := "failed to get current resource, there is no reason to continue"
 		log.Error(err, errorString)
-		utils.SetCondGen(ext, extv1alpha1.OperatorStageSetup, metav1.ConditionUnknown, extv1alpha1.ReasonError, errorString)
-		if err2 := r.Status().Update(ctx, ext); err2 != nil {
-			log.Error(err2, "failed to update status")
-		}
 		return ctrl.Result{}, err
 	}
 
 	vars := &extv1alpha1.OperatorReconcileVars{}
+	allTenantErrors := map[string]string{}
 	stages := GetInstallationStages()
 	for _, stage := range stages {
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
-		reconciler := GetReconcilerForStage(stage, r.Client)
+		reconciler := GetReconcilerForStage(stage, reconcilers.ReconcilerDeps{
+			Client:    r.Client,
+			APIReader: r.APIReader,
+		})
 		if reconciler == nil {
 			log.Info("no reconciler known for stage", "stage", stage)
 			continue
 		}
 
+		// Clear TenantErrors so each stage only sees its own errors
+		vars.TenantErrors = nil
+
 		log.V(1).Info("running stage", "stage", stage)
 		stageStatus, err := reconciler.Reconcile(ctx, ext, vars, r.Scheme, req)
+
+		// Accumulate this stage's errors into the global map
+		for k, v := range vars.TenantErrors {
+			allTenantErrors[k] = v
+		}
+
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
 			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
+			vars.TenantErrors = allTenantErrors
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
 			utils.RecomputeReadyInPlace(ext)
-			if err2 := r.Status().Update(ctx, ext); err2 != nil {
-				log.Error(err2, "failed to update status")
+			if statusErr := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); statusErr != nil {
+				log.Error(statusErr, "failed to persist failure status; will be retried on next reconcile", "stage", stage)
+			}
+			if r.Recorder != nil {
+				r.Recorder.Eventf(ext, corev1.EventTypeWarning, "ReconcileFailed", "Stage %s failed: %v", stage, err)
 			}
 			return ctrl.Result{}, fmt.Errorf("reconciler error in stage '%s': %w", stage, err)
 		}
 		log.V(1).Info("updating conditions for stage", "stage", stage)
-		utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonSuccess, fmt.Sprintf("%s: %s", stage, stageStatus))
+		reason := extv1alpha1.ReasonSuccess
+		stageMsg := fmt.Sprintf("%s: %s", stage, stageStatus)
+		if len(vars.TenantErrors) > 0 {
+			reason = extv1alpha1.ReasonPartialSuccess
+			errMsgs := make([]string, 0, len(vars.TenantErrors))
+			for key, msg := range vars.TenantErrors {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", key, msg))
+			}
+			stageMsg = fmt.Sprintf("%s: %s; errors: %s", stage, stageStatus, strings.Join(errMsgs, "; "))
+		}
+		utils.SetCondGen(ext, stage, stageStatus, reason, stageMsg)
+	}
+	// Restore all accumulated errors for final status computation and requeue check
+	vars.TenantErrors = allTenantErrors
+
+	if r.Recorder != nil {
+		if len(vars.TenantErrors) > 0 {
+			r.Recorder.Event(ext, corev1.EventTypeWarning, "ReconcilePartialSuccess",
+				fmt.Sprintf("All stages completed with %d tenant error(s)", len(vars.TenantErrors)))
+		} else {
+			r.Recorder.Event(ext, corev1.EventTypeNormal, "ReconcileSuccess", "All stages completed successfully")
+		}
+	}
+
+	// Update resource metrics
+	if r.Metrics != nil {
+		r.Metrics.UpdateResourceCounts(
+			len(vars.Organisations),
+			len(vars.Organisations),
+			len(vars.Dashboards),
+			len(vars.Datasources),
+		)
+		r.Metrics.RecordSuccessfulSync()
 	}
 
 	// Compute TenantStatus from reconcile vars
@@ -129,13 +185,131 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	// Compute Ready in-place before the single status update
 	utils.RecomputeReadyInPlace(ext)
 
-	// Update status with all stage conditions
-	if err := r.Status().Update(ctx, ext); err != nil {
+	// Bug 15 fix: use retry-on-conflict for the final status update.
+	// The CR's resourceVersion may have changed since we fetched it (due to
+	// OperatorConfig spec updates or external annotation patches).
+	if err := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); err != nil {
 		log.Error(err, "failed to update status with stage conditions")
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	resync := ext.Spec.GetResyncInterval()
+	if ext.Spec.ResyncInterval != nil && ext.Spec.ResyncInterval.Duration < extv1alpha1.MinResyncInterval {
+		log.Info("resyncInterval too low, clamped to minimum", "requested", ext.Spec.ResyncInterval.Duration, "minimum", extv1alpha1.MinResyncInterval)
+	}
+	// Requeue if any tenants had errors, so they get retried
+	if len(vars.TenantErrors) > 0 {
+		log.Info("requeuing due to tenant errors", "count", len(vars.TenantErrors), "after", resync)
+	}
+
+	// Periodic requeue ensures orphan cleanup runs even when delete events
+	// for GrafanaDatasource/GrafanaDashboard CRs are missed by the informer.
+	return ctrl.Result{RequeueAfter: resync}, nil
+}
+
+// updateStatusWithRetry re-fetches the latest CR, copies the desired status
+// conditions onto it, and updates /status with retry on conflict. This avoids
+// failures when the CR's resourceVersion changes during the reconcile cycle
+// (e.g., OperatorConfig spec defaults, external annotation patches).
+func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types.NamespacedName, desired *extv1alpha1.Grafana) error {
+	log := logf.FromContext(ctx).WithName("updateStatusWithRetry")
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &extv1alpha1.Grafana{}
+		if err := r.Get(ctx, key, latest); err != nil {
+			return err
+		}
+		// Apply our desired status onto the fresh copy
+		latest.Status.Conditions = desired.Status.Conditions
+		latest.Status.TenantStatus = desired.Status.TenantStatus
+		latest.Status.ObservedGeneration = desired.Status.ObservedGeneration
+		latest.Status.Phase = desired.Status.Phase
+		if err := r.Status().Update(ctx, latest); err != nil {
+			log.V(1).Info("status update conflict, retrying", "error", err)
+			return err
+		}
+		return nil
+	})
+}
+
+// mapResourceToExtGrafana maps any watched resource event to all Grafana
+// extension CRs so that each CR's reconciler can decide relevance internally.
+// This avoids namespace-mismatch issues when the watched resource (e.g.
+// GrafanaDatasource, GrafanaDashboard) lives in a different namespace than the
+// extension CR.
+func (r *GrafanaReconciler) mapResourceToExtGrafana(ctx context.Context, obj client.Object) []ctrl.Request {
+	log := logf.FromContext(ctx).WithName("mapResourceToExtGrafana")
+	var gl extv1alpha1.GrafanaList
+	if err := r.List(ctx, &gl); err != nil {
+		log.Error(err, "failed to list Grafana extension CRs",
+			"resourceName", obj.GetName(),
+			"resourceNamespace", obj.GetNamespace())
+		return nil
+	}
+	if len(gl.Items) == 0 {
+		log.Info("no Grafana extension CRs found",
+			"resourceName", obj.GetName(),
+			"resourceNamespace", obj.GetNamespace())
+		return nil
+	}
+	reqs := make([]ctrl.Request, 0, len(gl.Items))
+	for i := range gl.Items {
+		reqs = append(reqs, ctrl.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: gl.Items[i].Namespace,
+				Name:      gl.Items[i].Name,
+			},
+		})
+	}
+	log.V(1).Info("enqueuing Grafana extension CRs",
+		"resourceName", obj.GetName(),
+		"resourceNamespace", obj.GetNamespace(),
+		"matchedCRs", len(reqs))
+	return reqs
+}
+
+// mapSecretToExtGrafana maps SSO secret changes to the Grafana CRs that
+// reference them via Spec.Sso.SecretRef.Name. Only returns requests for CRs
+// whose SecretRef name matches the changed secret and that live in the same
+// namespace.
+func (r *GrafanaReconciler) mapSecretToExtGrafana(ctx context.Context, obj client.Object) []ctrl.Request {
+	log := logf.FromContext(ctx).WithName("mapSecretToExtGrafana")
+	secret, ok := obj.(*corev1.Secret)
+	if !ok {
+		log.Error(fmt.Errorf("expected *corev1.Secret, got %T", obj), "unexpected object type")
+		return nil
+	}
+	var extList extv1alpha1.GrafanaList
+	if err := r.List(ctx, &extList); err != nil {
+		log.Error(err, "failed to list Grafana extension CRs",
+			"secretName", secret.Name,
+			"secretNamespace", secret.Namespace)
+		return nil
+	}
+	var reqs []ctrl.Request
+	for i := range extList.Items {
+		g := &extList.Items[i]
+		if g.Spec.Sso.SecretRef.Name == secret.Name &&
+			g.Namespace == secret.Namespace {
+			reqs = append(reqs, ctrl.Request{
+				NamespacedName: types.NamespacedName{Namespace: g.Namespace, Name: g.Name},
+			})
+		}
+	}
+	log.V(1).Info("enqueuing Grafana extension CRs for secret change",
+		"secretName", secret.Name,
+		"secretNamespace", secret.Namespace,
+		"matchedCRs", len(reqs))
+	return reqs
+}
+
+// secretPredicate filters Secret events for the SSO secret watcher.
+// GenericEvents are suppressed because they originate from external event
+// sources, not from Kubernetes API watches.
+var secretPredicate = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return true },
+	UpdateFunc:  func(event.UpdateEvent) bool { return true },
+	DeleteFunc:  func(event.DeleteEvent) bool { return true },
+	GenericFunc: func(event.GenericEvent) bool { return false },
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -166,17 +340,6 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		},
 	}
 
-	grafanaNs := ""
-	{
-		var list extv1alpha1.GrafanaList
-		if err := r.List(context.Background(), &list); err == nil && len(list.Items) > 0 {
-			grafanaNs = list.Items[0].Spec.Server.Namespace
-		}
-	}
-	nsFilter := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return grafanaNs == "" || o.GetNamespace() == grafanaNs
-	})
-
 	// Target GVK for Tenant (unchanged)
 	tenantGVK := schema.GroupVersionKind{
 		Group:   "tenantoperator.stakater.com",
@@ -197,44 +360,6 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		tu.SetGroupVersionKind(tenantGVK)
 		tenantProto = tu
 	}
-
-	// index Grafana by spec.server.namespace to map DS.namespace -> matching Grafana CR(s)
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
-		&extv1alpha1.Grafana{}, "spec.serverNamespace",
-		func(obj client.Object) []string {
-			g := obj.(*extv1alpha1.Grafana)
-			if g.Spec.Server.Namespace == "" {
-				return nil
-			}
-			return []string{g.Spec.Server.Namespace}
-		},
-	); err != nil {
-		return err
-	}
-
-	// map GrafanaDatasource -> Grafana CR(s) whose spec.server.namespace == DS namespace
-	mapDsToExtByServerNs := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-		ds, ok := obj.(*grafanav1beta1.GrafanaDatasource)
-		if !ok {
-			return nil
-		}
-		var gl extv1alpha1.GrafanaList
-		if err := r.List(ctx, &gl, client.MatchingFields{
-			"spec.serverNamespace": ds.GetNamespace(),
-		}); err != nil {
-			return nil
-		}
-		reqs := make([]ctrl.Request, 0, len(gl.Items))
-		for i := range gl.Items {
-			reqs = append(reqs, ctrl.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: gl.Items[i].Namespace,
-					Name:      gl.Items[i].Name,
-				},
-			})
-		}
-		return reqs
-	})
 
 	// predicate that fires when a GrafanaDatasource becomes synchronized
 	// OR when an already-synchronized datasource's spec changes (generation bump).
@@ -279,30 +404,17 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
-		// fire reconcile when a GrafanaDatasource becomes Synchronized=True in the server namespace of a Grafana CR
-		Watches(&grafanav1beta1.GrafanaDatasource{}, mapDsToExtByServerNs, builder.WithPredicates(dsSyncPredicate)).
-		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-
-			var list extv1alpha1.GrafanaList
-			if err := r.Client.List(ctx, &list); err != nil {
-				return nil
-			}
-			reqs := make([]ctrl.Request, 0, len(list.Items))
-			for i := range list.Items {
-				reqs = append(reqs, ctrl.Request{
-					NamespacedName: types.NamespacedName{
-						Namespace: list.Items[i].Namespace,
-						Name:      list.Items[i].Name,
-					},
-				})
-			}
-			return reqs
-		}), builder.WithPredicates(dsPred, nsFilter)).
+		// fire reconcile when a GrafanaDatasource is synchronized, updated, or deleted
+		Watches(&grafanav1beta1.GrafanaDatasource{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsSyncPredicate)).
+		// fire reconcile when a GrafanaDashboard is created, updated, or deleted
+		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsPred)).
+		// fire reconcile when an SSO secret referenced by a Grafana CR changes
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate)).
 		Named("grafana").
 		Complete(r)
 }
 
-var stageFactories = map[extv1alpha1.OperatorStageName]func(client.Client) reconcilers.OperatorReconciler{
+var stageFactories = map[extv1alpha1.OperatorStageName]func(reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler{
 	extv1alpha1.OperatorStageOperatorConfig:  reconcilers_grafana.NewOperatorConfigReconciler,
 	extv1alpha1.OperatorStageGrafanaConfig:   reconcilers_grafana.NewGrafanaConfigReconciler,
 	extv1alpha1.OperatorStageOrganisations:   reconcilers_grafana.NewOrganisationsReconciler,
@@ -311,9 +423,9 @@ var stageFactories = map[extv1alpha1.OperatorStageName]func(client.Client) recon
 	extv1alpha1.OperatorStageComplete:        reconcilers_grafana.NewCompleteReconciler,
 }
 
-func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, client client.Client) reconcilers.OperatorReconciler {
+func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	if factory, ok := stageFactories[stage]; ok {
-		return factory(client)
+		return factory(deps)
 	}
 	return nil
 }
@@ -321,8 +433,8 @@ func GetReconcilerForStage(stage extv1alpha1.OperatorStageName, client client.Cl
 func GetInstallationStages() []extv1alpha1.OperatorStageName {
 	return []extv1alpha1.OperatorStageName{
 		extv1alpha1.OperatorStageOperatorConfig,
-		extv1alpha1.OperatorStageGrafanaConfig,
 		extv1alpha1.OperatorStageOrganisations,
+		extv1alpha1.OperatorStageGrafanaConfig,
 		extv1alpha1.OperatorStageSyncDatasources,
 		extv1alpha1.OperatorStageSyncDashboards,
 		extv1alpha1.OperatorStageComplete,

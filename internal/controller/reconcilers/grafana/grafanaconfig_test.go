@@ -18,17 +18,141 @@ package grafana
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	//logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+// configMockClient implements api.Client for grafanaconfig unit tests.
+type configMockClient struct {
+	httpclient.Client
+	orgs   []*api.GrafanaOrganization
+	orgErr error
+}
+
+func newConfigMockClient() *configMockClient {
+	return &configMockClient{
+		Client: httpclient.NewHTTPClient("http://localhost:0", "", ""),
+	}
+}
+
+func (m *configMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
+	return &api.GrafanaHealth{}, nil
+}
+func (m *configMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) UpdateOrganization(_ context.Context, _ int, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetOrganization(_ context.Context, _ int) (*api.GrafanaOrganization, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetAllOrganizations(_ context.Context) ([]*api.GrafanaOrganization, error) {
+	return m.orgs, m.orgErr
+}
+func (m *configMockClient) UpdateSsoSettings(_ context.Context, _ string, _ any) error {
+	return nil
+}
+func (m *configMockClient) GetSsoSettings(_ context.Context, _ string) (*api.GrafanaSsoSettings, error) {
+	return nil, nil
+}
+func (m *configMockClient) ListSsoSettings(_ context.Context) ([]*api.GrafanaSsoSettings, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetAdminStats(_ context.Context) (*api.GrafanaAdminStats, error) {
+	return nil, nil
+}
+func (m *configMockClient) DeleteDatasource(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) CreateDatasource(_ context.Context, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) UpdateDatasource(_ context.Context, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetDatasource(_ context.Context, _ string) (*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetAllDatasources(_ context.Context) ([]*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetAllDatasourcesInOrg(_ context.Context, _ int64) ([]*api.GrafanaDataSource, error) {
+	return nil, nil
+}
+func (m *configMockClient) DeleteDatasourceInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) UpsertDatasourceInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDataSourceResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) DeleteDashboard(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) DeleteDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) CreateUpdateDashboards(_ context.Context, _ any) (*api.GrafanaDashboardResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) CreateUpdateDashboardInOrg(_ context.Context, _ int64, _ *api.GrafanaDashboardRequest) (*api.GrafanaDashboardResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetDashboard(_ context.Context, _ string) (*api.GrafanaDashboard, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *configMockClient) UpdateFolderPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) Search(_ context.Context, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *configMockClient) SearchInOrg(_ context.Context, _ int64, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetDashboardPermissionsInOrg(_ context.Context, _ int64, _ string) ([]api.GrafanaPermissions, error) {
+	return nil, nil
+}
+func (m *configMockClient) UpdateDashboardPermissionsInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) DeleteFolder(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
+func (m *configMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *configMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
+	return nil, nil
+}
 
 var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("grafanaconfig"), Label("config"), func() {
@@ -37,6 +161,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 		vars := &extv1alpha1.OperatorReconcileVars{}
 
 		BeforeAll(func() {
+			ResetApiClientCache()
 			testHelper.ContextBeforeAllHttpTest()
 			testHelper.ContextBeforeAll()
 			// Add Custom BeforeAll steps here
@@ -59,7 +184,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
-			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewGrafanaConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
@@ -96,7 +221,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				ApiUrl:            utils.IdpURL + "/dex/api",
 			}
 
-			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewGrafanaConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, secretVars, testHelper.GetScheme(), ctrlReq)
@@ -113,7 +238,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ge).NotTo(BeNil())
 
-			r := NewGrafanaConfigReconciler(testHelper.GetGlobals().GetK8sWatchClient())
+			r := NewGrafanaConfigReconciler(reconcilers.ReconcilerDeps{Client: testHelper.GetGlobals().GetK8sWatchClient(), APIReader: testHelper.GetGlobals().GetK8sWatchClient()})
 			Expect(r).NotTo(BeNil())
 
 			status, err := r.Reconcile(context.TODO(), ge, vars, testHelper.GetScheme(), ctrlReq)
@@ -320,6 +445,525 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(roleAttributeStrict).To(Equal("false"),
 				"roleAttributeStrict must be false; tenant users get 'None' from roleAttributePath "+
 					"but orgMapping assigns their per-org roles — strict=true would block them")
+		})
+	})
+
+	// ---- buildOrgAttributePath tests ----
+	Context("buildOrgAttributePath", Label("unit"), Label("grafanaconfig"), func() {
+		var r *GrafanaConfigReconciler
+
+		BeforeEach(func() {
+			r = &GrafanaConfigReconciler{}
+		})
+
+		It("should return empty string when ext is nil", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{OrgAttributeName: "groups"},
+			}
+			result := r.buildOrgAttributePath(context.TODO(), nil, vars)
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should return empty string when vars is nil", func() {
+			ext := &extv1alpha1.Grafana{}
+			result := r.buildOrgAttributePath(context.TODO(), ext, nil)
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should return empty string when OrgAttributeName is empty", func() {
+			ext := &extv1alpha1.Grafana{}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{OrgAttributeName: ""},
+			}
+			result := r.buildOrgAttributePath(context.TODO(), ext, vars)
+			Expect(result).To(BeEmpty())
+		})
+
+		It("should pass through JMESPath expression containing brackets", func() {
+			ext := &extv1alpha1.Grafana{}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{OrgAttributeName: "groups[0].name"},
+			}
+			result := r.buildOrgAttributePath(context.TODO(), ext, vars)
+			Expect(result).To(Equal("groups[0].name"))
+		})
+
+		It("should wrap singular attribute in brackets", func() {
+			ext := &extv1alpha1.Grafana{}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{OrgAttributeName: "group"},
+			}
+			result := r.buildOrgAttributePath(context.TODO(), ext, vars)
+			Expect(result).To(Equal("[group]"))
+		})
+
+		It("should return plural attribute name as-is", func() {
+			ext := &extv1alpha1.Grafana{}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{OrgAttributeName: "groups"},
+			}
+			result := r.buildOrgAttributePath(context.TODO(), ext, vars)
+			Expect(result).To(Equal("groups"))
+		})
+	})
+
+	// ---- buildOrgIDMap tests ----
+	Context("buildOrgIDMap", Label("unit"), Label("grafanaconfig"), func() {
+		It("should return map of name->ID for valid orgs", func() {
+			mock := newConfigMockClient()
+			mock.orgs = []*api.GrafanaOrganization{
+				{Id: 2, Name: "tenant-a"},
+				{Id: 3, Name: "tenant-b"},
+			}
+			r := &GrafanaConfigReconciler{apiClient: mock}
+
+			result, err := r.buildOrgIDMap(context.TODO())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveLen(2))
+			Expect(result["tenant-a"]).To(Equal("2"))
+			Expect(result["tenant-b"]).To(Equal("3"))
+		})
+
+		It("should skip nil entries", func() {
+			mock := newConfigMockClient()
+			mock.orgs = []*api.GrafanaOrganization{
+				nil,
+				{Id: 5, Name: "valid"},
+				nil,
+			}
+			r := &GrafanaConfigReconciler{apiClient: mock}
+
+			result, err := r.buildOrgIDMap(context.TODO())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveLen(1))
+			Expect(result["valid"]).To(Equal("5"))
+		})
+
+		It("should return empty map for empty org list", func() {
+			mock := newConfigMockClient()
+			mock.orgs = []*api.GrafanaOrganization{}
+			r := &GrafanaConfigReconciler{apiClient: mock}
+
+			result, err := r.buildOrgIDMap(context.TODO())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).NotTo(BeNil())
+			Expect(result).To(HaveLen(0))
+		})
+	})
+
+	// ---- buildOrgIDMapFromVars tests ----
+	Context("buildOrgIDMapFromVars", Label("unit"), Label("grafanaconfig"), func() {
+		It("should return map of name->ID for valid orgs from vars", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: "tenant-a", OrgID64: 2},
+					{Name: "tenant-b", OrgID64: 3},
+				},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).To(HaveLen(2))
+			Expect(result["tenant-a"]).To(Equal("2"))
+			Expect(result["tenant-b"]).To(Equal("3"))
+		})
+
+		It("should skip nil entries", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					nil,
+					{Name: "valid", OrgID64: 5},
+					nil,
+				},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).To(HaveLen(1))
+			Expect(result["valid"]).To(Equal("5"))
+		})
+
+		It("should skip orgs with OrgID64 <= 0", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: "zero-id", OrgID64: 0},
+					{Name: "negative-id", OrgID64: -1},
+					{Name: "valid", OrgID64: 7},
+				},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).To(HaveLen(1))
+			Expect(result["valid"]).To(Equal("7"))
+		})
+
+		It("should return empty map for empty org list", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{},
+			}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).NotTo(BeNil())
+			Expect(result).To(HaveLen(0))
+		})
+
+		It("should return empty map when Organisations is nil", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{}
+
+			result := buildOrgIDMapFromVars(vars)
+			Expect(result).NotTo(BeNil())
+			Expect(result).To(HaveLen(0))
+		})
+	})
+
+	// ---- rolePatternTemplate tests ----
+	Context("rolePatternTemplate", Label("unit"), Label("grafanaconfig"), func() {
+		var r *GrafanaConfigReconciler
+
+		BeforeEach(func() {
+			r = &GrafanaConfigReconciler{}
+		})
+
+		It("should resolve {{.Tenant}} and {{.Role}} in pattern", func() {
+			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "my-team"}}
+			entry := extv1alpha1.TenantRoleMappingEntry{
+				Pattern:     "tenant-{{.Tenant}}-{{.Role}}s",
+				GrafanaRole: extv1alpha1.GrafanaAdmin,
+			}
+
+			result := r.rolePatternTemplate(context.TODO(), tenant, "owner", entry)
+			Expect(result).To(Equal("tenant-my-team-owners"))
+		})
+
+		It("should return raw pattern when template syntax is invalid", func() {
+			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
+			entry := extv1alpha1.TenantRoleMappingEntry{
+				Pattern:     "bad-{{.Missing",
+				GrafanaRole: extv1alpha1.GrafanaViewer,
+			}
+
+			result := r.rolePatternTemplate(context.TODO(), tenant, "viewer", entry)
+			// Invalid template parse => returns raw pattern
+			Expect(result).To(Equal("bad-{{.Missing"))
+		})
+
+		It("should return empty string for empty pattern", func() {
+			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
+			entry := extv1alpha1.TenantRoleMappingEntry{
+				Pattern:     "",
+				GrafanaRole: extv1alpha1.GrafanaEditor,
+			}
+
+			result := r.rolePatternTemplate(context.TODO(), tenant, "editor", entry)
+			Expect(result).To(BeEmpty())
+		})
+	})
+
+	// ---- getFallbackRole addition ----
+	Context("getFallbackRole", Label("unit"), Label("grafanaconfig"), func() {
+		var r *GrafanaConfigReconciler
+
+		BeforeEach(func() {
+			r = &GrafanaConfigReconciler{}
+		})
+
+		It("should return Viewer for unknown/default strategy", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Fallback: "unknown-strategy",
+					},
+				},
+			}
+			result := r.getFallbackRole(ext)
+			Expect(result).To(Equal("Viewer"))
+		})
+
+		It("should return None for deny strategy", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Fallback: extv1alpha1.FallbackStrategyDeny,
+					},
+				},
+			}
+			result := r.getFallbackRole(ext)
+			Expect(result).To(Equal("None"))
+		})
+
+		It("should return Viewer for allow strategy", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Fallback: extv1alpha1.FallbackStrategyAllow,
+					},
+				},
+			}
+			result := r.getFallbackRole(ext)
+			Expect(result).To(Equal("Viewer"))
+		})
+
+		It("should return Admin for admin strategy", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Fallback: extv1alpha1.FallbackStrategyAdmin,
+					},
+				},
+			}
+			result := r.getFallbackRole(ext)
+			Expect(result).To(Equal("Admin"))
+		})
+
+		It("should return Editor for editor strategy", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Fallback: extv1alpha1.FallbackStrategyEditor,
+					},
+				},
+			}
+			result := r.getFallbackRole(ext)
+			Expect(result).To(Equal("Editor"))
+		})
+
+		It("should return Viewer for viewer strategy", func() {
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Fallback: extv1alpha1.FallbackStrategyViewer,
+					},
+				},
+			}
+			result := r.getFallbackRole(ext)
+			Expect(result).To(Equal("Viewer"))
+		})
+	})
+
+	// ---- Regression tests ----
+	Context("Regression tests", Label("reconciler"), Label("grafanaconfig"), Label("regression"), func() {
+		It("should document that scope validation uses substring matching (known limitation)", func() {
+			// verifyScope in operatorconfig.go uses strings.Contains which matches substrings
+			r := &OperatorConfigReconciler{}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					Scope: "myopenid noemail profile groups offline_access",
+				},
+			}
+			// "myopenid" contains "openid" as substring, passes validation
+			// "noemail" contains "email" as substring, passes validation
+			err := r.verifyScope(vars)
+			Expect(err).NotTo(HaveOccurred(),
+				"'myopenid' passes 'openid' check and 'noemail' passes 'email' check via substring match")
+			// After fix: should return error because "openid" and "email" are not standalone scope tokens
+		})
+
+		It("should document that issuer with trailing slash creates double-slash in token URL", func() {
+			issuer := "https://idp.example.com/"
+			tokenUrl := issuer + "/token"
+			apiUrl := issuer + "/userinfo"
+
+			Expect(tokenUrl).To(Equal("https://idp.example.com//token"),
+				"trailing slash on issuer + '/token' creates double-slash")
+			Expect(apiUrl).To(Equal("https://idp.example.com//userinfo"),
+				"trailing slash on issuer + '/userinfo' creates double-slash")
+			// After fix: should trim trailing slash from issuer before concatenation
+		})
+
+		It("should document that tokenUrl and apiUrl are always derived from issuer (known limitation)", func() {
+			// In ssoSettings() at grafanaconfig.go:144-145, tokenUrl and apiUrl are hardcoded:
+			//   "tokenUrl": vars.Idp.Issuer + "/token",
+			//   "apiUrl":   vars.Idp.Issuer + "/userinfo",
+			// User-configured TokenUrl/ApiUrl from the CRD spec are ignored.
+			issuer := "https://idp.example.com"
+			hardcodedTokenUrl := issuer + "/token"
+			customTokenUrl := "https://idp.example.com/oauth/token"
+
+			Expect(hardcodedTokenUrl).NotTo(Equal(customTokenUrl),
+				"user-configured tokenUrl is ignored, always derived from issuer+'/token'")
+		})
+
+		It("buildOrgIDMapFromVars builds correct map from vars", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: "tenant-a", OrgID64: 2},
+					{Name: "tenant-b", OrgID64: 3},
+				},
+			}
+			orgIDMap := buildOrgIDMapFromVars(vars)
+			Expect(orgIDMap).To(HaveLen(2))
+			Expect(orgIDMap["tenant-a"]).To(Equal("2"))
+			Expect(orgIDMap["tenant-b"]).To(Equal("3"))
+		})
+
+		It("buildOrgIDMapFromVars skips nil and zero-ID orgs", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					nil,
+					{Name: "valid", OrgID64: 5},
+					{Name: "zero-id", OrgID64: 0},
+					{Name: "negative", OrgID64: -1},
+				},
+			}
+			orgIDMap := buildOrgIDMapFromVars(vars)
+			Expect(orgIDMap).To(HaveLen(1))
+			Expect(orgIDMap["valid"]).To(Equal("5"))
+		})
+
+		It("buildOrgIDMapFromVars returns empty map for nil Organisations", func() {
+			vars := &extv1alpha1.OperatorReconcileVars{Organisations: nil}
+			orgIDMap := buildOrgIDMapFromVars(vars)
+			Expect(orgIDMap).NotTo(BeNil())
+			Expect(orgIDMap).To(BeEmpty())
+		})
+
+		It("ssoSettings does NOT call GetAllOrganizations", func() {
+			// The fix replaces r.buildOrgIDMap(ctx) (which calls GetAllOrganizations)
+			// with buildOrgIDMapFromVars(vars). If the old code path were still used,
+			// the sentinel error from the mock would propagate and fail ssoSettings.
+			mock := newConfigMockClient()
+			mock.orgErr = fmt.Errorf("SENTINEL: GetAllOrganizations should not be called")
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Sso: extv1alpha1.SsoSpec{Mode: extv1alpha1.ClusterModeInline},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Idp: extv1alpha1.SsoInlineSpec{
+					OrgAttributeName:  "groups",
+					RoleAttributeName: "groups",
+				},
+				Organisations: []*extv1alpha1.TenantOrg{
+					{Name: testHelper.GetTenantName(), OrgID64: 2},
+				},
+			}
+			// ssoSettings will call GetSsoSettings which returns nil from mock —
+			// that's fine, it initializes a default. The key assertion is that
+			// it does NOT call GetAllOrganizations (which would return the sentinel error).
+			err := r.ssoSettings(context.TODO(), cr, vars)
+			// ssoSettings may return nil (no orgMapping for test tenant if pattern is empty)
+			// or an SSO update error — but it must NOT return the sentinel error.
+			if err != nil {
+				Expect(err.Error()).NotTo(ContainSubstring("SENTINEL"),
+					"ssoSettings must not call GetAllOrganizations")
+			}
+		})
+
+		It("should deduplicate org mapping when owner and editor patterns resolve to the same group", func() {
+			// When owner and editor patterns both resolve to "same-group" for the same org,
+			// only the first (owner) entry should be kept; the duplicate editor entry is skipped.
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			// "mytenant" already exists in the test env (created by ContextBeforeAll)
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group", // duplicate pattern
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			// "same-group" must appear exactly once (the owner entry wins)
+			Expect(strings.Count(result, "same-group")).To(Equal(1),
+				"duplicate pattern+orgID pair should be deduplicated")
+			Expect(result).To(ContainSubstring("same-group:2:Admin"),
+				"the first role (Admin from owner) should be kept")
+			Expect(result).NotTo(ContainSubstring("same-group:2:Editor"),
+				"the duplicate Editor mapping should be skipped")
+			Expect(result).To(ContainSubstring("viewer-group:2:Viewer"),
+				"non-duplicate patterns should still appear")
+		})
+
+		It("should allow the same pattern for different orgs", func() {
+			// The same group name is valid for different orgs (different orgIDs).
+			// Deduplication only applies when both pattern AND orgID match.
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			// Use the existing "mytenant" from the test environment
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-owners",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-editors",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{.Tenant}}-viewers",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			// All three patterns are distinct, so all should appear
+			Expect(strings.Count(result, testHelper.GetTenantName())).To(Equal(3),
+				"distinct patterns for the same org should all appear")
+		})
+
+		It("should deduplicate when all three roles resolve to the same pattern", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "5"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.Count(result, "all-roles-group")).To(Equal(1),
+				"triple-duplicate pattern should appear only once")
+			Expect(result).To(Equal("all-roles-group:5:Admin"),
+				"only the first role (Admin) should survive deduplication")
 		})
 	})
 })

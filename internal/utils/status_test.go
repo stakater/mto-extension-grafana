@@ -4,6 +4,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 )
 
@@ -67,5 +69,245 @@ var _ = Describe("ComputeTenantStatus", func() {
 		Expect(status.Reconciled).To(Equal(int64(0)))
 		Expect(status.Failed).To(Equal(int64(0)))
 		Expect(status.Details).To(BeNil())
+	})
+
+	It("returns zero counts for empty organisations", func() {
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{},
+		}
+		status := ComputeTenantStatus(vars)
+		Expect(status.TotalTenants).To(Equal(int64(0)))
+		Expect(status.Reconciled).To(Equal(int64(0)))
+		Expect(status.Failed).To(Equal(int64(0)))
+		Expect(status.Details).To(BeEmpty())
+	})
+
+	It("counts all Active with no errors as reconciled", func() {
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("t1", 1, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("t2", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("t3", 3, extv1alpha1.TenantOrgStatusActive),
+			},
+		}
+		status := ComputeTenantStatus(vars)
+		Expect(status.TotalTenants).To(Equal(int64(3)))
+		Expect(status.Reconciled).To(Equal(int64(3)))
+		Expect(status.Failed).To(Equal(int64(0)))
+	})
+
+	It("skips nil org entries", func() {
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("t1", 1, extv1alpha1.TenantOrgStatusActive),
+				nil,
+				extv1alpha1.NewTenantOrgStatus("t2", 2, extv1alpha1.TenantOrgStatusActive),
+			},
+		}
+		status := ComputeTenantStatus(vars)
+		Expect(status.TotalTenants).To(Equal(int64(2)))
+		Expect(status.Reconciled).To(Equal(int64(2)))
+		Expect(status.Details).To(HaveLen(2))
+	})
+
+	It("skips Delete-status orgs", func() {
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("t1", 1, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("t2", 2, extv1alpha1.TenantOrgStatusDelete),
+			},
+		}
+		status := ComputeTenantStatus(vars)
+		Expect(status.TotalTenants).To(Equal(int64(1)))
+		Expect(status.Reconciled).To(Equal(int64(1)))
+		Expect(status.Details).To(HaveLen(1))
+		Expect(status.Details[0].Tenant).To(Equal("t1"))
+	})
+
+	It("returns empty TenantStatus for nil vars", func() {
+		status := ComputeTenantStatus(nil)
+		Expect(status).To(Equal(extv1alpha1.TenantStatus{}))
+	})
+})
+
+// ----- ComputeReady tests -----
+
+var _ = Describe("ComputeReady", func() {
+	// helper to build a full set of 5 conditions with the same status
+	makeConditions := func(statuses map[extv1alpha1.OperatorStageName]metav1.ConditionStatus, reasons map[extv1alpha1.OperatorStageName]string) []metav1.Condition {
+		stages := []extv1alpha1.OperatorStageName{
+			extv1alpha1.OperatorStageOperatorConfig,
+			extv1alpha1.OperatorStageGrafanaConfig,
+			extv1alpha1.OperatorStageOrganisations,
+			extv1alpha1.OperatorStageSyncDatasources,
+			extv1alpha1.OperatorStageSyncDashboards,
+		}
+		var conds []metav1.Condition
+		for _, s := range stages {
+			st, ok := statuses[s]
+			if !ok {
+				continue // skip to simulate missing condition
+			}
+			reason := "Success"
+			if reasons != nil {
+				if r, found := reasons[s]; found {
+					reason = r
+				}
+			}
+			conds = append(conds, metav1.Condition{
+				Type:   string(s),
+				Status: st,
+				Reason: reason,
+			})
+		}
+		return conds
+	}
+
+	allStages := []extv1alpha1.OperatorStageName{
+		extv1alpha1.OperatorStageOperatorConfig,
+		extv1alpha1.OperatorStageGrafanaConfig,
+		extv1alpha1.OperatorStageOrganisations,
+		extv1alpha1.OperatorStageSyncDatasources,
+		extv1alpha1.OperatorStageSyncDashboards,
+	}
+
+	It("returns ConditionTrue and ReasonSuccess when all 5 conditions are True", func() {
+		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
+		for _, s := range allStages {
+			statuses[s] = metav1.ConditionTrue
+		}
+		conds := makeConditions(statuses, nil)
+
+		status, reason, _ := ComputeReady(conds)
+		Expect(status).To(Equal(metav1.ConditionTrue))
+		Expect(reason).To(Equal(extv1alpha1.ReasonSuccess))
+	})
+
+	It("returns ConditionUnknown and ReasonWaitingDependencies when 4 True + 1 Unknown", func() {
+		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
+		for _, s := range allStages {
+			statuses[s] = metav1.ConditionTrue
+		}
+		statuses[extv1alpha1.OperatorStageSyncDashboards] = metav1.ConditionUnknown
+		conds := makeConditions(statuses, nil)
+
+		status, reason, _ := ComputeReady(conds)
+		Expect(status).To(Equal(metav1.ConditionUnknown))
+		Expect(reason).To(Equal(extv1alpha1.ReasonWaitingDependencies))
+	})
+
+	It("returns ConditionFalse and ReasonError when 4 True + 1 False with Reason=Error", func() {
+		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
+		for _, s := range allStages {
+			statuses[s] = metav1.ConditionTrue
+		}
+		statuses[extv1alpha1.OperatorStageOrganisations] = metav1.ConditionFalse
+
+		reasons := map[extv1alpha1.OperatorStageName]string{
+			extv1alpha1.OperatorStageOrganisations: string(extv1alpha1.ReasonError),
+		}
+		conds := makeConditions(statuses, reasons)
+
+		status, reason, _ := ComputeReady(conds)
+		Expect(status).To(Equal(metav1.ConditionFalse))
+		Expect(reason).To(Equal(extv1alpha1.ReasonError))
+	})
+
+	It("returns ConditionUnknown when only 4 of 5 conditions are present", func() {
+		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
+		// Omit SyncDashboards
+		for _, s := range allStages[:4] {
+			statuses[s] = metav1.ConditionTrue
+		}
+		conds := makeConditions(statuses, nil)
+
+		status, reason, _ := ComputeReady(conds)
+		Expect(status).To(Equal(metav1.ConditionUnknown))
+		Expect(reason).To(Equal(extv1alpha1.ReasonWaitingDependencies))
+	})
+
+	It("returns ConditionUnknown when all conditions are Unknown", func() {
+		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
+		for _, s := range allStages {
+			statuses[s] = metav1.ConditionUnknown
+		}
+		conds := makeConditions(statuses, nil)
+
+		status, reason, _ := ComputeReady(conds)
+		Expect(status).To(Equal(metav1.ConditionUnknown))
+		Expect(reason).To(Equal(extv1alpha1.ReasonWaitingDependencies))
+	})
+
+	It("returns ConditionUnknown for empty conditions", func() {
+		status, reason, _ := ComputeReady(nil)
+		Expect(status).To(Equal(metav1.ConditionUnknown))
+		Expect(reason).To(Equal(extv1alpha1.ReasonWaitingDependencies))
+	})
+})
+
+// ----- SetCond / FindCond / RemoveCond tests -----
+
+var _ = Describe("SetCond / FindCond / RemoveCond", func() {
+	It("SetCond inserts into empty conditions slice", func() {
+		var conds []metav1.Condition
+		changed := SetCond(&conds, extv1alpha1.OperatorStageOperatorConfig, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "all good")
+		Expect(changed).To(BeTrue())
+		Expect(conds).To(HaveLen(1))
+		Expect(conds[0].Type).To(Equal(string(extv1alpha1.OperatorStageOperatorConfig)))
+		Expect(conds[0].Status).To(Equal(metav1.ConditionTrue))
+		Expect(conds[0].Reason).To(Equal(string(extv1alpha1.ReasonSuccess)))
+		Expect(conds[0].Message).To(Equal("all good"))
+	})
+
+	It("SetCond updates existing condition of same type", func() {
+		var conds []metav1.Condition
+		SetCond(&conds, extv1alpha1.OperatorStageGrafanaConfig, metav1.ConditionUnknown, extv1alpha1.ReasonPending, "waiting")
+		Expect(conds).To(HaveLen(1))
+		Expect(conds[0].Status).To(Equal(metav1.ConditionUnknown))
+
+		SetCond(&conds, extv1alpha1.OperatorStageGrafanaConfig, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "done")
+		Expect(conds).To(HaveLen(1))
+		Expect(conds[0].Status).To(Equal(metav1.ConditionTrue))
+		Expect(conds[0].Reason).To(Equal(string(extv1alpha1.ReasonSuccess)))
+		Expect(conds[0].Message).To(Equal("done"))
+	})
+
+	It("FindCond returns nil for missing condition type", func() {
+		conds := []metav1.Condition{
+			{Type: string(extv1alpha1.OperatorStageOperatorConfig), Status: metav1.ConditionTrue, Reason: "Success"},
+		}
+		result := FindCond(conds, extv1alpha1.OperatorStageSyncDashboards)
+		Expect(result).To(BeNil())
+	})
+
+	It("FindCond returns the matching condition", func() {
+		conds := []metav1.Condition{
+			{Type: string(extv1alpha1.OperatorStageOperatorConfig), Status: metav1.ConditionTrue, Reason: "Success"},
+			{Type: string(extv1alpha1.OperatorStageGrafanaConfig), Status: metav1.ConditionFalse, Reason: "Error"},
+		}
+		result := FindCond(conds, extv1alpha1.OperatorStageGrafanaConfig)
+		Expect(result).NotTo(BeNil())
+		Expect(result.Status).To(Equal(metav1.ConditionFalse))
+	})
+
+	It("RemoveCond removes existing condition", func() {
+		var conds []metav1.Condition
+		SetCond(&conds, extv1alpha1.OperatorStageOperatorConfig, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "ok")
+		SetCond(&conds, extv1alpha1.OperatorStageGrafanaConfig, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "ok")
+		Expect(conds).To(HaveLen(2))
+
+		removed := RemoveCond(&conds, extv1alpha1.OperatorStageOperatorConfig)
+		Expect(removed).To(BeTrue())
+		Expect(conds).To(HaveLen(1))
+		Expect(conds[0].Type).To(Equal(string(extv1alpha1.OperatorStageGrafanaConfig)))
+	})
+
+	It("RemoveCond returns false for non-existent condition", func() {
+		var conds []metav1.Condition
+		SetCond(&conds, extv1alpha1.OperatorStageOperatorConfig, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "ok")
+
+		removed := RemoveCond(&conds, extv1alpha1.OperatorStageSyncDashboards)
+		Expect(removed).To(BeFalse())
+		Expect(conds).To(HaveLen(1))
 	})
 })

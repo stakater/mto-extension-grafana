@@ -20,12 +20,14 @@ import (
 )
 
 type OperatorConfigReconciler struct {
-	client client.Client
+	client    client.Client
+	apiReader client.Reader
 }
 
-func NewOperatorConfigReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewOperatorConfigReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &OperatorConfigReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -41,11 +43,11 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 	err = r.client.Update(ctx, cr)
 	if err != nil {
 		if apierrors.IsConflict(err) {
-			// Someone else updated the CR; log and let the next reconcile handle it
+			// Someone else updated the CR; defaults are applied in memory for
+			// downstream stages, persist will succeed on the next reconcile.
 			log.V(1).Info("conflict updating resource with default values; will retry on next reconcile",
 				"name", cr.Name, "namespace", cr.Namespace)
-			// Do NOT propagate the error, so this stage is not marked as FAIL
-			return metav1.ConditionFalse, nil
+			return metav1.ConditionTrue, nil
 		}
 
 		log.V(1).Error(err, "failed to update resource with default values")
@@ -110,7 +112,7 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 
 	r.reconcileRoleMapping(ctx, cr, scheme, req)
 
-	if trimStr(string(cr.Spec.Scaffolding.Mode)) != string(extv1alpha1.ScaffoldingModeOnAnnotation) {
+	if trimStr(string(cr.Spec.Scaffolding.Mode)) == "" {
 		cr.Spec.Scaffolding.Mode = extv1alpha1.ScaffoldingModeOnAnnotation
 	}
 
@@ -191,9 +193,10 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 		Name:      cr.Spec.Sso.SecretRef.Name,
 	}
 
+	secretGetter := secretReaderOrFallback(r.apiReader, r.client)
 	s := &corev1.Secret{}
-	if err := r.client.Get(ctx, objectKey, s); err != nil {
-		return fmt.Errorf("unable to locate SSO settings, verify that they exists, key: %+v", objectKey)
+	if err := secretGetter.Get(ctx, objectKey, s); err != nil {
+		return fmt.Errorf("unable to locate SSO settings, verify that they exists, key: %+v: %w", objectKey, err)
 	}
 
 	if len(s.Data) <= 0 {
@@ -210,6 +213,11 @@ func (r *OperatorConfigReconciler) reconcileClusterModeSecret(ctx context.Contex
 
 	// Populate vars.Idp from secret data
 	vars.Idp = r.buildIdpSpecFromSecret(s)
+
+	// Label the secret so the manager's filtered cache includes it
+	if err := ensureSsoSecretLabel(ctx, r.client, s); err != nil {
+		return fmt.Errorf("ensuring SSO secret label: %w", err)
+	}
 
 	return nil
 }

@@ -30,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	extensionv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	//logf "sigs.k8s.io/controller-runtime/pkg/log"
 	//api "github.com/stakater-ab/mto-extension-grafana/internal/client"
@@ -38,7 +39,10 @@ import (
 var _ = Describe("Grafana Reconciler 'Complete'", Ordered, func() {
 	Context("When reconciling a resource", Label("reconciler"), Label("complete"), func() {
 		It("Should complete without error", func() {
-			r := NewCompleteReconciler(utils.Global.GetK8sClient())
+			r := NewCompleteReconciler(reconcilers.ReconcilerDeps{
+				Client:    utils.Global.GetK8sClient(),
+				APIReader: utils.Global.GetK8sClient(),
+			})
 			Expect(r).NotTo(BeNil())
 			req := ctrl.Request{
 				NamespacedName: types.NamespacedName{

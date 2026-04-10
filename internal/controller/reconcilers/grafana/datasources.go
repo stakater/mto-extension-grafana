@@ -3,6 +3,7 @@ package grafana
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -31,12 +32,14 @@ const (
 
 type DatasourcesReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewDatasourcesReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewDatasourcesReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &DatasourcesReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -50,10 +53,12 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 
 	// Acquire/refresh API client
-	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
+	if err != nil {
 		log.Error(err, "failed to get Grafana API client")
 		return metav1.ConditionFalse, err
 	}
+	r.apiClient = apiClient
 	log.V(1).Info("Grafana API client ready")
 
 	// Discover candidate datasources
@@ -66,14 +71,26 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		"count", len(datasources),
 		"namespace", cr.Spec.Server.Namespace)
 
-	// Expose base UIDs by type into vars.Datasources
+	skippedCRs := detectDuplicateDatasources(ctx, datasources, vars)
+
 	vars.Datasources = map[string]string{}
+	validDatasources := make([]*grafanav1beta1.GrafanaDatasource, 0, len(datasources))
 	for _, source := range datasources {
 		baseType := source.Spec.Datasource.Type
 		baseUID := source.Spec.Datasource.UID
-		vars.Datasources[baseType] = baseUID
+		if baseUID == "" {
+			log.Info("skipping datasource with empty UID", "type", baseType, "name", source.Name)
+			continue
+		}
+		if _, skipped := skippedCRs[source.Name]; skipped {
+			log.Info("skipping newer duplicate datasource", "name", source.Name, "uid", baseUID)
+			continue
+		}
+		vars.Datasources[baseUID] = baseType
+		validDatasources = append(validDatasources, source)
 		log.V(1).Info("base datasource discovered", "type", baseType, "uid", baseUID, "name", source.Name)
 	}
+	datasources = validDatasources
 
 	// Guard: organizations must be present for per-tenant sync
 	if len(vars.Organisations) == 0 {
@@ -82,12 +99,128 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 	}
 	log.Info("synchronizing datasources per organisation", "orgCount", len(vars.Organisations))
 
-	// Build protection set from ALL eligible CRs (regardless of sync status)
-	// so orphan cleanup won't delete tenant datasources whose base CR exists
-	// but is temporarily unhealthy (DatasourceSynchronized != True).
+	protectedUIDs, protectedErr := r.buildDatasourceProtectedUIDs(ctx, cr, vars)
+	if protectedErr != nil {
+		log.Error(protectedErr, "skipping orphan cleanup to avoid mass deletion")
+	}
+
+	// Per org, per datasource — track expected UIDs for orphan cleanup
+	expectedUIDs := map[int64]map[string]struct{}{}
+	var errs []error
+	var succeededOrgs int
+	for _, org := range vars.Organisations {
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+		orgLog.Info("begin tenant datasource sync")
+
+		if expectedUIDs[org.OrgID64] == nil {
+			expectedUIDs[org.OrgID64] = map[string]struct{}{}
+		}
+
+		orgHadError := false
+		for _, source := range datasources {
+			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+				orgLog.V(1).Info("skipping datasource due to scaffolding annotations", "resource", source.Name)
+				continue
+			}
+			orgLog.V(1).Info("processing datasource CR", "crName", source.Name, "baseUID", source.Spec.Datasource.UID, "baseType", source.Spec.Datasource.Type)
+
+			// Build model from CR
+			datasource, err := r.buildDatasourceModel(ctx, source)
+			if err != nil {
+				orgLog.Error(err, "failed to build datasource model from GrafanaDatasource", "resource", source.Name)
+				vars.RecordTenantError(org.Name, err)
+				errs = append(errs, fmt.Errorf("org %s: build model %s: %w", org.Name, source.Name, err))
+				orgHadError = true
+				continue
+			}
+			orgLog.V(1).Info("built base datasource model",
+				"uid", datasource.UID,
+				"type", datasource.Type,
+				"url", datasource.URL)
+
+			// Apply tenant customizations (uid suffix, header, loki url)
+			if err := r.changeTenant(ctx, org, datasource, source); err != nil {
+				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
+				vars.RecordTenantError(org.Name, err)
+				errs = append(errs, fmt.Errorf("org %s: tenant-adjust %s: %w", org.Name, source.Name, err))
+				orgHadError = true
+				continue
+			}
+			orgLog.Info("tenant-adjusted datasource",
+				"finalUID", datasource.UID,
+				"type", datasource.Type,
+				"url", datasource.URL)
+
+			// Sync to Grafana (Update is used as upsert by our client — if not, this will 404)
+			orgLog.Info("updating datasource in Grafana", "targetUID", datasource.UID)
+
+			_, err = r.apiClient.UpsertDatasourceInOrg(ctx, org.OrgID64, datasource.UID, datasource)
+			if err != nil {
+				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", org.OrgID64)
+				vars.RecordTenantError(org.Name, err)
+				errs = append(errs, fmt.Errorf("org %s: upsert %s: %w", org.Name, datasource.UID, err))
+				orgHadError = true
+				continue
+			}
+
+			expectedUIDs[org.OrgID64][datasource.UID] = struct{}{}
+			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
+		}
+
+		if !orgHadError {
+			vars.MarkTenantSynced(org.Name, time.Now())
+			succeededOrgs++
+		}
+		orgLog.Info("finished tenant datasource sync")
+	}
+
+	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
+	if protectedErr == nil {
+		for _, org := range vars.Organisations {
+			orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+			suffix := "-" + org.Name
+
+			remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
+			if err != nil {
+				orgLog.Error(err, "failed to list datasources for orphan cleanup")
+				continue
+			}
+
+			protected := protectedUIDs[org.OrgID64]
+			if protected == nil {
+				protected = map[string]struct{}{}
+			}
+			for _, ds := range remote {
+				if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
+					continue
+				}
+				if _, ok := protected[ds.UID]; ok {
+					continue
+				}
+				orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
+				if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
+					orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+				}
+			}
+		}
+	}
+
+	log.V(1).Info("reconciliation complete")
+	if len(errs) > 0 && succeededOrgs == 0 {
+		return metav1.ConditionFalse, errors.Join(errs...)
+	}
+	return metav1.ConditionTrue, nil
+}
+
+// buildDatasourceProtectedUIDs builds a per-org set of datasource UIDs that must not be
+// deleted during orphan cleanup. Built from ALL eligible CRs (regardless of sync status)
+// so orphan cleanup won't delete tenant datasources whose base CR exists but is temporarily unhealthy.
+func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) (map[int64]map[string]struct{}, error) {
+	log := logf.FromContext(ctx).WithName("buildDatasourceProtectedUIDs")
+
 	eligible, eligibleErr := r.getEligibleDatasources(ctx, cr)
 	if eligibleErr != nil {
-		log.Error(eligibleErr, "failed to list eligible datasources for orphan protection; orphan cleanup will use synced set only")
+		return nil, fmt.Errorf("failed to list eligible datasources for orphan protection: %w", eligibleErr)
 	}
 	protectedUIDs := map[int64]map[string]struct{}{}
 	for _, org := range vars.Organisations {
@@ -104,96 +237,63 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		}
 	}
 	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
+	return protectedUIDs, nil
+}
 
-	// Per org, per datasource — track expected UIDs for orphan cleanup
-	expectedUIDs := map[int64]map[string]struct{}{}
-	for _, org := range vars.Organisations {
-		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
-		orgLog.Info("begin tenant datasource sync")
+// detectDuplicateDatasources finds datasources with duplicate UIDs or names,
+// keeps the oldest CR (by CreationTimestamp), and records errors for newer duplicates.
+// Returns a set of CR names that should be skipped during sync.
+func detectDuplicateDatasources(ctx context.Context, datasources []*grafanav1beta1.GrafanaDatasource, vars *extv1alpha1.OperatorReconcileVars) map[string]struct{} {
+	log := logf.FromContext(ctx).WithName("detectDuplicateDatasources")
 
-		if expectedUIDs[org.OrgID64] == nil {
-			expectedUIDs[org.OrgID64] = map[string]struct{}{}
-		}
-
-		for _, source := range datasources {
-			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
-				orgLog.V(1).Info("skipping datasource due to scaffolding annotations", "resource", source.Name)
-				continue
-			}
-			orgLog.V(1).Info("processing datasource CR", "crName", source.Name, "baseUID", source.Spec.Datasource.UID, "baseType", source.Spec.Datasource.Type)
-
-			// Build model from CR
-			datasource, err := r.buildDatasourceModel(ctx, source)
-			if err != nil {
-				orgLog.Error(err, "failed to build datasource model from GrafanaDatasource", "resource", source.Name)
-				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
-			}
-			orgLog.V(1).Info("built base datasource model",
-				"uid", datasource.UID,
-				"type", datasource.Type,
-				"url", datasource.URL)
-
-			// Apply tenant customizations (uid suffix, header, loki url)
-			if err := r.changeTenant(org, datasource, source); err != nil {
-				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
-				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
-			}
-			orgLog.Info("tenant-adjusted datasource",
-				"finalUID", datasource.UID,
-				"type", datasource.Type,
-				"url", datasource.URL)
-
-			// Sync to Grafana (Update is used as upsert by our client — if not, this will 404)
-			orgLog.Info("updating datasource in Grafana", "targetUID", datasource.UID)
-
-			_, err = r.apiClient.UpsertDatasourceInOrg(ctx, org.OrgID64, datasource.UID, datasource)
-			if err != nil {
-				orgLog.Error(err, "failed to upsert datasource", "uid", datasource.UID, "org", org.OrgID64)
-				vars.RecordTenantError(org.Name, err)
-				return metav1.ConditionFalse, err
-			}
-
-			expectedUIDs[org.OrgID64][datasource.UID] = struct{}{}
-			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
-		}
-
-		vars.MarkTenantSynced(org.Name, time.Now())
-		orgLog.Info("finished tenant datasource sync")
+	type seenEntry struct {
+		crName    string
+		createdAt metav1.Time
 	}
+	seenUIDs := map[string]seenEntry{}  // baseUID -> oldest CR
+	seenNames := map[string]seenEntry{} // datasource name -> oldest CR
+	skippedCRs := map[string]struct{}{}
 
-	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
-	for _, org := range vars.Organisations {
-		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
-		suffix := "-" + org.Name
-
-		remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
-		if err != nil {
-			orgLog.Error(err, "failed to list datasources for orphan cleanup")
+	for _, source := range datasources {
+		baseUID := source.Spec.Datasource.UID
+		if baseUID == "" {
 			continue
 		}
-
-		protected := protectedUIDs[org.OrgID64]
-		if protected == nil {
-			protected = map[string]struct{}{}
+		if existing, ok := seenUIDs[baseUID]; ok {
+			older, newer := existing.crName, source.Name
+			if source.CreationTimestamp.Before(&existing.createdAt) {
+				older, newer = source.Name, existing.crName
+				seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+			}
+			skippedCRs[newer] = struct{}{}
+			dupErr := fmt.Errorf("duplicate datasource UID %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", baseUID, newer, older)
+			log.Error(dupErr, "duplicate datasource UID detected")
+			vars.RecordTenantError(newer, dupErr)
+		} else {
+			seenUIDs[baseUID] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
 		}
-		for _, ds := range remote {
-			if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
-				continue
-			}
-			if _, ok := protected[ds.UID]; ok {
-				continue
-			}
-			orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
-			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
-				orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+
+		dsName := source.Spec.Datasource.Name
+		if dsName != "" {
+			if existing, ok := seenNames[dsName]; ok {
+				older, newer := existing.crName, source.Name
+				if source.CreationTimestamp.Before(&existing.createdAt) {
+					older, newer = source.Name, existing.crName
+					seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
+				}
+				if _, alreadySkipped := skippedCRs[newer]; !alreadySkipped {
+					skippedCRs[newer] = struct{}{}
+					dupErr := fmt.Errorf("duplicate datasource name %q: GrafanaDatasource %q conflicts with older %q — skipping the newer CR", dsName, newer, older)
+					log.Error(dupErr, "duplicate datasource name detected")
+					vars.RecordTenantError(newer, dupErr)
+				}
+			} else {
+				seenNames[dsName] = seenEntry{crName: source.Name, createdAt: source.CreationTimestamp}
 			}
 		}
 	}
 
-	log.V(1).Info("reconciliation complete")
-	return metav1.ConditionTrue, nil
+	return skippedCRs
 }
 
 func (r *DatasourcesReconciler) getSynchronizedDatasources(ctx context.Context, cr *extv1alpha1.Grafana) ([]*grafanav1beta1.GrafanaDatasource, error) {
@@ -289,6 +389,10 @@ func (r *DatasourcesReconciler) getEligibleDatasources(ctx context.Context, cr *
 func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *grafanav1beta1.GrafanaDatasource) (*api.GrafanaDataSource, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
 
+	if cr.Spec.Datasource == nil {
+		return nil, fmt.Errorf("datasource spec is nil for %s/%s", cr.Namespace, cr.Name)
+	}
+
 	initialBytes, err := json.Marshal(cr.Spec.Datasource)
 	if err != nil {
 		e := fmt.Errorf("encoding existing datasource model as json: %w", err)
@@ -315,7 +419,7 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 		log.V(1).Info("applying ValuesFrom overrides", "resource", cr.Name, "count", len(cr.Spec.ValuesFrom))
 	}
 	for _, override := range cr.Spec.ValuesFrom {
-		val, key, err := getReferencedValue(ctx, r.client, cr, override.ValueFrom)
+		val, key, err := getReferencedValue(ctx, r.client, r.apiReader, cr, override.ValueFrom)
 		if err != nil {
 			return nil, fmt.Errorf("getting referenced value: %w", err)
 		}
@@ -353,7 +457,9 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 			return nil, e
 		}
 		if err = status.Delete(); err != nil {
-			log.Error(err, "failed to delete status field", "resource", cr.Name)
+			e := fmt.Errorf("deleting status field from datasource model: %w", err)
+			log.Error(e, "failed to delete status field", "resource", cr.Name)
+			return nil, e
 		}
 	}
 
@@ -381,6 +487,9 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 }
 
 func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSource) (int, error) {
+	if datasource.JsonData == nil {
+		return 0, fmt.Errorf("jsonData is nil (expected httpHeaderName<N>=X-Scope-OrgID)")
+	}
 	// Expect jsonData to have httpHeaderName<N>: "X-Scope-OrgID"
 	for k, v := range datasource.JsonData.MustMap() {
 		if strings.HasPrefix(k, "httpHeaderName") && v == "X-Scope-OrgID" {
@@ -391,8 +500,8 @@ func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSourc
 	return 0, fmt.Errorf("tenant header not found in jsonData (expected httpHeaderName<N>=X-Scope-OrgID)")
 }
 
-func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
-	log := logf.FromContext(context.TODO()).WithName("Datasources.changeTenant")
+func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
+	log := logf.FromContext(ctx).WithName("Datasources.changeTenant")
 
 	// Validate base UID before constructing tenant-scoped UID
 	baseUID := source.Spec.Datasource.UID
@@ -433,7 +542,9 @@ func (r *DatasourcesReconciler) changeTenant(org *extv1alpha1.TenantOrg, datasou
 			log.Error(err, "failed to parse loki URL", "url", oldURL)
 			return err
 		}
-		parsedURL.Path = path.Dir(path.Clean(parsedURL.Path)) + "/" + org.Name + "/"
+		base := path.Dir(path.Clean(parsedURL.Path))
+		parsedURL.Path = base + "/" + org.Name + "/"
+		parsedURL.RawPath = base + "/" + url.PathEscape(org.Name) + "/"
 		datasource.URL = parsedURL.String()
 		log.V(1).Info("loki url adjusted for tenant", "old", oldURL, "new", datasource.URL)
 	}

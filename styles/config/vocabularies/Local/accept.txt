@@ -1,3 +1,4 @@
+[Dd]atasource[s]?
 [Dd]ex
 [Ee]num
 JMESPath

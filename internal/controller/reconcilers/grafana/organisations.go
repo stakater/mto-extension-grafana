@@ -2,6 +2,7 @@ package grafana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -20,12 +21,14 @@ import (
 
 type OrganisationsReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewOrganisationsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &OrganisationsReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -33,7 +36,12 @@ func NewOrganisationsReconciler(client client.Client) reconcilers.OperatorReconc
 func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
 	log := logf.FromContext(ctx).WithName("Organisations")
 
-	if mtoList, err := getTenants(ctx, r.client); err == nil && mtoList != nil {
+	mtoList, err := getTenants(ctx, r.client)
+	if err != nil {
+		log.Error(err, "failed to list Tenants for namespace mapping")
+		return metav1.ConditionFalse, fmt.Errorf("listing tenants: %w", err)
+	}
+	if mtoList != nil {
 		for _, tenant := range mtoList.Items {
 			if ns := getPrimaryTenantNamespace(tenant); ns != "" {
 				vars.SetTenantNamespace(tenant.Name, ns)
@@ -41,16 +49,12 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		}
 	}
 
-	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
+	if err != nil {
 		log.Error(err, "failed to get API client")
 		return metav1.ConditionFalse, err
 	}
-	// avoid nil deref if getApiClient returned nil err but didn't set the client
-	if r.apiClient == nil {
-		err := fmt.Errorf("api client is nil after getApiClient; cannot proceed")
-		log.Error(err, "invalid api client")
-		return metav1.ConditionFalse, err
-	}
+	r.apiClient = apiClient
 
 	mappings, err := getTenantsAndOrgs(ctx, r.client, r.apiClient)
 	if err != nil {
@@ -60,13 +64,19 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 	vars.Organisations = mappings
 
 	// --- Create Organizations in Grafana for each Tenant ---
-	for _, mapping := range mappings {
+	// Snapshot the slice so DelOrg doesn't corrupt the range.
+	snapshot := make([]*extv1alpha1.TenantOrg, len(mappings))
+	copy(snapshot, mappings)
+
+	var errs []error
+	for _, mapping := range snapshot {
 		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
 			resp, err := r.apiClient.DeleteOrganization(ctx, mapping.OrgID)
 			if err != nil {
 				log.Error(err, "failed to delete organization", "orgId", mapping.OrgID)
 				vars.RecordTenantError(mapping.Name, err)
-				return metav1.ConditionFalse, err
+				errs = append(errs, fmt.Errorf("delete org %s: %w", mapping.Name, err))
+				continue
 			}
 			if resp.Message != "" {
 				log.V(1).Info("organization deleted", "orgId", mapping.OrgID, "message", resp.Message)
@@ -82,13 +92,15 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
 		if err != nil {
 			vars.RecordTenantError(mapping.Name, err)
-			return metav1.ConditionFalse, err
+			errs = append(errs, fmt.Errorf("create org %s: %w", mapping.Name, err))
+			continue
 		}
 		orgId, err := resp.OrgId.Int64()
 		if err != nil {
 			log.Error(err, "failed to convert organization ID to int64", "orgId", resp.OrgId)
 			vars.RecordTenantError(mapping.Name, err)
-			return metav1.ConditionFalse, err
+			errs = append(errs, fmt.Errorf("org %s: convert orgID: %w", mapping.Name, err))
+			continue
 		}
 		orgIdInt := int(orgId)
 		vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
@@ -96,5 +108,22 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		log.V(1).Info("organization created", "orgId", orgIdInt, "name", mapping.Name)
 	}
 
+	// Remove failed orgs (still in Create status with OrgID=0) from vars.Organisations.
+	// Later stages (datasources, dashboards) iterate vars.Organisations and use OrgID64.
+	// Leaving a failed org with OrgID64=0 would cause upserts into Grafana's main org.
+	activeOrgs := make([]*extv1alpha1.TenantOrg, 0, len(vars.Organisations))
+	for _, org := range vars.Organisations {
+		if org.Status == extv1alpha1.TenantOrgStatusActive && org.OrgID64 > 0 {
+			activeOrgs = append(activeOrgs, org)
+		}
+	}
+	vars.Organisations = activeOrgs
+
+	if len(errs) > 0 && len(activeOrgs) == 0 {
+		// ALL orgs failed — no point proceeding to later stages
+		return metav1.ConditionFalse, errors.Join(errs...)
+	}
+	// At least some orgs are Active. Return success so the controller
+	// proceeds to GrafanaConfig → Datasources → Dashboards for them.
 	return metav1.ConditionTrue, nil
 }

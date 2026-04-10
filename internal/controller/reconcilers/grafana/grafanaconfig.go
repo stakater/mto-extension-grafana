@@ -32,12 +32,14 @@ const roleAttributeStrict = "false"
 
 type GrafanaConfigReconciler struct {
 	client    client.Client
+	apiReader client.Reader
 	apiClient api.Client
 }
 
-func NewGrafanaConfigReconciler(client client.Client) reconcilers.OperatorReconciler {
+func NewGrafanaConfigReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &GrafanaConfigReconciler{
-		client: client,
+		client:    deps.Client,
+		apiReader: deps.APIReader,
 	}
 }
 
@@ -64,10 +66,12 @@ func (r *GrafanaConfigReconciler) Reconcile(
 	}
 
 	// Initialize API client (includes health check in your implementation)
-	if err := getApiClient(ctx, r.client, cr, &r.apiClient); err != nil {
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
+	if err != nil {
 		log.Error(err, "failed to initialize Grafana API client")
 		return metav1.ConditionFalse, err
 	}
+	r.apiClient = apiClient
 
 	// Apply/read SSO settings. If endpoint is missing (e.g., OSS or no fixture), do not fail the stage.
 	if err := r.ssoSettings(ctx, cr, vars); err != nil {
@@ -104,25 +108,24 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 
 	orgAttributePath := r.buildOrgAttributePath(ctx, cr, vars)
 	if orgAttributePath == "" {
-		log.V(1).Error(nil, "no TenantOrgAttributePath defined, skipping SSO configuration")
+		log.Info("no TenantOrgAttributePath defined, skipping SSO configuration")
 		return nil
 	}
 
 	roleAttributePath := r.buildRoleAttributePath(ctx, cr, vars)
 	if roleAttributePath == "" {
-		log.V(1).Error(nil, "no TenantRoleAttributePath defined, skipping SSO configuration")
+		log.Info("no TenantRoleAttributePath defined, skipping SSO configuration")
 		return nil
 	}
 
-	orgIDMap, err := r.buildOrgIDMap(ctx)
-	if err != nil {
-		log.Error(err, "failed to build Grafana org ID map")
-		return err
-	}
+	orgIDMap := buildOrgIDMapFromVars(vars)
 
-	orgMapping := r.buildOrgMapping(ctx, cr, orgIDMap)
+	orgMapping, err := r.buildOrgMapping(ctx, cr, orgIDMap)
+	if err != nil {
+		return fmt.Errorf("building org mapping: %w", err)
+	}
 	if orgMapping == "" {
-		log.V(1).Error(nil, "no TenantOrgMapping defined, skipping SSO configuration")
+		log.V(1).Info("no TenantOrgMapping defined, skipping SSO configuration")
 		return nil
 	}
 
@@ -141,8 +144,8 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		"loginAttributePath":      vars.Idp.LoginAttributePath,
 		"nameAttributePath":       vars.Idp.NameAttributePath,
 		"authUrl":                 vars.Idp.AuthUrl,
-		"tokenUrl":                vars.Idp.Issuer + "/token",
-		"apiUrl":                  vars.Idp.Issuer + "/userinfo",
+		"tokenUrl":                vars.Idp.TokenUrl,
+		"apiUrl":                  vars.Idp.ApiUrl,
 		"roleAttributeStrict":     roleAttributeStrict,
 		"autoAssignOrg":           "true",
 		"autoAssignOrgRole":       "",
@@ -151,12 +154,12 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		"orgMapping":              orgMapping,
 	}
 
-	no_enforce := []string{
+	noEnforce := []string{
 		"name",
 		"scopes",
-		"email_attribute_path",
-		"login_attribute_path",
-		"name_attribute_path",
+		"emailAttributePath",
+		"loginAttributePath",
+		"nameAttributePath",
 	}
 
 	for k, v := range settings {
@@ -164,7 +167,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		val := fmt.Sprintf("%v", rawValue)
 
 		if k == "autoAssignOrgRole" && trimStr(val) != "" && val != "<nil>" {
-			log.V(1).Error(nil, "'[auth.generic_auth].autoAssignOrgRole' setting is known to disturb the behavior of the configuration set by the operator", "current_value", val)
+			log.V(1).Info("'[auth.generic_auth].autoAssignOrgRole' setting is known to disturb the behavior of the configuration set by the operator", "current_value", val)
 		}
 
 		// Convert boolean strings to actual booleans so the Grafana API
@@ -173,7 +176,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 
 		if !ok || trimStr(val) == "" {
 			ssoSettings.Settings[k] = settingValue
-		} else if val != v && !slices.Contains(no_enforce, k) {
+		} else if val != v && !slices.Contains(noEnforce, k) {
 			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
 			ssoSettings.Settings[k] = settingValue
 		}
@@ -231,62 +234,67 @@ func (r *GrafanaConfigReconciler) buildOrgAttributePath(
 //	tenant-tenant-a-owners:2:GrafanaAdmin,
 //	tenant-tenant-a-editors:2:Editor,
 //	tenant-tenant-a-viewers:2:Viewer
-func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana, orgIDMap map[string]string) string {
+func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv1alpha1.Grafana, orgIDMap map[string]string) (string, error) {
 	log := logf.FromContext(ctx)
 
 	mtoList, err := getTenants(ctx, r.client)
-	if err != nil || len(mtoList.Items) == 0 {
-		log.V(1).Info("failed to get Tenant resources")
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("failed to list Tenant resources: %w", err)
+	}
+	if len(mtoList.Items) == 0 {
+		log.V(1).Info("no Tenant resources found, skipping org mapping")
+		return "", nil
 	}
 	log.V(1).Info("got Tenant resources", "tenants", mtoList.Items)
 
 	var result string
 
+	type orgMappingKey struct {
+		pattern string
+		orgID   string
+	}
+	seen := make(map[orgMappingKey]string) // key → first role seen
+
+	appendMapping := func(group, orgID, role, tenantName string) {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			return
+		}
+		key := orgMappingKey{pattern: group, orgID: orgID}
+		if existingRole, dup := seen[key]; dup {
+			log.Info("duplicate org mapping pattern; skipping",
+				"pattern", group, "orgID", orgID,
+				"role", role, "existingRole", existingRole,
+				"tenant", tenantName)
+			return
+		}
+		seen[key] = role
+		result += fmt.Sprintf(strOrgMappingFormat, group, orgID, role)
+	}
+
 	for _, ten := range mtoList.Items {
 		orgID, ok := orgIDMap[ten.Name]
 		if !ok {
-			log.V(1).Info("no Grafana org found for tenant", "tenant", ten.Name)
+			log.Info("tenant has no corresponding Grafana org; SSO mapping will be incomplete", "tenant", ten.Name)
 			continue
 		}
 
 		trm := ext.Spec.TenantRoleMapping
 
 		// Owner group → orgID → owner role
-		ownerGroup := r.rolePatternTemplate(ten, "owner", trm.Owner)
-		if strings.TrimSpace(ownerGroup) != "" {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				ownerGroup,
-				orgID,
-				utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole),
-			)
-		}
+		ownerGroup := r.rolePatternTemplate(ctx, ten, "owner", trm.Owner)
+		appendMapping(ownerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole), ten.Name)
 
 		// Editor group → orgID → editor role
-		editorGroup := r.rolePatternTemplate(ten, "editor", trm.Editor)
-		if strings.TrimSpace(editorGroup) != "" {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				editorGroup,
-				orgID,
-				utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole),
-			)
-		}
+		editorGroup := r.rolePatternTemplate(ctx, ten, "editor", trm.Editor)
+		appendMapping(editorGroup, orgID, utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole), ten.Name)
 
 		// Viewer group → orgID → viewer role
-		viewerGroup := r.rolePatternTemplate(ten, "viewer", trm.Viewer)
-		if strings.TrimSpace(viewerGroup) != "" {
-			result += fmt.Sprintf(
-				strOrgMappingFormat,
-				viewerGroup,
-				orgID,
-				utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole),
-			)
-		}
+		viewerGroup := r.rolePatternTemplate(ctx, ten, "viewer", trm.Viewer)
+		appendMapping(viewerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole), ten.Name)
 	}
 
-	return strings.TrimSuffix(result, ",")
+	return strings.TrimSuffix(result, ","), nil
 }
 
 // buildRoleAttributePath builds the role_attribute_path for Grafana SSO settings.
@@ -381,21 +389,22 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 }
 
 func (r *GrafanaConfigReconciler) rolePatternTemplate(
+	ctx context.Context,
 	tenant v1beta3.Tenant,
 	role string,
 	entry extv1alpha1.TenantRoleMappingEntry,
 ) string {
-	log := logf.FromContext(context.TODO())
+	log := logf.FromContext(ctx)
 	tmpl := utils.NewRoleMappingTemplate(tenant.Name, role)
 	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
 	if err != nil {
-		log.V(1).Info("failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		log.Error(err, "failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
 		return entry.Pattern
 	}
 
 	builder := &strings.Builder{}
 	if err := t.Execute(builder, tmpl); err != nil {
-		log.V(1).Info("failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern, "error", err.Error())
+		log.Error(err, "failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
 		return entry.Pattern
 	}
 	return builder.String()
@@ -420,6 +429,24 @@ func (r *GrafanaConfigReconciler) getFallbackRole(ext *extv1alpha1.Grafana) stri
 	}
 }
 
+// buildOrgIDMapFromVars builds an org name → org ID map from the
+// reconcile vars populated by the Organisations stage. This avoids
+// a redundant Grafana API call and ensures consistency with the
+// orgs that were actually created/verified in the current cycle.
+func buildOrgIDMapFromVars(vars *extv1alpha1.OperatorReconcileVars) map[string]string {
+	result := make(map[string]string, len(vars.Organisations))
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		result[org.Name] = strconv.FormatInt(org.OrgID64, 10)
+	}
+	return result
+}
+
+// Deprecated: use buildOrgIDMapFromVars for SSO settings.
+// Kept for potential debugging use cases that need a fresh API query.
+//
 // buildOrgIDMap fetches all Grafana orgs and returns a map: orgName -> orgID
 func (r *GrafanaConfigReconciler) buildOrgIDMap(ctx context.Context) (map[string]string, error) {
 	log := logf.FromContext(ctx).WithName("buildOrgIDMap")

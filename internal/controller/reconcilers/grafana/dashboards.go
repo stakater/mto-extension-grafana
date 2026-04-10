@@ -2,6 +2,8 @@ package grafana
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,34 @@ import (
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+// dashboardHashCache stores SHA256 hashes of the last successfully pushed
+// dashboard request, keyed by "namespace/name:orgID:dashboardUID" where
+// namespace/name identifies the Grafana extension CR. Persists across
+// reconcile cycles to skip unnecessary Grafana API calls when content is
+// unchanged. Assumes single-threaded reconciliation (MaxConcurrentReconciles=1).
+var dashboardHashCache = map[string]string{}
+
+// computeDashboardHash returns a SHA256 hex digest of the dashboard JSON model
+// and its target folderUID. Returns an error if the request is nil, the
+// dashboard JSON is nil, or the JSON cannot be marshaled.
+func computeDashboardHash(req *api.GrafanaDashboardRequest) (string, error) {
+	if req == nil {
+		return "", fmt.Errorf("computing dashboard hash: request is nil")
+	}
+	if req.Dashboard == nil {
+		return "", fmt.Errorf("computing dashboard hash: dashboard JSON is nil")
+	}
+	dashBytes, err := req.Dashboard.MarshalJSON()
+	if err != nil {
+		return "", fmt.Errorf("computing dashboard hash: marshaling JSON: %w", err)
+	}
+	h := sha256.New()
+	h.Write(dashBytes)
+	h.Write([]byte{0})
+	h.Write([]byte(req.FolderUID))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
 
 type DashboardsReconciler struct {
 	client    client.Client
@@ -105,6 +135,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 
 	foldersByOrg := make(map[int64]map[string]struct{})
 	expectedUIDs := make(map[int64]map[string]struct{})
+	crKey := fmt.Sprintf("%s/%s", cr.Namespace, cr.Name)
 
 	var errs []error
 	var succeededOrgs int
@@ -124,7 +155,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			expectedUIDs[org.OrgID64] = make(map[string]struct{})
 		}
 
-		orgErrs := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, skippedCRs, foldersByOrg, expectedUIDs)
+		orgErrs := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, skippedCRs, foldersByOrg, expectedUIDs, crKey)
 		errs = append(errs, orgErrs...)
 		if len(orgErrs) == 0 {
 			vars.MarkTenantSynced(org.Name, time.Now())
@@ -162,13 +193,15 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
 	}
 
+	cleanupDashboardHashCache(crKey, expectedUIDs)
+
 	if len(errs) > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)
 	}
 	return metav1.ConditionTrue, nil
 }
 
-func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, skippedCRs map[string]struct{}, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) []error {
+func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, skippedCRs map[string]struct{}, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}, crKey string) []error {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 	var errs []error
 
@@ -201,7 +234,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		}
 
 		log.Info("build model", "resource", source.Name, "folderUID", folderUID)
-		req, err := r.buildDashboardModel(ctx, source, vars, folderUID, org)
+		req, dashExists, err := r.buildDashboardModel(ctx, source, vars, folderUID, org)
 
 		if err != nil {
 			log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
@@ -222,6 +255,19 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		expectedUIDs[org.OrgID64][dashUID] = struct{}{}
 		foldersByOrg[org.OrgID64][folderUID] = struct{}{}
 
+		hash, hashErr := computeDashboardHash(req)
+		if hashErr != nil {
+			log.Error(hashErr, "failed to compute dashboard hash, will sync anyway",
+				"resource", source.Name, "tenant", org.Name)
+		}
+
+		cacheKey := fmt.Sprintf("%s:%d:%s", crKey, org.OrgID64, dashUID)
+		if hashErr == nil && dashExists && dashboardHashCache[cacheKey] == hash {
+			log.V(1).Info("dashboard unchanged, skipping sync",
+				"resource", source.Name, "tenant", org.Name)
+			continue
+		}
+
 		log.Info("sync dashboard in Grafana", "tenant", org.Name, "resource", source.Name)
 		payload, err := r.apiClient.CreateUpdateDashboardInOrg(ctx, org.OrgID64, req)
 		if err != nil {
@@ -236,6 +282,10 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			vars.RecordTenantError(org.Name, e)
 			errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
 			continue
+		}
+
+		if hashErr == nil {
+			dashboardHashCache[cacheKey] = hash
 		}
 	}
 	return errs
@@ -393,6 +443,28 @@ func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int6
 	return nil
 }
 
+// cleanupDashboardHashCache removes stale entries from dashboardHashCache
+// for orgs/dashboards that were not seen during this reconcile cycle.
+// Only entries belonging to the given crKey are considered; other CRs'
+// entries are preserved.
+func cleanupDashboardHashCache(crKey string, expectedUIDs map[int64]map[string]struct{}) {
+	validKeys := make(map[string]struct{})
+	for orgID, uidSet := range expectedUIDs {
+		for uid := range uidSet {
+			validKeys[fmt.Sprintf("%s:%d:%s", crKey, orgID, uid)] = struct{}{}
+		}
+	}
+	prefix := crKey + ":"
+	for key := range dashboardHashCache {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if _, ok := validKeys[key]; !ok {
+			delete(dashboardHashCache, key)
+		}
+	}
+}
+
 // extractDashboardUID returns the dashboard UID from a GrafanaDashboard CR,
 // preferring CustomUID and falling back to the uid field in the JSON spec.
 func extractDashboardUID(source *grafanav1beta1.GrafanaDashboard) string {
@@ -411,25 +483,25 @@ func extractDashboardUID(source *grafanav1beta1.GrafanaDashboard) string {
 	return ""
 }
 
-func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, folderUID string, org *extv1alpha1.TenantOrg) (*api.GrafanaDashboardRequest, error) {
+func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, folderUID string, org *extv1alpha1.TenantOrg) (*api.GrafanaDashboardRequest, bool, error) {
 	log := logf.FromContext(ctx).WithName("buildDashboardModel")
 
 	if folderUID == "" {
-		return nil, fmt.Errorf("folderUID cannot be empty for dashboard %s", cr.Name)
+		return nil, false, fmt.Errorf("folderUID cannot be empty for dashboard %s", cr.Name)
 	}
 
 	jsonRoot, err := ajson.Unmarshal([]byte(cr.Spec.JSON))
 	if err != nil {
 		e := fmt.Errorf("parsing marshaled json as abstract json: %w", err)
 		log.Error(e, "failed to parse marshaled json as abstract json", "resource", cr.Name)
-		return nil, e
+		return nil, false, e
 	}
 
 	log.Info("update model for tenant", "org", org, "resource", cr.Name, "folderUID", folderUID)
 	err = r.changeTenant(ctx, jsonRoot, cr, vars, org.Name)
 	if err != nil {
 		log.Error(err, "failed to update dashboard for tenant", "tenant", org.Name, "resource", cr.Name)
-		return nil, err
+		return nil, false, err
 	}
 
 	var (
@@ -440,7 +512,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if jsonRoot.HasKey("uid") {
 		uidStr, err := jsonRoot.MustKey("uid").GetString()
 		if err != nil {
-			return nil, fmt.Errorf("dashboard %s has invalid uid type: %w", cr.Name, err)
+			return nil, false, fmt.Errorf("dashboard %s has invalid uid type: %w", cr.Name, err)
 		}
 		uid = uidStr
 		remoteUID = uid
@@ -448,7 +520,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if jsonRoot.HasKey("title") {
 		titleStr, err := jsonRoot.MustKey("title").GetString()
 		if err != nil {
-			return nil, fmt.Errorf("dashboard %s has invalid title type: %w", cr.Name, err)
+			return nil, false, fmt.Errorf("dashboard %s has invalid title type: %w", cr.Name, err)
 		}
 		title = titleStr
 	}
@@ -458,7 +530,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 
 		remoteUID, err = r.Exists(ctx, org.OrgID64, uid, title, folderUID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -471,7 +543,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			// fall back to openapi-style error handling
 			var notFound *dashboards.GetDashboardByUIDNotFound
 			if !errors.As(err, &notFound) {
-				return nil, err
+				return nil, false, err
 			}
 			log.Info("dashboard not found in org (openapi error), will create", "orgID", org.OrgID64, "uid", remoteUID)
 			dashWithMeta = nil
@@ -497,9 +569,10 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 				// not found is fine; nothing to delete
 				log.Info("dashboard not found during delete; ignoring", "uid", uid, "orgID", org.OrgID64)
 			} else {
-				return nil, err
+				return nil, false, err
 			}
 		}
+		exists = false
 	}
 
 	// Remove status field if exists
@@ -510,12 +583,12 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 		if err != nil {
 			e := fmt.Errorf("getting status field: %w", err)
 			log.Error(e, "failed to get status field", "resource", cr.Name)
-			return nil, e
+			return nil, false, e
 		}
 		if err = status.Delete(); err != nil {
 			e := fmt.Errorf("deleting status field from dashboard model: %w", err)
 			log.Error(e, "failed to delete status field", "resource", cr.Name)
-			return nil, e
+			return nil, false, e
 		}
 	}
 
@@ -525,11 +598,11 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 		if err != nil {
 			e := fmt.Errorf("getting id field: %w", err)
 			log.Error(e, "failed to get id field", "resource", cr.Name)
-			return nil, e
+			return nil, false, e
 		}
 		if err = idNode.Delete(); err != nil {
 			log.Error(err, "failed to delete id field", "resource", cr.Name)
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -537,14 +610,14 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if err != nil {
 		e := fmt.Errorf("encoding expanded dashboard model as json: %w", err)
 		log.Error(e, "failed to encode expanded dashboard model as json", "resource", cr.Name)
-		return nil, e
+		return nil, false, e
 	}
 
 	res := &api.GrafanaDashboardRequest{}
 	if err := json.Unmarshal(newBytes, &res.Dashboard); err != nil {
 		e := fmt.Errorf("deserializing expanded dashboard model from json: %w", err)
 		log.Error(e, "failed to deserialize expanded dashboard model from json", "resource", cr.Name)
-		return nil, e
+		return nil, false, e
 	}
 
 	res.Message = "Synced by Grafana Extension Operator"
@@ -552,7 +625,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	res.Overwrite = true
 	res.OrgID = org.OrgID64
 
-	return res, nil
+	return res, exists, nil
 }
 
 func (r *DashboardsReconciler) changeTenant(ctx context.Context, jsonRoot *ajson.Node, source *grafanav1beta1.GrafanaDashboard, vars *extv1alpha1.OperatorReconcileVars, orgName string) error {

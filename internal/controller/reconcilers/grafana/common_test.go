@@ -150,6 +150,9 @@ func (m *commonMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) 
 func (m *commonMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
 	return nil, nil
 }
+func (m *commonMockClient) UpdateFolderInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
 func (m *commonMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
 	return nil, nil
 }
@@ -816,7 +819,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 			Expect(title).To(Equal("infra-dashboards"))
 		})
 
-		It("returns error when FolderRef points to nonexistent folder", func() {
+		It("falls back to default when FolderRef points to nonexistent folder", func() {
 			k8s := crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()
 			dash := &grafanav1beta1.GrafanaDashboard{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-dash", Namespace: "default"},
@@ -825,7 +828,7 @@ var _ = Describe("Grafana Reconciler 'Common'", Ordered, func() {
 				},
 			}
 			uid, title, err := getFolderUID(ctx, k8s, dash)
-			Expect(err).To(HaveOccurred())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(uid).To(BeEmpty())
 			Expect(title).To(BeEmpty())
 		})

@@ -178,6 +178,9 @@ func (m *datasourceMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ a
 func (m *datasourceMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
 	return nil, nil
 }
+func (m *datasourceMockClient) UpdateFolderInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
 func (m *datasourceMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
 	return nil, nil
 }

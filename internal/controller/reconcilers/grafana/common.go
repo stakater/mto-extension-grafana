@@ -368,8 +368,9 @@ func getFolderUID(ctx context.Context, k8sClient client.Client, ref grafanaapi.F
 	}, folder)
 	if err != nil {
 		if kuberr.IsNotFound(err) {
-			log.Error(err, "Folder not found", "name", ref.FolderRef(), "namespace", ref.FolderNamespace())
-			return "", "", err
+			log.Error(err, "folderRef CR not found, caller will use default folder",
+				"folderRef", ref.FolderRef(), "namespace", ref.FolderNamespace())
+			return "", "", nil
 		}
 
 		log.Error(err, "Failed to fetch folder", "name", ref.FolderRef(), "namespace", ref.FolderNamespace())

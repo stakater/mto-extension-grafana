@@ -452,6 +452,24 @@ func (m *FullMockGrafanaClient) UpdateFolder(_ context.Context, uid string, payl
 	return &api.GrafanaFolder{UID: uid, Title: "Updated"}, nil
 }
 
+func (m *FullMockGrafanaClient) UpdateFolderInOrg(_ context.Context, orgID int64, uid string, payload any) (*api.GrafanaFolder, error) {
+	m.record("UpdateFolderInOrg", orgID, uid, payload)
+	if err := m.getError("UpdateFolderInOrg", orgID); err != nil {
+		return nil, err
+	}
+	for _, f := range m.FoldersByOrg[orgID] {
+		if f != nil && f.UID == uid {
+			if p, ok := payload.(map[string]any); ok {
+				if title, ok := p["title"].(string); ok {
+					f.Title = title
+				}
+			}
+			return f, nil
+		}
+	}
+	return nil, fmt.Errorf("HttpClient PUT /api/folders/%s: status 404", uid)
+}
+
 func (m *FullMockGrafanaClient) GetFolderInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaFolder, error) {
 	m.record("GetFolderInOrg", orgID, uid)
 	if err := m.getError("GetFolderInOrg", orgID); err != nil {

@@ -147,6 +147,9 @@ func (m *configMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) 
 func (m *configMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
 	return nil, nil
 }
+func (m *configMockClient) UpdateFolderInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaFolder, error) {
+	return nil, nil
+}
 func (m *configMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
 	return nil, nil
 }

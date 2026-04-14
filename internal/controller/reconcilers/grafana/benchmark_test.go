@@ -152,6 +152,9 @@ func (m *benchMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (
 func (m *benchMockClient) UpdateFolder(_ context.Context, _ string, _ any) (*api.GrafanaFolder, error) {
 	return &api.GrafanaFolder{}, nil
 }
+func (m *benchMockClient) UpdateFolderInOrg(_ context.Context, _ int64, _ string, _ any) (*api.GrafanaFolder, error) {
+	return &api.GrafanaFolder{}, nil
+}
 func (m *benchMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaFolder, error) {
 	return &api.GrafanaFolder{}, nil
 }

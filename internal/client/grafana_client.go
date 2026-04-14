@@ -77,6 +77,7 @@ type Client interface {
 	DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
 	CreateFolderInOrg(ctx context.Context, orgID int64, payload any) (*GrafanaFolder, error)
 	UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error)
+	UpdateFolderInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaFolder, error)
 	GetFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaFolder, error)
 	GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error)
 }
@@ -371,6 +372,17 @@ func (c *httpClient) CreateFolderInOrg(ctx context.Context, orgID int64, payload
 func (c *httpClient) UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error) {
 	var res GrafanaFolder
 	err := c.Request(ctx, httpclient.PUT, "/api/folders/"+uid, payload, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PUT /api/folders/:uid (org-scoped)
+// Updates an existing folder in the specified org.
+func (c *httpClient) UpdateFolderInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaFolder, error) {
+	var res GrafanaFolder
+	err := c.RequestWithOrgID(ctx, httpclient.PUT, "/api/folders/"+uid, orgID, payload, &res, true)
 	if err != nil {
 		return nil, err
 	}

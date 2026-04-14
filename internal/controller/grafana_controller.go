@@ -56,6 +56,7 @@ type GrafanaReconciler struct {
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanadatasources/status;grafanadatasources/finalizers,verbs=get;update;patch
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanadashboards,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanadashboards/status;grafanadashboards/finalizers,verbs=get;update;patch
+// +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanafolders,verbs=get;list;watch
 
 func (r *GrafanaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("GrafanaReconciler")
@@ -401,6 +402,17 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}
 
+	// folderPred fires only on spec changes (generation bump) — folder creates
+	// and deletes are irrelevant until a dashboard references the folder.
+	folderPred := predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
@@ -408,6 +420,8 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&grafanav1beta1.GrafanaDatasource{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsSyncPredicate)).
 		// fire reconcile when a GrafanaDashboard is created, updated, or deleted
 		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsPred)).
+		// fire reconcile when a GrafanaFolder spec changes (e.g. title rename)
+		Watches(&grafanav1beta1.GrafanaFolder{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(folderPred)).
 		// fire reconcile when an SSO secret referenced by a Grafana CR changes
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate)).
 		Named("grafana").

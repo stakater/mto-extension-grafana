@@ -204,6 +204,8 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, skippedCRs map[string]struct{}, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}, crKey string) []error {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 	var errs []error
+	processedFolders := make(map[string]struct{})
+	failedFolders := make(map[string]struct{})
 
 	for _, source := range dashboards {
 		if _, skipped := skippedCRs[source.Name]; skipped {
@@ -224,12 +226,32 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		if folderUID == "" {
 			folderUID = fmt.Sprintf("org-%d-default", org.OrgID64)
 			folderTitle = "Default"
+			if source.Spec.FolderRef != "" {
+				e := fmt.Errorf("folderRef %q not found, dashboard %s placed in default folder", source.Spec.FolderRef, source.Name)
+				log.Error(e, "folderRef CR missing, using default folder",
+					"resource", source.Name, "tenant", org.Name, "folderRef", source.Spec.FolderRef)
+				vars.RecordTenantError(org.Name, e)
+			}
 		}
 
-		if err := r.ensureFolderInOrg(ctx, org.OrgID64, folderUID, folderTitle); err != nil {
-			log.Error(err, "folder setup failed", "orgID", org.OrgID64, "folderUID", folderUID)
-			vars.RecordTenantError(org.Name, err)
-			errs = append(errs, fmt.Errorf("org %s: folder: %w", org.Name, err))
+		if _, done := processedFolders[folderUID]; !done {
+			processedFolders[folderUID] = struct{}{}
+			existing, err := r.ensureFolderInOrg(ctx, org.OrgID64, folderUID, folderTitle)
+			if err != nil {
+				log.Error(err, "folder setup failed", "orgID", org.OrgID64, "folderUID", folderUID)
+				vars.RecordTenantError(org.Name, err)
+				errs = append(errs, fmt.Errorf("org %s: folder: %w", org.Name, err))
+				failedFolders[folderUID] = struct{}{}
+			} else {
+				foldersByOrg[org.OrgID64][folderUID] = struct{}{}
+				if syncErr := r.syncFolderTitle(ctx, org.OrgID64, folderUID, folderTitle, existing); syncErr != nil {
+					log.Error(syncErr, "folder title sync failed (non-blocking)",
+						"orgID", org.OrgID64, "folderUID", folderUID)
+					vars.RecordTenantError(org.Name, syncErr)
+				}
+			}
+		}
+		if _, failed := failedFolders[folderUID]; failed {
 			continue
 		}
 
@@ -253,7 +275,6 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			continue
 		}
 		expectedUIDs[org.OrgID64][dashUID] = struct{}{}
-		foldersByOrg[org.OrgID64][folderUID] = struct{}{}
 
 		hash, hashErr := computeDashboardHash(req)
 		if hashErr != nil {
@@ -414,12 +435,15 @@ func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1
 }
 
 // ensureFolderInOrg checks whether the given folder exists in the Grafana org
-// and creates it when missing. When folderTitle is empty (FolderUID path), the
-// title is resolved from the main Grafana org (ID 1) where the folder is
-// guaranteed to exist by the time this code runs.
-func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int64, folderUID, folderTitle string) error {
+// and creates it when missing. Returns the existing folder when found so the
+// caller can pass it to syncFolderTitle; returns nil when newly created (the
+// creation path already sets the correct title). When folderTitle is empty
+// (FolderUID path), the title is expected to exist in the main Grafana org
+// (ID 1); falls back to the folder UID as title if not found.
+func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int64, folderUID, folderTitle string) (*api.GrafanaFolder, error) {
 	log := logf.FromContext(ctx).WithName("ensureFolderInOrg")
-	if _, err := r.apiClient.GetFolderInOrg(ctx, orgID, folderUID); err != nil {
+	existing, err := r.apiClient.GetFolderInOrg(ctx, orgID, folderUID)
+	if err != nil {
 		if strings.Contains(err.Error(), "status 404") {
 			if folderTitle == "" {
 				if mainFolder, mErr := r.apiClient.GetFolderInOrg(ctx, 1, folderUID); mErr == nil {
@@ -434,11 +458,43 @@ func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int6
 				"title": folderTitle,
 			}
 			if _, err := r.apiClient.CreateFolderInOrg(ctx, orgID, payload); err != nil {
-				return fmt.Errorf("creating folder %s in org %d: %w", folderUID, orgID, err)
+				return nil, fmt.Errorf("creating folder %s in org %d: %w", folderUID, orgID, err)
 			}
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("getting folder %s in org %d: %w", folderUID, orgID, err)
+		return nil, fmt.Errorf("getting folder %s in org %d: %w", folderUID, orgID, err)
+	}
+	return existing, nil
+}
+
+// syncFolderTitle compares the existing folder title with the desired title and
+// updates via API if they differ. Returns an error on failure so the caller can
+// record it as a non-fatal tenant warning.
+func (r *DashboardsReconciler) syncFolderTitle(ctx context.Context, orgID int64, folderUID, desiredTitle string, existing *api.GrafanaFolder) error {
+	log := logf.FromContext(ctx).WithName("syncFolderTitle")
+	if existing == nil {
+		return nil
+	}
+	if desiredTitle == "" {
+		mainFolder, err := r.apiClient.GetFolderInOrg(ctx, 1, folderUID)
+		if err != nil {
+			return fmt.Errorf("resolving folder title from main org for %s: %w", folderUID, err)
+		}
+		desiredTitle = mainFolder.Title
+	}
+	if existing.Title == desiredTitle {
+		return nil
+	}
+	log.Info("folder title changed, updating",
+		"orgID", orgID, "folderUID", folderUID,
+		"oldTitle", existing.Title, "newTitle", desiredTitle)
+	payload := map[string]any{
+		"title":     desiredTitle,
+		"version":   existing.Version,
+		"overwrite": true,
+	}
+	if _, err := r.apiClient.UpdateFolderInOrg(ctx, orgID, folderUID, payload); err != nil {
+		return fmt.Errorf("updating folder title %s in org %d: %w", folderUID, orgID, err)
 	}
 	return nil
 }

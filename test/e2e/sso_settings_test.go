@@ -685,8 +685,26 @@ var _ = Describe("SSO tieBreakStrategy", Ordered, Label("e2e", "sso", "tiebreak"
 	const crName = "grafana-sample"
 	const crNamespace = "mto-extension-grafana-system"
 
+	// The CI deploys a demo CR named "mto-extension-grafana" that also
+	// manages SSO on the same Grafana instance. Disable its SSO so it
+	// does not overwrite the settings configured by grafana-sample.
+	const demoCRName = "mto-extension-grafana"
+
 	BeforeAll(func() {
 		setupInlineSsoAndTenant(k8sCli)
+
+		By("disabling SSO on the demo CR to prevent conflicting SSO writes")
+		out, err := exec.Command("kubectl", "patch", crdResource, demoCRName,
+			"-n", crNamespace, "--type=merge",
+			"-p", `{"spec":{"sso":{"mode":"disabled"}}}`).CombinedOutput()
+		if err == nil {
+			DeferCleanup(func() {
+				By("restoring demo CR SSO mode")
+				applyManifest("test/manifests/grafana-ext-inline-demo.yaml")
+			})
+		} else {
+			_, _ = fmt.Fprintf(GinkgoWriter, "demo CR patch skipped (may not exist): %s\n", string(out))
+		}
 
 		Eventually(func(g Gomega) {
 			ok, id, err := orgByName(ctx, tenantName)

@@ -159,11 +159,11 @@ String references like `"-- Grafana --"` or `"${DS_...}"` are left unchanged.
 
 ### Lifecycle
 
-The CR is the **source of truth**. The operator syncs the CR content to Grafana on every reconcile cycle.
+The CR is the **source of truth**. The operator detects changes by comparing a hash of the dashboard content. Unchanged dashboards are not re-pushed to Grafana, so users viewing a dashboard will not experience page reloads.
 
 - **Create CR**: Dashboard is synced to the applicable tenant organizations
 - **Update via CR (kubectl edit / GitOps)**: Changes are applied to Grafana on the next reconcile
-- **Update via Grafana UI**: Changes are saved immediately but will be overwritten by the CR on the next reconcile. If you want to experiment in the UI, duplicate the dashboard and work on the copy. When satisfied, update the CR
+- **Update via Grafana UI**: Changes are saved immediately. Because the operator only pushes when the CR content changes, UI edits will persist until the next CR update, operator pod restart, or until the dashboard is deleted from the Grafana UI (which triggers re-creation). If you want to experiment in the UI, duplicate the dashboard and work on the copy. When satisfied, update the CR
 - **Delete CR**: Dashboard is removed from all tenant organizations on the next reconcile
 
 ### Example
@@ -230,7 +230,8 @@ The operator reconciles periodically (default: 30 seconds, configurable via `spe
 
 - Deleted CRs are cleaned up within one reconcile cycle
 - CR changes are applied within one reconcile cycle
-- Grafana UI edits on managed resources are reverted within one reconcile cycle
+- Grafana UI edits on managed datasources are reverted within one reconcile cycle
+- Grafana UI edits on managed dashboards persist until the CR changes or the operator pod restarts (the operator skips unchanged dashboards to avoid browser page reloads)
 
 ---
 

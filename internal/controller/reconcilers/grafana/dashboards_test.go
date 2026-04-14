@@ -29,6 +29,7 @@ import (
 	"github.com/spyzhov/ajson"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1489,7 +1490,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should return error when folderUID is empty", func() {
 			source.Spec.JSON = `{"uid":"dash-1","title":"Test"}`
-			req, err := r.buildDashboardModel(ctx, source, vars, "", org)
+			req, _, err := r.buildDashboardModel(ctx, source, vars, "", org)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("folderUID cannot be empty"))
 			Expect(req).To(BeNil())
@@ -1497,7 +1498,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should return error when JSON is invalid", func() {
 			source.Spec.JSON = `{not valid json`
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, _, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("parsing marshaled json"))
 			Expect(req).To(BeNil())
@@ -1505,7 +1506,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should return error when uid is not a string", func() {
 			source.Spec.JSON = `{"uid":123,"title":"Test","panels":[]}`
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, _, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("invalid uid type"))
 			Expect(req).To(BeNil())
@@ -1513,7 +1514,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should return error when title is not a string", func() {
 			source.Spec.JSON = `{"uid":"dash-1","title":null,"panels":[]}`
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, _, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("invalid title type"))
 			Expect(req).To(BeNil())
@@ -1525,9 +1526,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			// No DashboardsByOrg entry → GetDashboardInOrg returns 404
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse())
 			Expect(req.FolderUID).To(Equal("folder-1"))
 			Expect(req.Overwrite).To(BeTrue())
 			Expect(req.Message).To(Equal("Synced by Grafana Extension Operator"))
@@ -1542,9 +1544,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
 			}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil(), "should return request for upsert, CR is source of truth")
+			Expect(exists).To(BeTrue())
 			Expect(req.Overwrite).To(BeTrue())
 		})
 
@@ -1559,9 +1562,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
 			}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse(), "exists should be false after conflict-resolution delete")
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(req.FolderUID).To(Equal("folder-1"))
 		})
@@ -1571,9 +1575,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			source.Spec.CustomUID = "strip-test"
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse())
 			dashJSON, marshalErr := req.Dashboard.MarshalJSON()
 			Expect(marshalErr).NotTo(HaveOccurred())
 			Expect(string(dashJSON)).NotTo(ContainSubstring(`"status"`))
@@ -1586,9 +1591,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			source.Spec.JSON = `{"uid":"ct-err","title":"CT Error","panels":[{"nottype":"bad"}]}`
 			source.Spec.CustomUID = "ct-err"
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse())
 		})
 
 		// Typed GetDashboardByUIDNotFound error should nil dashWithMeta
@@ -1599,9 +1605,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock.SetOrgError("GetDashboardInOrg", 2, dashboards.NewGetDashboardByUIDNotFound())
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil(), "should proceed to create dashboard when typed 404 received")
+			Expect(exists).To(BeFalse())
 			Expect(req.Overwrite).To(BeTrue())
 			Expect(req.FolderUID).To(Equal("folder-1"))
 		})
@@ -1613,7 +1620,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock.SetOrgError("GetDashboardInOrg", 2, fmt.Errorf("HttpClient GET /api/dashboards/uid/bug8-err: status 500"))
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, _, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("status 500"))
 			Expect(req).To(BeNil())
@@ -1628,9 +1635,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
 			}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil(), "should return request for upsert")
+			Expect(exists).To(BeTrue())
 			Expect(mock.deleteCallCount).To(Equal(0), "no delete should happen when UIDs match")
 		})
 
@@ -1646,9 +1654,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "old-folder"},
 			}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "new-folder", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "new-folder", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse(), "exists should be false after conflict-resolution delete")
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ContainElement("folder-mismatch"),
 				"should delete by remoteUID when folder differs")
@@ -1661,9 +1670,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 			// No DashboardsByOrg entry -> GetDashboardInOrg returns string "status 404"
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil(), "should build model when Exists returns empty and GetDashboardInOrg returns string 404")
+			Expect(exists).To(BeFalse())
 			Expect(req.FolderUID).To(Equal("folder-1"))
 			Expect(req.OrgID).To(Equal(int64(2)))
 		})
@@ -1682,9 +1692,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			// Delete returns 404 -- the dashboard was already gone (race condition)
 			mock.deleteErrorByUID["stale-remote-uid"] = fmt.Errorf("HttpClient DELETE /api/dashboards/uid/stale-remote-uid: status 404")
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred(), "404 from delete during conflict resolution should be tolerated")
 			Expect(req).NotTo(BeNil(), "should still build the dashboard model after delete-404")
+			Expect(exists).To(BeFalse(), "exists should be false after conflict-resolution delete")
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ContainElement("stale-remote-uid"),
 				"delete should have been attempted with the remote UID")
@@ -1704,9 +1715,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "new-folder"},
 			}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "new-folder", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "new-folder", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse(), "exists should be false after conflict-resolution delete")
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ContainElement("old-remote-uid"),
 				"should delete by remoteUID, not desired uid")
@@ -1905,9 +1917,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
 			}
 
-			req, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
+			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(req).NotTo(BeNil())
+			Expect(exists).To(BeFalse(), "exists should be false after conflict-resolution delete")
 			// The delete is now called with remoteUID from Grafana search
 			Expect(mock.deletedUIDs[2]).To(ContainElement("grafana-assigned-uid"),
 				"delete should use remoteUID from Grafana search")
@@ -2011,6 +2024,352 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			payload, ok := createCall.Args[0].(map[string]any)
 			Expect(ok).To(BeTrue())
 			Expect(payload["title"]).To(Equal("unknown-uid"))
+		})
+	})
+
+	Context("computeDashboardHash", Label("reconciler"), Label("dashboards"), Label("hash"), func() {
+		It("should return stable hash for same input", func() {
+			req := &api.GrafanaDashboardRequest{
+				Dashboard: simplejson.NewFromAny(map[string]any{
+					"uid":   "dash-1",
+					"title": "My Dashboard",
+				}),
+				FolderUID: "folder-1",
+			}
+			h1, err1 := computeDashboardHash(req)
+			Expect(err1).NotTo(HaveOccurred())
+			Expect(h1).NotTo(BeEmpty())
+
+			h2, err2 := computeDashboardHash(req)
+			Expect(err2).NotTo(HaveOccurred())
+			Expect(h2).To(Equal(h1))
+		})
+
+		It("should return different hash when JSON changes", func() {
+			req1 := &api.GrafanaDashboardRequest{
+				Dashboard: simplejson.NewFromAny(map[string]any{
+					"uid":   "dash-1",
+					"title": "Title A",
+				}),
+				FolderUID: "folder-1",
+			}
+			req2 := &api.GrafanaDashboardRequest{
+				Dashboard: simplejson.NewFromAny(map[string]any{
+					"uid":   "dash-1",
+					"title": "Title B",
+				}),
+				FolderUID: "folder-1",
+			}
+			h1, err1 := computeDashboardHash(req1)
+			Expect(err1).NotTo(HaveOccurred())
+			h2, err2 := computeDashboardHash(req2)
+			Expect(err2).NotTo(HaveOccurred())
+			Expect(h1).NotTo(Equal(h2))
+		})
+
+		It("should return different hash when folderUID changes", func() {
+			req1 := &api.GrafanaDashboardRequest{
+				Dashboard: simplejson.NewFromAny(map[string]any{
+					"uid":   "dash-1",
+					"title": "Same",
+				}),
+				FolderUID: "folder-a",
+			}
+			req2 := &api.GrafanaDashboardRequest{
+				Dashboard: simplejson.NewFromAny(map[string]any{
+					"uid":   "dash-1",
+					"title": "Same",
+				}),
+				FolderUID: "folder-b",
+			}
+			h1, err1 := computeDashboardHash(req1)
+			Expect(err1).NotTo(HaveOccurred())
+			h2, err2 := computeDashboardHash(req2)
+			Expect(err2).NotTo(HaveOccurred())
+			Expect(h1).NotTo(Equal(h2))
+		})
+
+		It("should return error when request is nil", func() {
+			h, err := computeDashboardHash(nil)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("request is nil"))
+			Expect(h).To(BeEmpty())
+		})
+
+		It("should return error when dashboard is nil", func() {
+			req := &api.GrafanaDashboardRequest{
+				Dashboard: nil,
+				FolderUID: "folder-1",
+			}
+			h, err := computeDashboardHash(req)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dashboard JSON is nil"))
+			Expect(h).To(BeEmpty())
+		})
+	})
+
+	Context("dashboard hash cache skip logic", Label("reconciler"), Label("dashboards"), Label("hash-cache"), func() {
+		var (
+			mock *dashboardMockClient
+			r    *DashboardsReconciler
+			ctx  context.Context
+			cr   *extv1alpha1.Grafana
+			vars *extv1alpha1.OperatorReconcileVars
+		)
+
+		makeSource := func(uid, title string) *grafanav1beta1.GrafanaDashboard {
+			return &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: uid, Namespace: "telemetry"},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{
+						CustomUID: uid,
+						JSON:      fmt.Sprintf(`{"uid":%q,"title":%q,"panels":[]}`, uid, title),
+					},
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+				},
+			}
+		}
+
+		BeforeEach(func() {
+			// Clear the package-level cache between tests
+			for k := range dashboardHashCache {
+				delete(dashboardHashCache, k)
+			}
+			mock = newDashboardMockClient()
+			r = &DashboardsReconciler{apiClient: mock}
+			ctx = context.TODO()
+			cr = &extv1alpha1.Grafana{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-ext", Namespace: "telemetry"},
+			}
+			vars = &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{},
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+		})
+
+		It("should sync on first reconcile (empty cache)", func() {
+			org := vars.Organisations[0]
+			source := makeSource("dash-1", "Dashboard 1")
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+		})
+
+		It("should skip sync when dashboard is unchanged", func() {
+			org := vars.Organisations[0]
+			source := makeSource("dash-1", "Dashboard 1")
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// First call: populates cache
+			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+
+			// Second call: should skip
+			mock.Reset()
+			mock = newDashboardMockClient()
+			r.apiClient = mock
+			foldersByOrg = map[int64]map[string]struct{}{2: {}}
+			expectedUIDs = map[int64]map[string]struct{}{2: {}}
+
+			// Dashboard exists in Grafana (GET returns it)
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "dash-1", Title: "Dashboard 1"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "org-2-default"},
+			}
+
+			errs = r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(0))
+
+			// expectedUIDs still populated for orphan cleanup
+			Expect(expectedUIDs[2]).To(HaveKey("dash-1"))
+		})
+
+		It("should sync when dashboard content changes", func() {
+			org := vars.Organisations[0]
+			source := makeSource("dash-1", "Dashboard 1")
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// First call: populates cache
+			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+
+			// Change dashboard content
+			source = makeSource("dash-1", "Dashboard 1 Updated")
+			mock.Reset()
+			mock = newDashboardMockClient()
+			r.apiClient = mock
+			foldersByOrg = map[int64]map[string]struct{}{2: {}}
+			expectedUIDs = map[int64]map[string]struct{}{2: {}}
+
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "dash-1", Title: "Dashboard 1"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "org-2-default"},
+			}
+
+			errs = r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+		})
+
+		It("should sync when dashboard deleted externally (exists=false)", func() {
+			org := vars.Organisations[0]
+			source := makeSource("dash-1", "Dashboard 1")
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// First call: populates cache
+			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+
+			// Second call: dashboard deleted from Grafana (GET returns 404)
+			mock.Reset()
+			mock = newDashboardMockClient()
+			r.apiClient = mock
+			foldersByOrg = map[int64]map[string]struct{}{2: {}}
+			expectedUIDs = map[int64]map[string]struct{}{2: {}}
+			// No DashboardsByOrg entry → GetDashboardInOrg returns 404 → exists=false
+
+			errs = r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+		})
+
+		It("should bypass cache when exists is false even if hash matches", func() {
+			org := vars.Organisations[0]
+			source := makeSource("dash-gone", "Ghost Dashboard")
+
+			// Manually seed the cache with the exact hash that buildDashboardModel
+			// would produce, simulating a previously successful push.
+			tmpR := &DashboardsReconciler{apiClient: mock}
+			tmpReq, _, tmpErr := tmpR.buildDashboardModel(ctx, source, vars, "org-2-default", org)
+			Expect(tmpErr).NotTo(HaveOccurred())
+			seedHash, hashErr := computeDashboardHash(tmpReq)
+			Expect(hashErr).NotTo(HaveOccurred())
+			dashboardHashCache["telemetry/test-ext:2:dash-gone"] = seedHash
+
+			// No DashboardsByOrg entry → GET returns 404 → exists=false
+			// Cache has a matching hash, but exists=false must force a push.
+			mock.Reset()
+			mock = newDashboardMockClient()
+			r.apiClient = mock
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).To(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1),
+				"should push despite cache hit because dashboard no longer exists in Grafana")
+		})
+
+		It("should not affect other tenants when new tenant added", func() {
+			org1 := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
+			org2 := extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive)
+			source := makeSource("dash-multi", "Multi-Tenant Dashboard")
+
+			// First reconcile: push to both orgs
+			for _, org := range []*extv1alpha1.TenantOrg{org1, org2} {
+				foldersByOrg := map[int64]map[string]struct{}{org.OrgID64: {}}
+				expectedUIDs := map[int64]map[string]struct{}{org.OrgID64: {}}
+				errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+					[]*grafanav1beta1.GrafanaDashboard{source},
+					map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				Expect(errs).To(BeEmpty())
+			}
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(2))
+
+			// Second reconcile: both orgs exist, nothing changed
+			mock.Reset()
+			mock = newDashboardMockClient()
+			r.apiClient = mock
+
+			// Both orgs have the dashboard
+			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "dash-multi", Title: "Multi-Tenant Dashboard"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "org-2-default"},
+			}
+			mock.DashboardsByOrg[3] = &api.GrafanaDashboard{
+				Dashboard: api.GrafanaDashboardDetail{UID: "dash-multi", Title: "Multi-Tenant Dashboard"},
+				Meta:      api.GrafanaDashboardMeta{FolderUID: "org-3-default"},
+			}
+
+			for _, org := range []*extv1alpha1.TenantOrg{org1, org2} {
+				foldersByOrg := map[int64]map[string]struct{}{org.OrgID64: {}}
+				expectedUIDs := map[int64]map[string]struct{}{org.OrgID64: {}}
+				errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+					[]*grafanav1beta1.GrafanaDashboard{source},
+					map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				Expect(errs).To(BeEmpty())
+			}
+			// Neither org should have been pushed
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(0))
+		})
+
+		It("should not cache on API error", func() {
+			org := vars.Organisations[0]
+			source := makeSource("dash-err", "Error Dashboard")
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// Inject API error
+			mock.SetOrgError("CreateUpdateDashboardInOrg", 2, fmt.Errorf("grafana API error"))
+
+			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
+				[]*grafanav1beta1.GrafanaDashboard{source},
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+			Expect(errs).NotTo(BeEmpty())
+			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
+
+			// Cache should NOT have been updated
+			cacheKey := "telemetry/test-ext:2:dash-err"
+			Expect(dashboardHashCache).NotTo(HaveKey(cacheKey))
+		})
+
+		It("should clean up stale cache entries", func() {
+			// Pre-populate cache with entries including a stale one
+			dashboardHashCache["telemetry/test-ext:2:dash-stale"] = "old-hash"
+			dashboardHashCache["telemetry/test-ext:2:dash-1"] = "valid-hash"
+			dashboardHashCache["other-ns/other-cr:2:dash-x"] = "unrelated-hash"
+
+			// Call the real cleanup function: only dash-1 in org 2 is expected
+			cleanupDashboardHashCache("telemetry/test-ext", map[int64]map[string]struct{}{
+				2: {"dash-1": {}},
+			})
+
+			// Valid entry preserved
+			Expect(dashboardHashCache).To(HaveKey("telemetry/test-ext:2:dash-1"))
+			// Stale entry for this CR removed
+			Expect(dashboardHashCache).NotTo(HaveKey("telemetry/test-ext:2:dash-stale"))
+			// Unrelated CR entry preserved
+			Expect(dashboardHashCache).To(HaveKey("other-ns/other-cr:2:dash-x"))
 		})
 	})
 })

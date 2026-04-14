@@ -856,7 +856,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 
 		It("should deduplicate org mapping when owner and editor patterns resolve to the same group", func() {
 			// When owner and editor patterns both resolve to "same-group" for the same org,
-			// only the first (owner) entry should be kept; the duplicate editor entry is skipped.
+			// Admin (owner) outranks Editor; the duplicate editor entry is skipped.
 			mock := newConfigMockClient()
 			r := &GrafanaConfigReconciler{
 				client:    testHelper.GetGlobals().GetK8sWatchClient(),
@@ -890,7 +890,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(strings.Count(result, "same-group")).To(Equal(1),
 				"duplicate pattern+orgID pair should be deduplicated")
 			Expect(result).To(ContainSubstring("same-group:2:Admin"),
-				"the first role (Admin from owner) should be kept")
+				"the highest-ranked role (Admin from owner) should be kept")
 			Expect(result).NotTo(ContainSubstring("same-group:2:Editor"),
 				"the duplicate Editor mapping should be skipped")
 			Expect(result).To(ContainSubstring("viewer-group:2:Viewer"),
@@ -966,7 +966,281 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(strings.Count(result, "all-roles-group")).To(Equal(1),
 				"triple-duplicate pattern should appear only once")
 			Expect(result).To(Equal("all-roles-group:5:Admin"),
-				"only the first role (Admin) should survive deduplication")
+				"highest-ranked role (Admin) should survive deduplication")
+		})
+
+		It("should default to highest strategy when tieBreakStrategy is empty", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						// TieBreakStrategy intentionally omitted
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("same-group:2:Admin,viewer-group:2:Viewer"),
+				"empty strategy should default to highest, replacing first-seen Viewer with Admin")
+		})
+
+		It("should keep the higher role with highest strategy when owner has lower role than editor", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyHighest,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("same-group:2:Admin,viewer-group:2:Viewer"),
+				"highest strategy should keep Admin over Viewer")
+		})
+
+		It("should keep the lower role with lowest strategy", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyLowest,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("same-group:2:Editor,viewer-group:2:Viewer"),
+				"lowest strategy should keep Editor over Admin")
+		})
+
+		It("should keep the lowest role when all three patterns match with lowest strategy", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "5"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyLowest,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("all-roles-group:5:Viewer"),
+				"lowest strategy should keep Viewer when all three resolve to same pattern")
+		})
+
+		It("should remove conflicting entries with deny strategy", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyFallback,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).NotTo(ContainSubstring("same-group"),
+				"deny strategy should remove all entries for conflicting pattern")
+			Expect(result).To(Equal("viewer-group:2:Viewer"),
+				"non-conflicting pattern should remain")
+		})
+
+		It("should return empty string when deny strategy removes all entries", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "5"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "all-roles-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyFallback,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(BeEmpty(),
+				"deny strategy should produce empty output when all patterns conflict")
+		})
+
+		It("should keep single entry when highest strategy has equal roles", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyHighest,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("same-group:2:Admin,viewer-group:2:Viewer"),
+				"equal-role duplicates should be deduplicated to one entry")
+		})
+
+		It("should fall back to highest when tieBreakStrategy is unrecognized", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			orgIDMap := map[string]string{testHelper.GetTenantName(): "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "same-group",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "viewer-group",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyType("bogus"),
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("same-group:2:Admin,viewer-group:2:Viewer"),
+				"unrecognized strategy should fall back to highest")
 		})
 	})
 })

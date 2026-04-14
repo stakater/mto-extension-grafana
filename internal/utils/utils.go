@@ -382,19 +382,48 @@ func UninstallGrafanaExtension(k8sClient client.Client, name client.ObjectKey) e
 	return k8sClient.Delete(context.TODO(), g)
 }
 
+// Grafana role display strings used in SSO org_mapping entries.
+const (
+	RoleStringGrafanaAdmin = "GrafanaAdmin"
+	RoleStringAdmin        = "Admin"
+	RoleStringEditor       = "Editor"
+	RoleStringViewer       = "Viewer"
+	RoleStringNone         = "None"
+)
+
 func GrafanaRoleTypeToString(role extv1alpha1.GrafanaRoleType) string {
 	switch role {
 	case extv1alpha1.GrafanaAdmin:
-		return "Admin"
+		return RoleStringAdmin
 	case extv1alpha1.GrafanaEditor:
-		return "Editor"
+		return RoleStringEditor
 	case extv1alpha1.GrafanaViewer:
-		return "Viewer"
+		return RoleStringViewer
 	case extv1alpha1.GrafanaNone:
-		return "None"
+		return RoleStringNone
 	case extv1alpha1.GrafanaServerAdmin:
-		return "GrafanaAdmin"
+		return RoleStringGrafanaAdmin
 	default:
-		return "Viewer"
+		return RoleStringViewer
+	}
+}
+
+// GrafanaRoleRank returns the privilege rank for a Grafana role
+// display string. Higher value = more privilege.
+// Returns -1 for unrecognized role strings.
+func GrafanaRoleRank(role string) int {
+	switch role {
+	case RoleStringGrafanaAdmin:
+		return 4
+	case RoleStringAdmin:
+		return 3
+	case RoleStringEditor:
+		return 2
+	case RoleStringViewer:
+		return 1
+	case RoleStringNone:
+		return 0
+	default:
+		return -1
 	}
 }

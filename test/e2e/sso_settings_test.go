@@ -55,6 +55,16 @@ func deleteManifest(relPath string) {
 	_, _ = exec.Command("kubectl", "delete", "-f", path, "--ignore-not-found=true").CombinedOutput()
 }
 
+func skipIfSSONotAvailable(err error) {
+	if err == nil {
+		return
+	}
+	errMsg := strings.ToLower(err.Error())
+	if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
+		Skip("Grafana SSO settings endpoint is not available in this environment")
+	}
+}
+
 func orgByName(ctx context.Context, name string) (exists bool, id int, err error) {
 	orgs, err := api.GetAllOrganizations(ctx)
 	if err != nil {
@@ -398,12 +408,7 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 		By("waiting for SSO settings to be reconciled with tenant-a org mapping")
 		Eventually(func(g Gomega) {
 			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
-			if err != nil {
-				errMsg := strings.ToLower(err.Error())
-				if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
-					Skip("Grafana SSO settings endpoint is not available in this environment")
-				}
-			}
+			skipIfSSONotAvailable(err)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(settings).NotTo(BeNil())
 			g.Expect(settings.Settings).NotTo(BeNil())
@@ -514,12 +519,7 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 
 	It("applies Dex-specific SSO endpoints", func() {
 		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
-		if err != nil {
-			errMsg := strings.ToLower(err.Error())
-			if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
-				Skip("Grafana SSO settings endpoint is not available in this environment")
-			}
-		}
+		skipIfSSONotAvailable(err)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(settings).NotTo(BeNil())
 		Expect(settings.Settings).NotTo(BeNil())
@@ -532,12 +532,7 @@ var _ = Describe("SSO org role mapping and Dex integration", Ordered, func() {
 
 	It("does not map tenant admin groups to org assignment", func() {
 		settings, err := api.GetSsoSettings(ctx, "generic_oauth")
-		if err != nil {
-			errMsg := strings.ToLower(err.Error())
-			if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
-				Skip("Grafana SSO settings endpoint is not available in this environment")
-			}
-		}
+		skipIfSSONotAvailable(err)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(settings).NotTo(BeNil())
 		Expect(settings.Settings).NotTo(BeNil())
@@ -674,5 +669,123 @@ var _ = Describe("SSO org mapping correctness", Label("e2e", "bugfix", "sso"), f
 			seen[key] = true
 		}
 		Expect(entries).NotTo(BeEmpty())
+	})
+})
+
+// Verify tieBreakStrategy is consumed by the reconciler and reflected
+// in the orgMapping sent to Grafana. Skips when SSO is not configured.
+var _ = Describe("SSO tieBreakStrategy", Ordered, Label("e2e", "sso", "tiebreak"), func() {
+	var (
+		ctx    = context.Background()
+		k8sCli = testutils.NewK8SCli()
+		orgID  int64
+	)
+
+	const crdResource = "grafanas.telemetry.tenantoperator.stakater.com"
+	const crName = "grafana-sample"
+	const crNamespace = "mto-extension-grafana-system"
+
+	// The CI deploys a demo CR named "mto-extension-grafana" that also
+	// manages SSO on the same Grafana instance. Disable its SSO so it
+	// does not overwrite the settings configured by grafana-sample.
+	const demoCRName = "mto-extension-grafana"
+
+	BeforeAll(func() {
+		setupInlineSsoAndTenant(k8sCli)
+
+		By("disabling SSO on the demo CR to prevent conflicting SSO writes")
+		out, err := exec.Command("kubectl", "patch", crdResource, demoCRName,
+			"-n", crNamespace, "--type=merge",
+			"-p", `{"spec":{"sso":{"mode":"disabled"}}}`).CombinedOutput()
+		if err == nil {
+			DeferCleanup(func() {
+				By("restoring demo CR SSO mode")
+				applyManifest("test/manifests/grafana-ext-inline-demo.yaml")
+			})
+		} else {
+			_, _ = fmt.Fprintf(GinkgoWriter, "demo CR patch skipped (may not exist): %s\n", string(out))
+		}
+
+		Eventually(func(g Gomega) {
+			ok, id, err := orgByName(ctx, tenantName)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected org for tenant %q", tenantName)
+			orgID = int64(id)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+	})
+
+	patchTenantRoleMapping := func(patchJSON string) {
+		out, err := exec.Command("kubectl", "patch", crdResource, crName,
+			"-n", crNamespace, "--type=merge", "-p", patchJSON).CombinedOutput()
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(),
+			"kubectl patch failed: %s", string(out))
+	}
+
+	It("should keep the lower role with tieBreakStrategy=lowest", func() {
+		patchJSON := `{"spec":{"tenantRoleMapping":{` +
+			`"owner":{"pattern":"tie-break-{{.Tenant}}","grafanaRole":"admin"},` +
+			`"editor":{"pattern":"tie-break-{{.Tenant}}","grafanaRole":"editor"},` +
+			`"viewer":{"pattern":"viewer-{{.Tenant}}","grafanaRole":"viewer"},` +
+			`"tieBreakStrategy":"lowest"}}}`
+		patchTenantRoleMapping(patchJSON)
+
+		DeferCleanup(func() {
+			By("restoring inline SSO manifest")
+			applyManifest(inlineExtFile)
+		})
+
+		Eventually(func(g Gomega) {
+			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+			skipIfSSONotAvailable(err)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(settings).NotTo(BeNil())
+			g.Expect(settings.Settings).NotTo(BeNil())
+
+			orgMappingRaw, ok := settings.Settings["orgMapping"]
+			g.Expect(ok).To(BeTrue(), "orgMapping must be present")
+			orgMapping := fmt.Sprintf("%v", orgMappingRaw)
+
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("tie-break-%s:%d:Editor", tenantName, orgID)),
+				"lowest strategy should keep Editor over Admin for duplicate pattern")
+			g.Expect(orgMapping).NotTo(ContainSubstring(
+				fmt.Sprintf("tie-break-%s:%d:Admin", tenantName, orgID)),
+				"Admin should be replaced by Editor with lowest strategy")
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("viewer-%s:%d:Viewer", tenantName, orgID)),
+				"non-duplicate viewer pattern should remain")
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+	})
+
+	It("should remove conflicting entries with tieBreakStrategy=deny", func() {
+		patchJSON := `{"spec":{"tenantRoleMapping":{` +
+			`"owner":{"pattern":"deny-test-{{.Tenant}}","grafanaRole":"admin"},` +
+			`"editor":{"pattern":"deny-test-{{.Tenant}}","grafanaRole":"editor"},` +
+			`"viewer":{"pattern":"viewer-{{.Tenant}}","grafanaRole":"viewer"},` +
+			`"tieBreakStrategy":"deny"}}}`
+		patchTenantRoleMapping(patchJSON)
+
+		DeferCleanup(func() {
+			By("restoring inline SSO manifest")
+			applyManifest(inlineExtFile)
+		})
+
+		Eventually(func(g Gomega) {
+			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+			skipIfSSONotAvailable(err)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(settings).NotTo(BeNil())
+			g.Expect(settings.Settings).NotTo(BeNil())
+
+			orgMappingRaw, ok := settings.Settings["orgMapping"]
+			g.Expect(ok).To(BeTrue(), "orgMapping must be present")
+			orgMapping := fmt.Sprintf("%v", orgMappingRaw)
+
+			g.Expect(orgMapping).NotTo(ContainSubstring("deny-test-"),
+				"deny strategy should remove all entries for conflicting pattern")
+			g.Expect(orgMapping).To(ContainSubstring(
+				fmt.Sprintf("viewer-%s:%d:Viewer", tenantName, orgID)),
+				"non-conflicting viewer pattern should remain")
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 	})
 })

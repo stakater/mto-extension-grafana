@@ -311,3 +311,37 @@ var _ = Describe("SetCond / FindCond / RemoveCond", func() {
 		Expect(conds).To(HaveLen(1))
 	})
 })
+
+var _ = Describe("GrafanaRoleRank", func() {
+	DescribeTable("returns correct rank",
+		func(role string, expected int) {
+			Expect(GrafanaRoleRank(role)).To(Equal(expected))
+		},
+		Entry("GrafanaAdmin", "GrafanaAdmin", 4),
+		Entry("Admin", "Admin", 3),
+		Entry("Editor", "Editor", 2),
+		Entry("Viewer", "Viewer", 1),
+		Entry("None", "None", 0),
+		Entry("unknown string", "Bogus", -1),
+		Entry("empty string", "", -1),
+		Entry("lowercase admin", "admin", -1),
+	)
+
+	DescribeTable("GrafanaRoleTypeToString output is always recognized by GrafanaRoleRank",
+		func(role extv1alpha1.GrafanaRoleType) {
+			Expect(GrafanaRoleRank(GrafanaRoleTypeToString(role))).To(BeNumerically(">=", 0),
+				"GrafanaRoleRank must recognize every string produced by GrafanaRoleTypeToString")
+		},
+		Entry("GrafanaServerAdmin", extv1alpha1.GrafanaServerAdmin),
+		Entry("GrafanaAdmin", extv1alpha1.GrafanaAdmin),
+		Entry("GrafanaEditor", extv1alpha1.GrafanaEditor),
+		Entry("GrafanaViewer", extv1alpha1.GrafanaViewer),
+		Entry("GrafanaNone", extv1alpha1.GrafanaNone),
+	)
+
+	It("GrafanaRoleTypeToString defaults to Viewer for unknown GrafanaRoleType values", func() {
+		unknown := extv1alpha1.GrafanaRoleType("future-role")
+		Expect(GrafanaRoleTypeToString(unknown)).To(Equal(RoleStringViewer),
+			"unknown GrafanaRoleType should silently default to Viewer")
+	})
+})

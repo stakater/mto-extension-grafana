@@ -247,13 +247,35 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 	}
 	log.V(1).Info("got Tenant resources", "tenants", mtoList.Items)
 
-	var result string
+	strategy := ext.Spec.TenantRoleMapping.TieBreakStrategy
+	switch strategy {
+	case extv1alpha1.TieBreakStrategyHighest,
+		extv1alpha1.TieBreakStrategyLowest,
+		extv1alpha1.TieBreakStrategyFallback:
+		// known value
+	case "":
+		strategy = extv1alpha1.TieBreakStrategyHighest
+	default:
+		log.Info("unrecognized tieBreakStrategy; falling back to highest",
+			"strategy", string(strategy))
+		strategy = extv1alpha1.TieBreakStrategyHighest
+	}
+	if strategy != extv1alpha1.TieBreakStrategyHighest {
+		log.Info("tieBreakStrategy only controls resolution of duplicate "+
+			"(pattern, orgID) entries; Grafana's own resolution rules apply "+
+			"when a user belongs to multiple distinct IDP groups for the same org",
+			"strategy", strategy)
+	}
 
 	type orgMappingKey struct {
 		pattern string
 		orgID   string
 	}
-	seen := make(map[orgMappingKey]string) // key → first role seen
+
+	var entries []string
+	seen := make(map[orgMappingKey]int)     // key → index in entries
+	roles := make(map[orgMappingKey]string) // key → role string
+	denied := make(map[orgMappingKey]bool)  // keys removed by deny strategy
 
 	appendMapping := func(group, orgID, role, tenantName string) {
 		group = strings.TrimSpace(group)
@@ -261,15 +283,60 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 			return
 		}
 		key := orgMappingKey{pattern: group, orgID: orgID}
-		if existingRole, dup := seen[key]; dup {
-			log.Info("duplicate org mapping pattern; skipping",
-				"pattern", group, "orgID", orgID,
-				"role", role, "existingRole", existingRole,
-				"tenant", tenantName)
+
+		if denied[key] {
+			log.Info("org mapping pattern denied by tieBreakStrategy; skipping",
+				"pattern", group, "orgID", orgID, "role", role, "tenant", tenantName)
 			return
 		}
-		seen[key] = role
-		result += fmt.Sprintf(strOrgMappingFormat, group, orgID, role)
+
+		existingRole, dup := roles[key]
+		if !dup {
+			seen[key] = len(entries)
+			roles[key] = role
+			entries = append(entries, fmt.Sprintf(strOrgMappingFormat, group, orgID, role))
+			return
+		}
+
+		// Duplicate (pattern, orgID) — apply strategy
+		newRank := utils.GrafanaRoleRank(role)
+		existingRank := utils.GrafanaRoleRank(existingRole)
+
+		log.Info("duplicate org mapping pattern",
+			"pattern", group, "orgID", orgID,
+			"existingRole", existingRole, "newRole", role,
+			"strategy", string(strategy), "tenant", tenantName)
+
+		// Guard: never let an unrecognized role win a comparison
+		if newRank < 0 || existingRank < 0 {
+			log.Info("skipping tie-break for unrecognized role",
+				"newRole", role, "newRank", newRank,
+				"existingRole", existingRole, "existingRank", existingRank)
+			return
+		}
+
+		switch strategy {
+		case extv1alpha1.TieBreakStrategyLowest:
+			if newRank < existingRank {
+				idx := seen[key]
+				entries[idx] = fmt.Sprintf(strOrgMappingFormat, group, orgID, role)
+				roles[key] = role
+			}
+
+		case extv1alpha1.TieBreakStrategyFallback: // "deny"
+			idx := seen[key]
+			entries[idx] = "" // blank; filtered during join
+			denied[key] = true
+			delete(seen, key)
+			delete(roles, key)
+
+		default: // highest (strategy is normalized above)
+			if newRank > existingRank {
+				idx := seen[key]
+				entries[idx] = fmt.Sprintf(strOrgMappingFormat, group, orgID, role)
+				roles[key] = role
+			}
+		}
 	}
 
 	for _, ten := range mtoList.Items {
@@ -281,20 +348,30 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 
 		trm := ext.Spec.TenantRoleMapping
 
-		// Owner group → orgID → owner role
 		ownerGroup := r.rolePatternTemplate(ctx, ten, "owner", trm.Owner)
 		appendMapping(ownerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole), ten.Name)
 
-		// Editor group → orgID → editor role
 		editorGroup := r.rolePatternTemplate(ctx, ten, "editor", trm.Editor)
 		appendMapping(editorGroup, orgID, utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole), ten.Name)
 
-		// Viewer group → orgID → viewer role
 		viewerGroup := r.rolePatternTemplate(ctx, ten, "viewer", trm.Viewer)
 		appendMapping(viewerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole), ten.Name)
 	}
 
-	return strings.TrimSuffix(result, ","), nil
+	var filtered []string
+	for _, e := range entries {
+		if e != "" {
+			filtered = append(filtered, strings.TrimSuffix(e, ","))
+		}
+	}
+
+	if len(filtered) == 0 && len(entries) > 0 {
+		log.Info("all org mapping entries were removed by tieBreakStrategy; "+
+			"no SSO org assignments will be configured",
+			"strategy", string(strategy), "entriesBefore", len(entries))
+	}
+
+	return strings.Join(filtered, ","), nil
 }
 
 // buildRoleAttributePath builds the role_attribute_path for Grafana SSO settings.

@@ -368,6 +368,15 @@ spec:
                   - type
                   type: object
                 type: array
+              managedFolderUIDs:
+                description: |-
+                  ManagedFolderUIDs tracks folder UIDs created by the operator in tenant
+                  orgs. Persists across GrafanaFolder/GrafanaDashboard CR deletions so
+                  orphan cleanup can still find and remove folders the operator created.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               observedGeneration:
                 description: |-
                   ObservedGeneration is the most recent generation observed for this Grafana Extension.

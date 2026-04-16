@@ -108,9 +108,13 @@ var _ = Describe("GrafanaSearchParams", func() {
 		)
 	})
 
-	It("WithFolderUIDs joins with comma", func() {
+	It("WithFolderUIDs emits repeated query params", func() {
 		p := NewGrafanaSearchParams().WithFolderUIDs("a", "b", "c")
-		Expect(p.ToMap()).To(HaveKeyWithValue("folderUIDs", "a,b,c"))
+		Expect(p.Values()["folderUIDs"]).To(Equal([]string{"a", "b", "c"}))
+		qs := p.ToQueryString()
+		Expect(qs).To(ContainSubstring("folderUIDs=a"))
+		Expect(qs).To(ContainSubstring("folderUIDs=b"))
+		Expect(qs).To(ContainSubstring("folderUIDs=c"))
 	})
 
 	It("WithType sets correct value for GrafanaSearchTypeDashboard", func() {

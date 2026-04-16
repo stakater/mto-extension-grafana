@@ -436,6 +436,14 @@ func (m *FullMockGrafanaClient) DeleteFolder(_ context.Context, uid string) (*ap
 	return &api.GrafanaDefaultResponse{Message: "Folder deleted"}, nil
 }
 
+func (m *FullMockGrafanaClient) DeleteFolderInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
+	m.record("DeleteFolderInOrg", orgID, uid)
+	if err := m.getError("DeleteFolderInOrg", orgID); err != nil {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{Message: "Folder deleted"}, nil
+}
+
 func (m *FullMockGrafanaClient) CreateFolderInOrg(_ context.Context, orgID int64, payload any) (*api.GrafanaFolder, error) {
 	m.record("CreateFolderInOrg", orgID, payload)
 	if err := m.getError("CreateFolderInOrg", orgID); err != nil {

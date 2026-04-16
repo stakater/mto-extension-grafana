@@ -172,6 +172,9 @@ func (m *datasourceMockClient) UpdateDashboardPermissionsInOrg(_ context.Context
 func (m *datasourceMockClient) DeleteFolder(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
 	return nil, nil
 }
+func (m *datasourceMockClient) DeleteFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return nil, nil
+}
 func (m *datasourceMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (*api.GrafanaFolder, error) {
 	return nil, nil
 }

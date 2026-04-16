@@ -146,6 +146,9 @@ func (m *benchMockClient) UpdateDashboardPermissionsInOrg(_ context.Context, _ i
 func (m *benchMockClient) DeleteFolder(_ context.Context, _ string) (*api.GrafanaDefaultResponse, error) {
 	return &api.GrafanaDefaultResponse{}, nil
 }
+func (m *benchMockClient) DeleteFolderInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
 func (m *benchMockClient) CreateFolderInOrg(_ context.Context, _ int64, _ any) (*api.GrafanaFolder, error) {
 	return &api.GrafanaFolder{}, nil
 }

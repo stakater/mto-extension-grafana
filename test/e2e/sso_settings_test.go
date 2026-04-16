@@ -60,7 +60,7 @@ func skipIfSSONotAvailable(err error) {
 		return
 	}
 	errMsg := strings.ToLower(err.Error())
-	if strings.Contains(errMsg, "status 404") || strings.Contains(errMsg, "not found") {
+	if strings.Contains(errMsg, "status 404") && strings.Contains(errMsg, "sso-settings") {
 		Skip("Grafana SSO settings endpoint is not available in this environment")
 	}
 }
@@ -787,5 +787,96 @@ var _ = Describe("SSO tieBreakStrategy", Ordered, Label("e2e", "sso", "tiebreak"
 				fmt.Sprintf("viewer-%s:%d:Viewer", tenantName, orgID)),
 				"non-conflicting viewer pattern should remain")
 		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+	})
+})
+
+// Verify that orgMapping is cleared from SSO settings when all tenants
+// are deleted, preventing stale org ID references from breaking SSO login.
+var _ = Describe("SSO orgMapping cleanup on tenant deletion", Ordered, Label("e2e", "sso", "cleanup"), func() {
+	var (
+		ctx    = context.Background()
+		k8sCli = testutils.NewK8SCli()
+	)
+
+	const (
+		cleanupTenantFile = "test/manifests/tenant-a.yaml"
+		cleanupTenantName = "tenant-a"
+	)
+
+	BeforeAll(func() {
+		By("checking SSO endpoint availability before any setup")
+		_, ssoErr := api.GetSsoSettings(ctx, "generic_oauth")
+		skipIfSSONotAvailable(ssoErr)
+
+		By("ensuring clean state: removing any leftover tenant")
+		_, _ = k8sCli.Delete("tenant", cleanupTenantName).Do()
+		Eventually(func(g Gomega) {
+			ok, _, err := orgByName(ctx, cleanupTenantName)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeFalse(), "org %q should not exist before test", cleanupTenantName)
+		}).WithTimeout(60 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+
+		By("applying inline SSO Grafana Extension")
+		applyManifest(inlineExtFile)
+	})
+
+	It("sets orgMapping when tenant exists", func() {
+		By("applying tenant manifest")
+		applyManifest(cleanupTenantFile)
+
+		By("waiting for the Grafana org to be created")
+		var orgID int64
+		Eventually(func(g Gomega) {
+			ok, id, err := orgByName(ctx, cleanupTenantName)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeTrue(), "expected org for tenant %q", cleanupTenantName)
+			orgID = int64(id)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+		By("verifying SSO orgMapping contains the tenant org ID")
+		Eventually(func(g Gomega) {
+			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(settings).NotTo(BeNil())
+			g.Expect(settings.Settings).NotTo(BeNil())
+
+			orgMapping := fmt.Sprintf("%v", settings.Settings["orgMapping"])
+			g.Expect(orgMapping).To(ContainSubstring(fmt.Sprintf(":%d:", orgID)),
+				"orgMapping should reference the tenant org ID")
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+	})
+
+	It("clears orgMapping when all tenants are deleted", func() {
+		By("deleting the tenant")
+		_, err := k8sCli.Delete("tenant", cleanupTenantName).Do()
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for the Grafana org to be removed")
+		Eventually(func(g Gomega) {
+			ok, _, err := orgByName(ctx, cleanupTenantName)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ok).To(BeFalse(), "expected org %q to be deleted", cleanupTenantName)
+		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+
+		By("verifying orgMapping is cleared in SSO settings")
+		Eventually(func(g Gomega) {
+			settings, err := api.GetSsoSettings(ctx, "generic_oauth")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(settings).NotTo(BeNil())
+			g.Expect(settings.Settings).NotTo(BeNil())
+
+			raw := settings.Settings["orgMapping"]
+			orgMapping := fmt.Sprintf("%v", raw)
+			g.Expect(orgMapping).To(SatisfyAny(Equal(""), Equal("<nil>")),
+				"orgMapping should be empty after all tenants deleted, got: %s", orgMapping)
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+	})
+
+	AfterAll(func() {
+		By("cleaning up tenant resources")
+		deleteManifest(cleanupTenantFile)
+		_, _ = k8sCli.Delete("tenant", cleanupTenantName).Do()
+		By("reverting Grafana Extension to base manifest")
+		applyManifest(baseExtFile)
 	})
 })

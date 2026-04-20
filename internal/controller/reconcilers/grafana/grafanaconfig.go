@@ -75,9 +75,7 @@ func (r *GrafanaConfigReconciler) Reconcile(
 
 	// Apply/read SSO settings. If endpoint is missing (e.g., OSS or no fixture), do not fail the stage.
 	if err := r.ssoSettings(ctx, cr, vars); err != nil {
-		// Treat HTTP 404 as non-fatal
-		msg := strings.ToLower(err.Error())
-		if strings.Contains(msg, "status 404") || strings.Contains(msg, "not found") {
+		if isSsoEndpointNotFound(err) {
 			log.V(1).Info("SSO settings endpoint not found; continuing without remote SSO sync")
 			return metav1.ConditionTrue, nil
 		}
@@ -97,7 +95,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 
 	ssoSettings, err := r.apiClient.GetSsoSettings(ctx, "generic_oauth")
 	if err != nil {
-		return err
+		return fmt.Errorf("reading SSO settings for generic_oauth: %w", err)
 	}
 	if ssoSettings == nil {
 		ssoSettings = &api.GrafanaSsoSettings{}
@@ -125,11 +123,12 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		return fmt.Errorf("building org mapping: %w", err)
 	}
 	if orgMapping == "" {
-		log.V(1).Info("no TenantOrgMapping defined, skipping SSO configuration")
-		return nil
+		log.V(1).Info("no active tenant org mappings; orgMapping will be set to empty")
 	}
 
-	// TODO: remove unused mappings from SsoInlineSpec
+	// TODO(Bug 18): SsoInlineSpec carries fields (e.g. AuthUrl, TokenUrl) that
+	// are duplicated in the settings map below. Consolidate so the spec is the
+	// single source of truth and the map is built from it.
 	var settings = map[string]string{
 		"enabled":                 "true",
 		"allowSignUp":             "true",
@@ -182,7 +181,10 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		}
 	}
 
-	return r.apiClient.UpdateSsoSettings(ctx, "generic_oauth", ssoSettings)
+	if err := r.apiClient.UpdateSsoSettings(ctx, "generic_oauth", ssoSettings); err != nil {
+		return fmt.Errorf("updating SSO settings for generic_oauth: %w", err)
+	}
+	return nil
 }
 
 func (r *GrafanaConfigReconciler) buildOrgAttributePath(
@@ -547,4 +549,16 @@ func (r *GrafanaConfigReconciler) buildOrgIDMap(ctx context.Context) (map[string
 	}
 
 	return result, nil
+}
+
+// isSsoEndpointNotFound returns true when err represents an HTTP 404 from
+// the Grafana SSO settings endpoint (/api/v1/sso-settings/...). It matches
+// both the status code and the endpoint path to avoid swallowing unrelated
+// "not found" errors (e.g., Tenant CRD missing from the cluster).
+func isSsoEndpointNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "status 404") && strings.Contains(msg, "sso-settings")
 }

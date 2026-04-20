@@ -1247,3 +1247,311 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 		})
 	})
 })
+
+// extractSsoPayload finds the first UpdateSsoSettings call in the mock's
+// call log and returns the payload that was sent to the Grafana API.
+func extractSsoPayload(mock *utils.FullMockGrafanaClient) *api.GrafanaSsoSettings {
+	for _, call := range mock.CallLog {
+		if call.Method == "UpdateSsoSettings" && len(call.Args) > 1 {
+			if p, ok := call.Args[1].(*api.GrafanaSsoSettings); ok {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+var _ = Describe("SSO orgMapping cleanup", Ordered, Label("unit", "grafanaconfig", "cleanup"), func() {
+	// These tests verify that ssoSettings() correctly clears stale orgMapping
+	// when all tenants are deleted, and that the legitimate early-return guards
+	// (orgAttributePath/roleAttributePath empty) still work.
+
+	newReconciler := func(k8sClient ...mto.Tenant) (*GrafanaConfigReconciler, *utils.FullMockGrafanaClient) {
+		mock := utils.NewFullMockGrafanaClient()
+		mock.SsoSettings["generic_oauth"] = &api.GrafanaSsoSettings{
+			Settings: make(map[string]any),
+		}
+		r := &GrafanaConfigReconciler{
+			client:    buildFakeK8sClient(k8sClient...),
+			apiClient: mock,
+		}
+		return r, mock
+	}
+
+	newCR := func() *extv1alpha1.Grafana {
+		return &extv1alpha1.Grafana{
+			Spec: extv1alpha1.GrafanaSpec{
+				TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+					Owner: extv1alpha1.TenantRoleMappingEntry{
+						Pattern:     "tenant-{{ .Tenant }}-{{ .Role }}s",
+						GrafanaRole: extv1alpha1.GrafanaAdmin,
+					},
+					Editor: extv1alpha1.TenantRoleMappingEntry{
+						Pattern:     "tenant-{{ .Tenant }}-{{ .Role }}s",
+						GrafanaRole: extv1alpha1.GrafanaEditor,
+					},
+					Viewer: extv1alpha1.TenantRoleMappingEntry{
+						Pattern:     "tenant-{{ .Tenant }}-{{ .Role }}s",
+						GrafanaRole: extv1alpha1.GrafanaViewer,
+					},
+					TieBreakStrategy: extv1alpha1.TieBreakStrategyHighest,
+					Fallback:         extv1alpha1.FallbackStrategyDeny,
+				},
+			},
+		}
+	}
+
+	newVars := func(orgs ...*extv1alpha1.TenantOrg) *extv1alpha1.OperatorReconcileVars {
+		return &extv1alpha1.OperatorReconcileVars{
+			Idp: extv1alpha1.SsoInlineSpec{
+				OrgAttributeName:  "groups",
+				RoleAttributeName: "groups",
+			},
+			Organisations: orgs,
+		}
+	}
+
+	It("should clear stale orgMapping when all tenants are deleted", func() {
+		By("setting up reconciler with zero tenants and stale SSO settings")
+		r, mock := newReconciler() // no tenants
+		mock.SsoSettings["generic_oauth"].Settings["orgMapping"] = "old-tenant-owners:2:Admin"
+		cr := newCR()
+		vars := newVars() // empty orgs
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying UpdateSsoSettings was called")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(1))
+
+		By("verifying orgMapping was cleared in the payload")
+		payload := extractSsoPayload(mock)
+		Expect(payload).NotTo(BeNil(), "UpdateSsoSettings payload should be captured")
+		Expect(fmt.Sprintf("%v", payload.Settings["orgMapping"])).To(Equal(""),
+			"orgMapping should be empty string after all tenants deleted")
+	})
+
+	It("should set orgMapping when tenants exist", func() {
+		By("setting up reconciler with one tenant")
+		r, mock := newReconciler(newTenantObj("team-a"))
+		cr := newCR()
+		vars := newVars(&extv1alpha1.TenantOrg{Name: "team-a", OrgID: 2, OrgID64: 2, Status: extv1alpha1.TenantOrgStatusActive})
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying UpdateSsoSettings was called")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(1))
+
+		By("verifying orgMapping contains the tenant org ID")
+		payload := extractSsoPayload(mock)
+		Expect(payload).NotTo(BeNil())
+		orgMapping := fmt.Sprintf("%v", payload.Settings["orgMapping"])
+		Expect(orgMapping).To(ContainSubstring(":2:"),
+			"orgMapping should reference org ID 2")
+	})
+
+	It("should NOT call UpdateSsoSettings when OrgAttributeName is empty", func() {
+		By("setting up reconciler with empty OrgAttributeName (IdP config incomplete)")
+		r, mock := newReconciler()
+		cr := newCR()
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Idp: extv1alpha1.SsoInlineSpec{
+				OrgAttributeName:  "", // empty — buildOrgAttributePath returns ""
+				RoleAttributeName: "groups",
+			},
+		}
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying UpdateSsoSettings was NOT called")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(0),
+			"SSO update should be skipped when OrgAttributeName is empty")
+	})
+
+	It("should NOT call UpdateSsoSettings when RoleAttributeName is empty", func() {
+		By("setting up reconciler with empty RoleAttributeName (IdP config incomplete)")
+		r, mock := newReconciler()
+		cr := newCR()
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Idp: extv1alpha1.SsoInlineSpec{
+				OrgAttributeName:  "groups",
+				RoleAttributeName: "", // empty — buildRoleAttributePath returns ""
+			},
+		}
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying UpdateSsoSettings was NOT called")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(0),
+			"SSO update should be skipped when RoleAttributeName is empty")
+	})
+
+	It("should preserve orgAttributePath and roleAttributePath when clearing orgMapping", func() {
+		By("setting up reconciler with stale SSO settings and zero tenants")
+		r, mock := newReconciler() // no tenants
+		mock.SsoSettings["generic_oauth"].Settings["orgMapping"] = "stale:99:Admin"
+		cr := newCR()
+		vars := newVars() // empty orgs
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying orgMapping is cleared but other paths are preserved")
+		payload := extractSsoPayload(mock)
+		Expect(payload).NotTo(BeNil())
+		Expect(fmt.Sprintf("%v", payload.Settings["orgMapping"])).To(Equal(""))
+		Expect(fmt.Sprintf("%v", payload.Settings["orgAttributePath"])).NotTo(BeEmpty(),
+			"orgAttributePath should still be set")
+		Expect(fmt.Sprintf("%v", payload.Settings["roleAttributePath"])).NotTo(BeEmpty(),
+			"roleAttributePath should still be set")
+	})
+
+	It("clearing orgMapping is idempotent", func() {
+		By("setting up reconciler with zero tenants")
+		r, mock := newReconciler()
+		cr := newCR()
+		vars := newVars()
+
+		// Snapshot orgMapping after each call because the mock stores
+		// the same *GrafanaSsoSettings pointer — inspecting the log
+		// post-hoc would read the final state for both entries.
+		var orgMappingSnapshots []string
+
+		By("calling ssoSettings the first time")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+		p1 := extractSsoPayload(mock)
+		Expect(p1).NotTo(BeNil())
+		orgMappingSnapshots = append(orgMappingSnapshots, fmt.Sprintf("%v", p1.Settings["orgMapping"]))
+
+		By("calling ssoSettings the second time")
+		err = r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying UpdateSsoSettings was called twice with identical empty orgMapping")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(2))
+		// Second snapshot: read current state (reflects the second call)
+		p2 := extractSsoPayload(mock)
+		Expect(p2).NotTo(BeNil())
+		orgMappingSnapshots = append(orgMappingSnapshots, fmt.Sprintf("%v", p2.Settings["orgMapping"]))
+
+		for i, val := range orgMappingSnapshots {
+			Expect(val).To(Equal(""), "call %d: orgMapping should be empty string", i+1)
+		}
+	})
+
+	It("should return error when UpdateSsoSettings fails during cleanup", func() {
+		By("setting up reconciler with injected UpdateSsoSettings error")
+		r, mock := newReconciler()
+		mock.SetError("UpdateSsoSettings", fmt.Errorf("grafana API unreachable"))
+		cr := newCR()
+		vars := newVars()
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("updating SSO settings for generic_oauth"),
+			"error should include wrapping context")
+		Expect(err.Error()).To(ContainSubstring("grafana API unreachable"),
+			"error should include root cause")
+
+		By("verifying the call was attempted")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(1))
+	})
+
+	It("should return wrapped error when GetSsoSettings returns 404", func() {
+		By("setting up reconciler with GetSsoSettings returning 404")
+		r, mock := newReconciler()
+		mock.SetError("GetSsoSettings",
+			fmt.Errorf("HttpClient GET /api/v1/sso-settings/generic_oauth: status 404"))
+		cr := newCR()
+		vars := newVars()
+
+		By("calling ssoSettings")
+		err := r.ssoSettings(context.TODO(), cr, vars)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("reading SSO settings for generic_oauth"),
+			"error should include wrapping context from GetSsoSettings")
+		Expect(err.Error()).To(ContainSubstring("status 404"),
+			"error should preserve the HTTP status")
+
+		By("verifying the error is detected by isSsoEndpointNotFound")
+		Expect(isSsoEndpointNotFound(err)).To(BeTrue(),
+			"this is the most common real-world case (Grafana OSS without SSO endpoint)")
+
+		By("verifying UpdateSsoSettings was NOT called")
+		Expect(mock.GetCallCount("UpdateSsoSettings")).To(Equal(0))
+	})
+})
+
+var _ = Describe("SSO 404 error filter", Label("unit", "grafanaconfig", "error-filter"), func() {
+	// These tests exercise the production isSsoEndpointNotFound function
+	// (grafanaconfig.go) to verify it only catches Grafana SSO API 404s.
+
+	It("should match a Grafana SSO GET 404", func() {
+		err := fmt.Errorf("HttpClient GET /api/v1/sso-settings/generic_oauth: status 404")
+		Expect(isSsoEndpointNotFound(err)).To(BeTrue())
+	})
+
+	It("should match a wrapped SSO GET 404 from GetSsoSettings", func() {
+		inner := fmt.Errorf("HttpClient GET /api/v1/sso-settings/generic_oauth: status 404")
+		err := fmt.Errorf("reading SSO settings for generic_oauth: %w", inner)
+		Expect(isSsoEndpointNotFound(err)).To(BeTrue())
+	})
+
+	It("should match a Grafana SSO PUT 404", func() {
+		err := fmt.Errorf("HttpClient PUT /api/v1/sso-settings/generic_oauth: status 404")
+		Expect(isSsoEndpointNotFound(err)).To(BeTrue())
+	})
+
+	It("should match a wrapped SSO 404 from UpdateSsoSettings", func() {
+		inner := fmt.Errorf("HttpClient PUT /api/v1/sso-settings/generic_oauth: status 404")
+		err := fmt.Errorf("updating SSO settings for generic_oauth: %w", inner)
+		Expect(isSsoEndpointNotFound(err)).To(BeTrue())
+	})
+
+	It("should NOT match a K8s CRD-not-found error", func() {
+		err := fmt.Errorf("building org mapping: failed to list Tenant resources: tenants.tenantoperator.stakater.com not found")
+		Expect(isSsoEndpointNotFound(err)).To(BeFalse(),
+			"K8s CRD-not-found should not be treated as SSO endpoint missing")
+	})
+
+	It("should NOT match a Grafana org 404", func() {
+		err := fmt.Errorf("HttpClient GET /api/orgs/99: status 404")
+		Expect(isSsoEndpointNotFound(err)).To(BeFalse(),
+			"non-SSO Grafana 404s should not be swallowed")
+	})
+
+	It("should NOT match a Grafana datasource 404", func() {
+		err := fmt.Errorf("HttpClient GET /api/datasources/uid/foo: status 404")
+		Expect(isSsoEndpointNotFound(err)).To(BeFalse())
+	})
+
+	It("should NOT match a generic 'not found' without status code", func() {
+		err := fmt.Errorf("grafana instance default/grafana not found")
+		Expect(isSsoEndpointNotFound(err)).To(BeFalse())
+	})
+
+	It("should NOT match a 500 from the SSO endpoint", func() {
+		err := fmt.Errorf("HttpClient GET /api/v1/sso-settings/generic_oauth: status 500")
+		Expect(isSsoEndpointNotFound(err)).To(BeFalse(),
+			"only 404 should be treated as endpoint-missing")
+	})
+
+	It("should NOT match nil error", func() {
+		Expect(isSsoEndpointNotFound(nil)).To(BeFalse())
+	})
+
+	It("should match case-insensitively", func() {
+		err := fmt.Errorf("HTTPCLIENT GET /API/V1/SSO-SETTINGS/GENERIC_OAUTH: STATUS 404")
+		Expect(isSsoEndpointNotFound(err)).To(BeTrue())
+	})
+})

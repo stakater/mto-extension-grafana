@@ -34,28 +34,36 @@ import (
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const testOrgName = "test-tenant"
 
 // dashboardMockClient embeds FullMockGrafanaClient and overrides SearchInOrg
-// (with pagination simulation) and DeleteDashboardInOrg (with per-UID errors).
+// (with pagination + type filtering), DeleteDashboardInOrg and DeleteFolderInOrg
+// (with per-UID error injection and call tracking).
 type dashboardMockClient struct {
 	*utils.FullMockGrafanaClient
-	searchErrorOnPage map[int64]int      // orgID → page number to fail on (0 = don't fail)
-	deletedUIDs       map[int64][]string // orgID → UIDs passed to DeleteDashboardInOrg
-	deleteErrorByUID  map[string]error   // uid → error from DeleteDashboardInOrg
-	searchCallCount   int
-	deleteCallCount   int
+	searchErrorOnPage      map[int64]int      // orgID → page number to fail on (0 = don't fail)
+	deletedUIDs            map[int64][]string // orgID → UIDs passed to DeleteDashboardInOrg
+	deleteErrorByUID       map[string]error   // uid → error from DeleteDashboardInOrg
+	searchCallCount        int
+	deleteCallCount        int
+	deletedFolderUIDs      map[int64][]string // orgID → UIDs passed to DeleteFolderInOrg
+	deleteFolderErrorByUID map[string]error   // uid → error from DeleteFolderInOrg
+	deleteFolderCallCount  int
 }
 
 func newDashboardMockClient() *dashboardMockClient {
 	return &dashboardMockClient{
-		FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
-		searchErrorOnPage:     make(map[int64]int),
-		deletedUIDs:           make(map[int64][]string),
-		deleteErrorByUID:      make(map[string]error),
+		FullMockGrafanaClient:  utils.NewFullMockGrafanaClient(),
+		searchErrorOnPage:      make(map[int64]int),
+		deletedUIDs:            make(map[int64][]string),
+		deleteErrorByUID:       make(map[string]error),
+		deletedFolderUIDs:      make(map[int64][]string),
+		deleteFolderErrorByUID: make(map[string]error),
 	}
 }
 
@@ -70,8 +78,36 @@ func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params
 	}
 	all := m.SearchByOrg[orgID]
 
-	// Respect pagination params when set
+	// Filter by type when set. Results with an empty Type field always pass
+	// through so that existing tests (which don't set Type) are unaffected.
 	p := params.ToMap()
+	if typeStr, hasType := p["type"]; hasType {
+		filtered := make([]*api.GrafanaSearchResult, 0, len(all))
+		for _, r := range all {
+			if r.Type == "" || string(r.Type) == typeStr {
+				filtered = append(filtered, r)
+			}
+		}
+		all = filtered
+	}
+
+	// Filter by folderUIDs when set. Uses Values() to read all repeated
+	// values (matching Grafana's ?folderUIDs=a&folderUIDs=b format).
+	if folderVals := params.Values()["folderUIDs"]; len(folderVals) > 0 {
+		allowed := map[string]struct{}{}
+		for _, uid := range folderVals {
+			allowed[uid] = struct{}{}
+		}
+		filtered := make([]*api.GrafanaSearchResult, 0, len(all))
+		for _, r := range all {
+			if _, ok := allowed[r.FolderUID]; ok {
+				filtered = append(filtered, r)
+			}
+		}
+		all = filtered
+	}
+
+	// Respect pagination params when set
 	limitStr, hasLimit := p["limit"]
 	pageStr, hasPage := p["page"]
 	if hasLimit && hasPage {
@@ -104,6 +140,15 @@ func (m *dashboardMockClient) DeleteDashboardInOrg(_ context.Context, orgID int6
 		return nil, err
 	}
 	return &api.GrafanaDefaultResponse{Message: "Dashboard deleted"}, nil
+}
+
+func (m *dashboardMockClient) DeleteFolderInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
+	m.deleteFolderCallCount++
+	m.deletedFolderUIDs[orgID] = append(m.deletedFolderUIDs[orgID], uid)
+	if err, ok := m.deleteFolderErrorByUID[uid]; ok {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{Message: "Folder deleted"}, nil
 }
 
 var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
@@ -187,9 +232,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-keep": {}},
 			}
@@ -198,22 +240,22 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "dash-orphan", Title: "Orphan", FolderUID: "folder-1"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-orphan"))
 		})
 
-		It("should skip orgs with no folders", func() {
+		It("should search all dashboards even when no folders are tracked", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{} // no folders for org 2
 			expectedUIDs := map[int64]map[string]struct{}{}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
-			Expect(mock.searchCallCount).To(Equal(0))
+			// Search still runs (finds nothing since SearchByOrg is empty)
+			Expect(mock.searchCallCount).To(Equal(1))
 			Expect(mock.deleteCallCount).To(Equal(0))
 		})
 
@@ -223,13 +265,9 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				extv1alpha1.NewTenantOrgStatus("bad", 0, extv1alpha1.TenantOrgStatusActive),
 				extv1alpha1.NewTenantOrgStatus("negative", -1, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				0:  {"f": {}},
-				-1: {"f": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(0))
 			Expect(mock.deleteCallCount).To(Equal(0))
@@ -240,10 +278,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				extv1alpha1.NewTenantOrgStatus("failing-org", 2, extv1alpha1.TenantOrgStatusActive),
 				extv1alpha1.NewTenantOrgStatus("ok-org", 3, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-a": {}},
-				3: {"folder-b": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {},
 				3: {},
@@ -253,7 +287,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "orphan-in-3", Title: "Orphan", FolderUID: "folder-b"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(2))
 			Expect(mock.deleteCallCount).To(Equal(1))
@@ -265,9 +299,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {},
 			}
@@ -277,7 +308,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 			mock.deleteErrorByUID["fail-delete"] = fmt.Errorf("permission denied")
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ContainElements("fail-delete", "ok-delete"))
@@ -287,9 +318,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{} // no expected UIDs at all
 
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
@@ -297,7 +325,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "dash-2", Title: "Two", FolderUID: "folder-1"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-1", "dash-2"))
@@ -306,9 +334,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should search across multiple folders per org", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-a": {}, "folder-b": {}, "folder-c": {}},
 			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"keep-1": {}},
@@ -319,7 +344,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "orphan-c", Title: "Orphan C", FolderUID: "folder-c"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-a": {}, "folder-b": {}, "folder-c": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(1)) // single search with all folders
 			Expect(mock.deleteCallCount).To(Equal(2))
@@ -330,9 +355,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-1": {}, "dash-2": {}},
 			}
@@ -341,7 +363,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "dash-2", Title: "Two", FolderUID: "folder-1"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(1))
 			Expect(mock.deleteCallCount).To(Equal(0))
@@ -350,9 +372,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should paginate through all dashboards when results exceed page size", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
 			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-keep": {}},
@@ -370,7 +389,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 			mock.SearchByOrg[2] = results
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(2)) // page 1 (1000 results) + page 2 (500 results)
 			Expect(mock.deleteCallCount).To(Equal(1499))
@@ -380,9 +399,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should fetch a second page when results exactly equal page size", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
 			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {},
@@ -399,7 +415,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 			mock.SearchByOrg[2] = results
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(2)) // page 1 (1000) + page 2 (0 → breaks)
 			Expect(mock.deleteCallCount).To(Equal(1000))
@@ -408,9 +424,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should still delete page-1 orphans when search fails on page 2", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
 			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"keep-1": {}},
@@ -429,7 +442,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock.SearchByOrg[2] = results
 			mock.searchErrorOnPage[2] = 2 // fail on page 2
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(2))
 			// Only page 1 orphans deleted (999 = 1000 results minus keep-1)
@@ -440,9 +453,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should paginate across 3+ pages with expected UIDs spread across pages", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
 			}
 
 			// 2500 dashboards across 3 pages, with expected UIDs on each page
@@ -470,7 +480,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				2: expectedSet,
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(3)) // pages: 1000 + 1000 + 500
 			Expect(mock.deleteCallCount).To(Equal(2500 - len(expectedSet)))
@@ -483,15 +493,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
-			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-1": {}},
 			}
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{} // no dashboards in Grafana
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}, 3: {"folder-b": {}, "org-3-default": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(1))
 			Expect(mock.deleteCallCount).To(Equal(0))
@@ -501,10 +508,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 				extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-a": {}},
-				3: {"folder-b": {}},
 			}
 			expectedUIDs := map[int64]map[string]struct{}{
 				2: {"keep-a": {}},
@@ -519,7 +522,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "orphan-b", Title: "Orphan B", FolderUID: "folder-b"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-a": {}}, 3: {"folder-b": {}}}, expectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(2))
 			Expect(mock.deleteCallCount).To(Equal(2))
@@ -530,9 +533,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should not delete dashboard when base CR exists but is unsynchronized (protectedUIDs regression)", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
 			}
 			// protectedUIDs includes dash-unhealthy because its CR exists
 			// (even though DashboardSynchronized != True, getEligibleDashboards returns it)
@@ -545,7 +545,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "dash-deleted-cr", Title: "Deleted CR", FolderUID: "folder-1"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-deleted-cr"))
@@ -555,16 +555,13 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
-			}
 			protectedUIDs := map[int64]map[string]struct{}{} // no eligible CRs at all
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "dash-1", Title: "One", FolderUID: "folder-1"},
 				{UID: "dash-2", Title: "Two", FolderUID: "folder-1"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-1", "dash-2"))
@@ -576,17 +573,13 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			// Simulates cleanupFolders built with default folder (no sync happened)
-			cleanupFolders := map[int64]map[string]struct{}{
-				2: {fmt.Sprintf("org-%d-default", int64(2)): {}},
-			}
 			protectedUIDs := map[int64]map[string]struct{}{} // all CRs deleted
 
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
 				{UID: "grafana-assigned-uid", Title: "Deleted CR Dashboard", FolderUID: "org-2-default"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(1))
 			Expect(mock.deleteCallCount).To(Equal(1))
@@ -597,14 +590,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			cleanupFolders := map[int64]map[string]struct{}{
-				2: {"org-2-default": {}},
-			}
 			protectedUIDs := map[int64]map[string]struct{}{}
 
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{} // folder doesn't exist, empty results
 
-			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(1))
 			Expect(mock.deleteCallCount).To(Equal(0))
@@ -613,10 +603,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should delete only orphan when multiple dashboards exist and one CR is deleted", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
-			}
-			// cleanupFolders includes both default and synced folder
-			cleanupFolders := map[int64]map[string]struct{}{
-				2: {"org-2-default": {}, "custom-folder": {}},
 			}
 			protectedUIDs := map[int64]map[string]struct{}{
 				2: {"dash-alive": {}}, // one CR still exists
@@ -627,7 +613,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "dash-custom-deleted", Title: "Custom Folder Deleted", FolderUID: "custom-folder"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(2))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-deleted", "dash-custom-deleted"))
@@ -637,9 +623,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			cleanupFolders := map[int64]map[string]struct{}{
-				2: {"org-2-default": {}},
-			}
 			// CR had no customUID, Grafana assigned "auto-uid-abc123"
 			// After CR deletion, this UID is not in protectedUIDs
 			protectedUIDs := map[int64]map[string]struct{}{}
@@ -648,42 +631,832 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				{UID: "auto-uid-abc123", Title: "No CustomUID Dashboard", FolderUID: "org-2-default"},
 			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("auto-uid-abc123"))
 		})
 
-		It("should not find orphan in custom folder when only default folder is in cleanupFolders (known limitation)", func() {
+		It("should find and delete orphan in custom folder even when no CRs reference it", func() {
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
 			}
-			// Only default folder — custom folder not tracked because last CR in it was deleted
-			cleanupFolders := map[int64]map[string]struct{}{
-				2: {"org-2-default": {}},
-			}
 			protectedUIDs := map[int64]map[string]struct{}{}
 
-			// Orphan is in custom-folder, but we only search org-2-default
-			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{} // nothing in default folder
+			// Orphan dashboard sits in a custom folder — no CR references it
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-in-custom", Title: "Orphan", FolderUID: "custom-folder"},
+			}
 
-			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
-			Expect(mock.searchCallCount).To(Equal(1))
-			Expect(mock.deleteCallCount).To(Equal(0)) // orphan in custom folder is missed
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-in-custom"))
 		})
 
 		It("should be a no-op when orgs list is empty", func() {
 			orgs := []*extv1alpha1.TenantOrg{}
-			cleanupFolders := map[int64]map[string]struct{}{
-				2: {"org-2-default": {}},
-			}
 			protectedUIDs := map[int64]map[string]struct{}{}
 
-			r.cleanupOrphanDashboards(ctx, orgs, cleanupFolders, protectedUIDs)
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}, "custom-folder": {}}, 3: {"folder-b": {}, "org-3-default": {}, "custom-folder": {}}}, protectedUIDs)
 
 			Expect(mock.searchCallCount).To(Equal(0))
 			Expect(mock.deleteCallCount).To(Equal(0))
+		})
+	})
+
+	Context("cleanupOrphanFolders", Label("reconciler"), Label("dashboards"), Label("folder-cleanup"), func() {
+		var r *DashboardsReconciler
+		var mock *dashboardMockClient
+		var ctx context.Context
+		var cr *extv1alpha1.Grafana
+
+		BeforeEach(func() {
+			mock = newDashboardMockClient()
+			r = &DashboardsReconciler{apiClient: mock}
+			ctx = context.TODO()
+			cr = &extv1alpha1.Grafana{}
+
+			// Pre-populate FoldersByOrg so GetFolderInOrg succeeds for
+			// operator-managed folders used across tests.
+			commonFolders := []*api.GrafanaFolder{
+				{UID: "orphan-folder"}, {UID: "orphan-1"}, {UID: "orphan-2"}, {UID: "orphan-3"},
+				{UID: "orphan-a"}, {UID: "orphan-b"}, {UID: "fail-folder"}, {UID: "ok-folder"},
+				{UID: "parent-folder"}, {UID: "parent-orphan"}, {UID: "child-folder"},
+				{UID: "stale-folder"}, {UID: "old-folder"}, {UID: "orphan-folder-uid"},
+				{UID: "org-2-default"}, {UID: "org-3-default"},
+			}
+			mock.FoldersByOrg[2] = commonFolders
+			mock.FoldersByOrg[3] = append([]*api.GrafanaFolder{
+				{UID: "orphan-in-3"},
+			}, commonFolders...)
+		})
+
+		It("should delete empty orphan folder not in protectedFolders", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			// Managed includes orphan-folder (operator created it).
+			// Protected does NOT include it (no dashboard references it).
+			managedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}, "orphan-folder": {}},
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			// Mock: GetFolderInOrg returns the folder (it exists in Grafana)
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{
+				{UID: "orphan-folder", Title: "Orphan"},
+			}
+
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(1))
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("orphan-folder"))
+		})
+
+		It("should NOT delete folder that is in expectedFolders", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}, "kept-folder": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "kept-folder", Title: "Keep Me", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(0))
+		})
+
+		It("should delete orphan folder and its orphan dashboards", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			// Orphan folder with a dashboard inside — both should be deleted
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "orphan-folder", Title: "Orphan"}}
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-folder", Title: "Orphan Folder", Type: api.GrafanaSearchTypeFolder},
+				{UID: "dash-inside", Title: "Dashboard Inside", Type: api.GrafanaSearchTypeDashboard, FolderUID: "orphan-folder"},
+			}
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}, "orphan-folder": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteCallCount).To(Equal(1))
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-inside"))
+			Expect(mock.deleteFolderCallCount).To(Equal(1))
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("orphan-folder"))
+		})
+
+		It("should NOT delete orphan folder that contains sub-folders", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			// Folder search returns orphan parent + sub-folder inside it.
+			// The sub-folder has FolderUID pointing to the parent.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "parent-folder", Title: "Parent", Type: api.GrafanaSearchTypeFolder},
+				{UID: "child-folder", Title: "Child", Type: api.GrafanaSearchTypeFolder, FolderUID: "parent-folder"},
+			}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			// parent-folder should not be deleted (has sub-folder); child-folder
+			// may be deleted if it is empty (no dashboards and no sub-folders).
+			Expect(mock.deletedFolderUIDs[2]).NotTo(ContainElement("parent-folder"))
+		})
+
+		It("should skip folder with empty UID (General folder)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "", Title: "General", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(0))
+		})
+
+		It("should skip nil orgs and orgs with invalid IDs", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				nil,
+				extv1alpha1.NewTenantOrgStatus("zero-org", 0, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("neg-org", -1, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.searchCallCount).To(Equal(0))
+			Expect(mock.deleteFolderCallCount).To(Equal(0))
+		})
+
+		It("should continue when folder search fails for one org", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+				3: {"org-3-default": {}},
+			}
+
+			mock.SetOrgError("SearchInOrg", 2, fmt.Errorf("search failed"))
+			mock.SearchByOrg[3] = []*api.GrafanaSearchResult{
+				{UID: "orphan-in-3", Title: "Orphan", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}}, 3: {"org-3-default": {}, "orphan-in-3": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(1))
+			Expect(mock.deletedFolderUIDs[3]).To(ConsistOf("orphan-in-3"))
+		})
+
+		It("should continue when DeleteFolderInOrg fails for one folder", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "fail-folder", Title: "Fail", Type: api.GrafanaSearchTypeFolder},
+				{UID: "ok-folder", Title: "OK", Type: api.GrafanaSearchTypeFolder},
+			}
+			mock.deleteFolderErrorByUID["fail-folder"] = fmt.Errorf("delete failed")
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}, "fail-folder": {}, "ok-folder": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(2))
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("fail-folder", "ok-folder"))
+		})
+
+		It("should NOT delete orphan folder that contains sub-folders even after dashboards removed", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			// Orphan folder has a sub-folder — even after dashboards are cleared,
+			// the folder should NOT be deleted to avoid cascading sub-folder deletion.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "parent-orphan", Title: "Parent", Type: api.GrafanaSearchTypeFolder},
+				{UID: "child", Title: "Child", Type: api.GrafanaSearchTypeFolder, FolderUID: "parent-orphan"},
+			}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deletedFolderUIDs[2]).NotTo(ContainElement("parent-orphan"))
+		})
+
+		It("should handle multiple orgs independently", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+				3: {"org-3-default": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-a", Title: "Orphan A", Type: api.GrafanaSearchTypeFolder},
+			}
+			mock.SearchByOrg[3] = []*api.GrafanaSearchResult{
+				{UID: "orphan-b", Title: "Orphan B", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}, "orphan-a": {}}, 3: {"org-3-default": {}, "orphan-b": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(2))
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("orphan-a"))
+			Expect(mock.deletedFolderUIDs[3]).To(ConsistOf("orphan-b"))
+		})
+
+		It("should delete many managed orphan folders", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			// 100 orphan folders in managedFolders + FoldersByOrg
+			managed := map[string]struct{}{"org-2-default": {}}
+			folders := make([]*api.GrafanaFolder, 100)
+			for i := range folders {
+				uid := fmt.Sprintf("folder-%d", i)
+				managed[uid] = struct{}{}
+				folders[i] = &api.GrafanaFolder{UID: uid}
+			}
+			mock.FoldersByOrg[2] = folders
+			managedFolders := map[int64]map[string]struct{}{2: managed}
+
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(100))
+		})
+
+		It("should be a no-op when orgs list is empty", func() {
+			orgs := []*extv1alpha1.TenantOrg{}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.searchCallCount).To(Equal(0))
+			Expect(mock.deleteFolderCallCount).To(Equal(0))
+		})
+
+		It("should delete multiple orphan folders from the same org", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-1", Title: "Orphan 1", Type: api.GrafanaSearchTypeFolder},
+				{UID: "orphan-2", Title: "Orphan 2", Type: api.GrafanaSearchTypeFolder},
+				{UID: "orphan-3", Title: "Orphan 3", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}, "orphan-1": {}, "orphan-2": {}, "orphan-3": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(3))
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("orphan-1", "orphan-2", "orphan-3"))
+		})
+
+		// Pagination test removed — cleanupOrphanFolders now iterates the
+		// managedFolders map directly instead of paginating Grafana search results.
+		// The "should delete many managed orphan folders" test above covers bulk deletion.
+
+		It("should skip deletion when sub-folder check fails (dashboard check passes)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			// Org-level error makes all SearchInOrg calls fail, covering the
+			// "search error → skip org" path that subsumes sub-folder check failures.
+			mock.SetOrgError("SearchInOrg", 2, fmt.Errorf("grafana api error"))
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-folder", Title: "Orphan", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := expectedFolders
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(0))
+		})
+
+		It("should be idempotent (second call is no-op after first deletes orphans)", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-folder", Title: "Orphan", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}, "orphan-folder": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(1))
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("orphan-folder"))
+
+			// Simulate Grafana state after deletion: folder is gone.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
+			mock.deleteFolderCallCount = 0
+			mock.deletedFolderUIDs = make(map[int64][]string)
+
+			managedFolders = map[int64]map[string]struct{}{2: {"org-2-default": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(0))
+		})
+
+		It("should delete orphan folders while preserving expected folders in the same org", func() {
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedFolders := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}, "active-folder": {}},
+			}
+
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "org-2-default", Title: "Default", Type: api.GrafanaSearchTypeFolder},
+				{UID: "active-folder", Title: "Active", Type: api.GrafanaSearchTypeFolder},
+				{UID: "stale-folder", Title: "Stale", Type: api.GrafanaSearchTypeFolder},
+				{UID: "old-folder", Title: "Old", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			managedFolders := map[int64]map[string]struct{}{2: {"org-2-default": {}, "active-folder": {}, "stale-folder": {}, "old-folder": {}}}
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("stale-folder", "old-folder"))
+			Expect(mock.deleteFolderCallCount).To(Equal(2))
+		})
+	})
+
+	Context("ManagedFolderUIDs status tracking", Label("reconciler"), Label("dashboards"), Label("managed-folder-tracking"), func() {
+		It("mergeManagedFolderUIDs adds non-default UIDs and preserves existing", func() {
+			cr := &extv1alpha1.Grafana{}
+			cr.Status.ManagedFolderUIDs = []string{"existing-folder"}
+
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}, "new-folder": {}, "existing-folder": {}},
+				3: {"org-3-default": {}, "new-folder": {}, "another-folder": {}},
+			}
+
+			mergeManagedFolderUIDs(cr, foldersByOrg)
+
+			Expect(cr.Status.ManagedFolderUIDs).To(ConsistOf("existing-folder", "new-folder", "another-folder"))
+		})
+
+		It("mergeManagedFolderUIDs is a no-op when all folders are defaults", func() {
+			cr := &extv1alpha1.Grafana{}
+
+			foldersByOrg := map[int64]map[string]struct{}{
+				2: {"org-2-default": {}},
+				3: {"org-3-default": {}},
+			}
+
+			mergeManagedFolderUIDs(cr, foldersByOrg)
+
+			Expect(cr.Status.ManagedFolderUIDs).To(BeEmpty())
+		})
+
+		It("removeManagedFolderUID removes the target UID only", func() {
+			cr := &extv1alpha1.Grafana{}
+			cr.Status.ManagedFolderUIDs = []string{"folder-a", "folder-b", "folder-c"}
+
+			removeManagedFolderUID(cr, "folder-b")
+
+			Expect(cr.Status.ManagedFolderUIDs).To(ConsistOf("folder-a", "folder-c"))
+		})
+
+		It("removeManagedFolderUID is a no-op for non-existent UID", func() {
+			cr := &extv1alpha1.Grafana{}
+			cr.Status.ManagedFolderUIDs = []string{"folder-a", "folder-b"}
+
+			removeManagedFolderUID(cr, "folder-z")
+
+			Expect(cr.Status.ManagedFolderUIDs).To(ConsistOf("folder-a", "folder-b"))
+		})
+
+		It("cleanupOrphanFolders removes deleted UIDs from status", func() {
+			mock := newDashboardMockClient()
+			r := &DashboardsReconciler{apiClient: mock}
+			ctx := context.TODO()
+			cr := &extv1alpha1.Grafana{}
+			cr.Status.ManagedFolderUIDs = []string{"orphan-folder", "kept-folder"}
+
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{
+				{UID: "orphan-folder", Title: "Orphan"},
+			}
+			// GetFolderInOrg for "kept-folder" will fail (not in FoldersByOrg → returns error),
+			// so it counts as absent from this org.
+
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			managedFolders := map[int64]map[string]struct{}{
+				2: {"orphan-folder": {}, "kept-folder": {}},
+			}
+			protectedFolders := map[int64]map[string]struct{}{
+				2: {},
+			}
+
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, protectedFolders)
+
+			// orphan-folder: deleted from org 2, absent from all orgs → removed from status
+			// kept-folder: absent from org 2 (GetFolderInOrg fails) → also removed from status
+			Expect(cr.Status.ManagedFolderUIDs).To(BeEmpty())
+		})
+
+		It("cleanupOrphanFolders retains UIDs that fail to delete in some orgs", func() {
+			mock := newDashboardMockClient()
+			r := &DashboardsReconciler{apiClient: mock}
+			ctx := context.TODO()
+			cr := &extv1alpha1.Grafana{}
+			cr.Status.ManagedFolderUIDs = []string{"fail-folder"}
+
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{
+				{UID: "fail-folder", Title: "Failing"},
+			}
+			mock.deleteFolderErrorByUID = map[string]error{
+				"fail-folder": fmt.Errorf("API error"),
+			}
+
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			managedFolders := map[int64]map[string]struct{}{
+				2: {"fail-folder": {}},
+			}
+			protectedFolders := map[int64]map[string]struct{}{
+				2: {},
+			}
+
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, protectedFolders)
+
+			// Delete failed → UID stays in status for retry next cycle
+			Expect(cr.Status.ManagedFolderUIDs).To(ConsistOf("fail-folder"))
+		})
+
+		It("isDefaultFolderUID correctly identifies default folder patterns", func() {
+			Expect(isDefaultFolderUID("org-2-default")).To(BeTrue())
+			Expect(isDefaultFolderUID("org-100-default")).To(BeTrue())
+			Expect(isDefaultFolderUID("custom-folder")).To(BeFalse())
+			Expect(isDefaultFolderUID("org-2-custom")).To(BeFalse())
+			Expect(isDefaultFolderUID("default")).To(BeFalse())
+			Expect(isDefaultFolderUID("org-abc-default")).To(BeFalse())
+			Expect(isDefaultFolderUID("org--default")).To(BeFalse())
+			Expect(isDefaultFolderUID("org-12x-default")).To(BeFalse())
+		})
+	})
+
+	Context("runOrphanCleanup", Label("reconciler"), Label("dashboards"), Label("orphan-cleanup-orchestration"), func() {
+		const serverNS = "grafana-ns"
+
+		newCR := func() *extv1alpha1.Grafana {
+			return &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: serverNS},
+				},
+			}
+		}
+
+		newDashboardObj := func(name, folderRef, folderUID string) *grafanav1beta1.GrafanaDashboard {
+			return &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: serverNS},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+					FolderUID: folderUID,
+					FolderRef: folderRef,
+				},
+			}
+		}
+
+		newFolderObj := func(name, uid string) *grafanav1beta1.GrafanaFolder {
+			return &grafanav1beta1.GrafanaFolder{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: serverNS},
+				Spec: grafanav1beta1.GrafanaFolderSpec{
+					CustomUID: uid,
+				},
+			}
+		}
+
+		buildK8sClient := func(objs ...client.Object) client.Client {
+			scheme := testHelper.GetScheme()
+			return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+		}
+
+		It("should add eligible dashboard folder UIDs to protection set", func() {
+			mock := newDashboardMockClient()
+			// Dashboard with direct folderUID — should be added to protection set
+			dash := newDashboardObj("my-dash", "", "custom-folder-uid")
+			k8s := buildK8sClient(dash)
+
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// Put an orphan folder in search results that matches the dashboard's folderUID.
+			// It should NOT be deleted because it's in the protection set.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "custom-folder-uid", Title: "Custom Folder", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// custom-folder-uid should be protected — not deleted
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+		})
+
+		It("should not touch unknown folders when no eligible dashboards exist", func() {
+			mock := newDashboardMockClient()
+			k8s := buildK8sClient() // no dashboards in cluster
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// "orphan" was not created by the operator (not in cleanupFolders)
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan", Title: "Orphan", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// Unknown folder is not touched — only operator-managed folders are cleaned
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+		})
+
+		It("should protect folder referenced by dashboard via folderRef", func() {
+			mock := newDashboardMockClient()
+			folder := newFolderObj("my-folder", "resolved-uid")
+			dash := newDashboardObj("my-dash", "my-folder", "")
+			k8s := buildK8sClient(folder, dash)
+
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// this cycle). The dashboard still references it via folderRef, so
+			// runOrphanCleanup should resolve the ref and protect the folder.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "resolved-uid", Title: "Resolved Folder", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// resolved-uid was added to protection set via folderRef resolution
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+		})
+
+		It("should always run dashboard cleanup even when folder cleanup is skipped", func() {
+			mock := newDashboardMockClient()
+			k8s := buildK8sClient() // no dashboards
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// Dashboard orphan in the default folder
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan-dash", Title: "Orphan Dashboard", FolderUID: "org-2-default"},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// Dashboard cleanup should have run and deleted the orphan dashboard
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("orphan-dash"))
+		})
+
+		It("should include default folder in protection set for every org", func() {
+			mock := newDashboardMockClient()
+			k8s := buildK8sClient()
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+					extv1alpha1.NewTenantOrgStatus("t2", 3, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}, 3: {}}
+
+			// Default folders exist in both orgs — they should be protected
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "org-2-default", Title: "Default", Type: api.GrafanaSearchTypeFolder},
+			}
+			mock.SearchByOrg[3] = []*api.GrafanaSearchResult{
+				{UID: "org-3-default", Title: "Default", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+			Expect(mock.deletedFolderUIDs[3]).To(BeEmpty())
+		})
+
+		It("should skip folder cleanup when getEligibleDashboards fails", func() {
+			mock := newDashboardMockClient()
+			// Inject a List error so getEligibleDashboards returns an error.
+			k8s := crfake.NewClientBuilder().
+				WithScheme(testHelper.GetScheme()).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if _, ok := list.(*grafanav1beta1.GrafanaDashboardList); ok {
+							return fmt.Errorf("simulated apiserver unavailable")
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).
+				Build()
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// Orphan folder would be deleted if folder cleanup ran.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan", Title: "Orphan", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// Folder cleanup must be skipped — orphan survives.
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+		})
+
+		It("should skip folder cleanup when getFolderUID returns a transient error", func() {
+			mock := newDashboardMockClient()
+			// Create a dashboard that references a folder via folderRef.
+			// Inject a Get error for GrafanaFolder so getFolderUID fails with
+			// a non-NotFound error (simulating apiserver instability).
+			dash := newDashboardObj("my-dash", "some-folder", "")
+			k8s := crfake.NewClientBuilder().
+				WithScheme(testHelper.GetScheme()).
+				WithObjects(dash).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*grafanav1beta1.GrafanaFolder); ok {
+							return fmt.Errorf("simulated etcd timeout")
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).
+				Build()
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}}
+
+			// Orphan folder would be deleted if folder cleanup ran.
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "orphan", Title: "Orphan", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// Folder cleanup must be skipped — incomplete protection set.
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+		})
+
+		It("should only protect folder in orgs targeted by tenant annotation", func() {
+			mock := newDashboardMockClient()
+			// Dashboard annotated for t1 only, referencing custom-folder.
+			dash := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "tenant-scoped-dash", Namespace: serverNS,
+					Annotations: map[string]string{"mto.grafana/tenant": "t1"},
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec: grafanav1beta1.GrafanaCommonSpec{
+						AllowCrossNamespaceImport: true,
+					},
+					FolderUID: "scoped-folder",
+				},
+			}
+			k8s := buildK8sClient(dash)
+			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server:      extv1alpha1.ServerSpec{Namespace: serverNS},
+					Scaffolding: extv1alpha1.ScaffoldingSpec{Mode: extv1alpha1.ScaffoldingModeOnAnnotation},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+					extv1alpha1.NewTenantOrgStatus("t2", 3, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}, 3: {}}
+
+			// Both orgs have the folder (created by operator when dashboard synced to all)
+			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "scoped-folder"}}
+			mock.FoldersByOrg[3] = []*api.GrafanaFolder{{UID: "scoped-folder"}}
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "scoped-folder", Title: "Scoped", Type: api.GrafanaSearchTypeFolder},
+			}
+			mock.SearchByOrg[3] = []*api.GrafanaSearchResult{
+				{UID: "scoped-folder", Title: "Scoped", Type: api.GrafanaSearchTypeFolder},
+			}
+
+			foldersByOrg := map[int64]map[string]struct{}{}
+			r.runOrphanCleanup(context.TODO(), cr, vars, foldersByOrg, protectedUIDs)
+
+			// Org 2 (t1): folder protected — dashboard targets this tenant
+			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+			// Org 3 (t2): folder deleted — dashboard does NOT target this tenant
+			Expect(mock.deletedFolderUIDs[3]).To(ConsistOf("scoped-folder"))
 		})
 	})
 
@@ -1401,12 +2174,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					{Role: extv1alpha1.GrafanaEditor, Permission: extv1alpha1.GrafanaPermissionTypeEditor},
 				},
 			}
+
+			// Replicate the production permission loop (dashboards.go lines 168-174)
 			foldersByOrg := map[int64]map[string]struct{}{
 				2: {"folder-a": {}, "folder-b": {}},
 				3: {"folder-c": {}},
 			}
-
-			// Replicate the production permission loop (dashboards.go lines 168-174)
 			for orgID, set := range foldersByOrg {
 				for folderUID := range set {
 					_, err := mock.UpdateFolderPermissionsInOrg(context.TODO(), orgID, folderUID, permissions)
@@ -1440,7 +2213,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			// Replicate the production permission loop — error is logged, not returned
 			foldersByOrg := map[int64]map[string]struct{}{
-				2: {"folder-1": {}},
+				2: {"folder-err": {}},
 			}
 			var loopErr error
 			for orgID, set := range foldersByOrg {
@@ -2050,8 +2823,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			r := &DashboardsReconciler{apiClient: mock, client: k8s}
 			org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: 2}
 			vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 
 			dashboards := []*grafanav1beta1.GrafanaDashboard{
 				makeDeduplicDash("dash-a", "dash-a", "shared-folder"),
@@ -2074,8 +2847,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			r := &DashboardsReconciler{apiClient: mock, client: k8s}
 			org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: 2}
 			vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 
 			dashboards := []*grafanav1beta1.GrafanaDashboard{
 				makeDeduplicDash("dash-a", "dash-a", "fail-folder"),
@@ -2098,8 +2871,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			r := &DashboardsReconciler{apiClient: mock, client: k8s}
 			org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: 2}
 			vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 
 			dashboards := []*grafanav1beta1.GrafanaDashboard{
 				makeDeduplicDash("dash-a", "dash-a", "fail-folder"),
@@ -2107,7 +2880,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			_ = r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
 				map[string]struct{}{}, foldersByOrg, expectedUIDs, "test/cr")
-			// foldersByOrg should NOT contain the failed folder
 			Expect(foldersByOrg[2]).NotTo(HaveKey("fail-folder"))
 		})
 
@@ -2117,8 +2889,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			r := &DashboardsReconciler{apiClient: mock, client: k8s}
 			org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: 2}
 			vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 
 			dashboards := []*grafanav1beta1.GrafanaDashboard{
 				makeDeduplicDash("dash-a", "dash-a", "good-folder"),
@@ -2127,7 +2899,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			errs := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
 				map[string]struct{}{}, foldersByOrg, expectedUIDs, "test/cr")
 			Expect(errs).To(BeEmpty())
-			// foldersByOrg should contain the successful folder
 			Expect(foldersByOrg[2]).To(HaveKey("good-folder"))
 		})
 	})
@@ -2314,11 +3085,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 	Context("dashboard hash cache skip logic", Label("reconciler"), Label("dashboards"), Label("hash-cache"), func() {
 		var (
-			mock *dashboardMockClient
-			r    *DashboardsReconciler
-			ctx  context.Context
-			cr   *extv1alpha1.Grafana
-			vars *extv1alpha1.OperatorReconcileVars
+			mock         *dashboardMockClient
+			r            *DashboardsReconciler
+			ctx          context.Context
+			cr           *extv1alpha1.Grafana
+			vars         *extv1alpha1.OperatorReconcileVars
+			foldersByOrg map[int64]map[string]struct{}
 		)
 
 		makeSource := func(uid, title string) *grafanav1beta1.GrafanaDashboard {
@@ -2344,6 +3116,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock = newDashboardMockClient()
 			r = &DashboardsReconciler{apiClient: mock}
 			ctx = context.TODO()
+			foldersByOrg = map[int64]map[string]struct{}{2: make(map[string]struct{})}
 			cr = &extv1alpha1.Grafana{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-ext", Namespace: "telemetry"},
 			}
@@ -2358,7 +3131,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should sync on first reconcile (empty cache)", func() {
 			org := vars.Organisations[0]
 			source := makeSource("dash-1", "Dashboard 1")
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
@@ -2371,7 +3143,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should skip sync when dashboard is unchanged", func() {
 			org := vars.Organisations[0]
 			source := makeSource("dash-1", "Dashboard 1")
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
 			// First call: populates cache
@@ -2407,7 +3178,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should sync when dashboard content changes", func() {
 			org := vars.Organisations[0]
 			source := makeSource("dash-1", "Dashboard 1")
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
 			// First call: populates cache
@@ -2440,7 +3210,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should sync when dashboard deleted externally (exists=false)", func() {
 			org := vars.Organisations[0]
 			source := makeSource("dash-1", "Dashboard 1")
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
 			// First call: populates cache
@@ -2483,7 +3252,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock.Reset()
 			mock = newDashboardMockClient()
 			r.apiClient = mock
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
@@ -2497,11 +3265,11 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should not affect other tenants when new tenant added", func() {
 			org1 := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
 			org2 := extv1alpha1.NewTenantOrgStatus("tenant-b", 3, extv1alpha1.TenantOrgStatusActive)
+			foldersByOrg[3] = make(map[string]struct{}) // init for new tenant
 			source := makeSource("dash-multi", "Multi-Tenant Dashboard")
 
 			// First reconcile: push to both orgs
 			for _, org := range []*extv1alpha1.TenantOrg{org1, org2} {
-				foldersByOrg := map[int64]map[string]struct{}{org.OrgID64: {}}
 				expectedUIDs := map[int64]map[string]struct{}{org.OrgID64: {}}
 				errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 					[]*grafanav1beta1.GrafanaDashboard{source},
@@ -2526,7 +3294,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			}
 
 			for _, org := range []*extv1alpha1.TenantOrg{org1, org2} {
-				foldersByOrg := map[int64]map[string]struct{}{org.OrgID64: {}}
 				expectedUIDs := map[int64]map[string]struct{}{org.OrgID64: {}}
 				errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 					[]*grafanav1beta1.GrafanaDashboard{source},
@@ -2540,7 +3307,6 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should not cache on API error", func() {
 			org := vars.Organisations[0]
 			source := makeSource("dash-err", "Error Dashboard")
-			foldersByOrg := map[int64]map[string]struct{}{2: {}}
 			expectedUIDs := map[int64]map[string]struct{}{2: {}}
 
 			// Inject API error

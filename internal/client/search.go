@@ -3,7 +3,6 @@ package client
 import (
 	"net/url"
 	"strconv"
-	"strings"
 )
 
 type GrafanaSearchType string
@@ -13,57 +12,70 @@ const (
 	GrafanaSearchTypeDashboard GrafanaSearchType = "dash-db"
 )
 
+// GrafanaSearchParams builds query parameters for the Grafana search API.
 type GrafanaSearchParams struct {
-	params map[string]string
+	params url.Values
 }
 
 func NewGrafanaSearchParams() *GrafanaSearchParams {
 	return &GrafanaSearchParams{
-		params: make(map[string]string),
+		params: url.Values{},
 	}
 }
 
-func (s *GrafanaSearchParams) withParam(key, value string) *GrafanaSearchParams {
-	s.params[key] = value
+func (s *GrafanaSearchParams) setParam(key, value string) *GrafanaSearchParams {
+	s.params.Set(key, value)
 	return s
 }
 
 // Search Query
 func (s *GrafanaSearchParams) WithQuery(value string) *GrafanaSearchParams {
-	return s.withParam("query", value)
+	return s.setParam("query", value)
 }
 
 // List of tags to search for
 func (s *GrafanaSearchParams) WithTag(value string) *GrafanaSearchParams {
-	return s.withParam("tag", value)
+	return s.setParam("tag", value)
 }
 
 // Type to search for, GrafanaDashboardTypeFolder (dash-folder) or GrafanaDashboardTypeDB (dash-db)
 func (s *GrafanaSearchParams) WithType(value GrafanaSearchType) *GrafanaSearchParams {
-	return s.withParam("type", string(value))
+	return s.setParam("type", string(value))
 }
 
 // List of dashboard id’s to search for
 func (s *GrafanaSearchParams) WithDashboardIds(values ...string) *GrafanaSearchParams {
-	return s.withParam("dashboardIds", strings.Join(values, ","))
+	s.params.Del("dashboardIds")
+	for _, v := range values {
+		s.params.Add("dashboardIds", v)
+	}
+	return s
 }
 
 // List of dashboard uid’s to search for
 func (s *GrafanaSearchParams) WithDashboardUIDs(values ...string) *GrafanaSearchParams {
-	return s.withParam("dashboardUIDs", strings.Join(values, ","))
+	s.params.Del("dashboardUIDs")
+	for _, v := range values {
+		s.params.Add("dashboardUIDs", v)
+	}
+	return s
 }
 
-// List of folder UIDs to search in
+// WithFolderUIDs sets the folder UIDs to search in.
 func (s *GrafanaSearchParams) WithFolderUIDs(values ...string) *GrafanaSearchParams {
-	return s.withParam("folderUIDs", strings.Join(values, ","))
+	s.params.Del("folderUIDs")
+	for _, v := range values {
+		s.params.Add("folderUIDs", v)
+	}
+	return s
 }
 
 // Flag indicating if only starred Dashboards should be returned
 func (s *GrafanaSearchParams) WithStarred(value bool) *GrafanaSearchParams {
 	if value {
-		return s.withParam("starred", "true")
+		return s.setParam("starred", "true")
 	}
-	return s.withParam("starred", "false")
+	return s.setParam("starred", "false")
 }
 
 // Limit the number of returned results (max is 5000; default is 1000)
@@ -74,7 +86,7 @@ func (s *GrafanaSearchParams) WithLimit(value int) *GrafanaSearchParams {
 	if value < 1 {
 		value = 1
 	}
-	return s.withParam("limit", strconv.Itoa(value))
+	return s.setParam("limit", strconv.Itoa(value))
 }
 
 // Use this parameter to access hits beyond limit.
@@ -85,19 +97,26 @@ func (s *GrafanaSearchParams) WithPage(value int) *GrafanaSearchParams {
 	if value < 1 {
 		value = 1
 	}
-	return s.withParam("page", strconv.Itoa(value))
+	return s.setParam("page", strconv.Itoa(value))
 }
 
-// Return parameters as map
-func (s *GrafanaSearchParams) ToMap() map[string]string {
+// Values returns the underlying multi-valued parameters.
+func (s *GrafanaSearchParams) Values() url.Values {
 	return s.params
 }
 
-// Return parameters as query string
-func (s *GrafanaSearchParams) ToQueryString() string {
-	q := url.Values{}
-	for k, v := range s.params {
-		q.Add(k, v)
+// ToMap returns a flat map of parameters (first value per key).
+func (s *GrafanaSearchParams) ToMap() map[string]string {
+	m := make(map[string]string, len(s.params))
+	for k, vals := range s.params {
+		if len(vals) > 0 {
+			m[k] = vals[0]
+		}
 	}
-	return q.Encode()
+	return m
+}
+
+// ToQueryString encodes all parameters for use in a URL.
+func (s *GrafanaSearchParams) ToQueryString() string {
+	return s.params.Encode()
 }

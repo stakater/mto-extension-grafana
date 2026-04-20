@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/spyzhov/ajson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -172,25 +173,9 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		}
 	}
 
-	// Orphan cleanup: remove dashboards in operator-managed folders that no longer match a CR.
-	// Uses protectedUIDs (built from all eligible CRs) instead of expectedUIDs
-	// to avoid deleting dashboards whose base CR is temporarily unhealthy.
-	// Build cleanupFolders by merging synced folders with default folders so that
-	// cleanup still runs when all dashboard CRs have been deleted (foldersByOrg empty).
+	mergeManagedFolderUIDs(cr, foldersByOrg)
 	if protectedErr == nil {
-		cleanupFolders := make(map[int64]map[string]struct{})
-		for _, org := range vars.Organisations {
-			if org == nil || org.OrgID64 <= 0 {
-				continue
-			}
-			cleanupFolders[org.OrgID64] = map[string]struct{}{
-				fmt.Sprintf("org-%d-default", org.OrgID64): {},
-			}
-			for uid := range foldersByOrg[org.OrgID64] {
-				cleanupFolders[org.OrgID64][uid] = struct{}{}
-			}
-		}
-		r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
+		r.runOrphanCleanup(ctx, cr, vars, foldersByOrg, protectedUIDs)
 	}
 
 	cleanupDashboardHashCache(crKey, expectedUIDs)
@@ -517,6 +502,53 @@ func cleanupDashboardHashCache(crKey string, expectedUIDs map[int64]map[string]s
 		}
 		if _, ok := validKeys[key]; !ok {
 			delete(dashboardHashCache, key)
+		}
+	}
+}
+
+// isDefaultFolderUID returns true if the folder UID matches the operator's
+// auto-generated default folder pattern (org-N-default) where N is numeric.
+func isDefaultFolderUID(uid string) bool {
+	if !strings.HasPrefix(uid, "org-") || !strings.HasSuffix(uid, "-default") {
+		return false
+	}
+	mid := uid[4 : len(uid)-8] // strip "org-" and "-default"
+	if mid == "" {
+		return false
+	}
+	for _, c := range mid {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeManagedFolderUIDs adds non-default folder UIDs into cr.Status.ManagedFolderUIDs.
+func mergeManagedFolderUIDs(cr *extv1alpha1.Grafana, foldersByOrg map[int64]map[string]struct{}) {
+	existing := make(map[string]struct{}, len(cr.Status.ManagedFolderUIDs))
+	for _, uid := range cr.Status.ManagedFolderUIDs {
+		existing[uid] = struct{}{}
+	}
+	for _, folders := range foldersByOrg {
+		for uid := range folders {
+			if isDefaultFolderUID(uid) {
+				continue
+			}
+			if _, ok := existing[uid]; !ok {
+				existing[uid] = struct{}{}
+				cr.Status.ManagedFolderUIDs = append(cr.Status.ManagedFolderUIDs, uid)
+			}
+		}
+	}
+}
+
+// removeManagedFolderUID removes a single folder UID from cr.Status.ManagedFolderUIDs.
+func removeManagedFolderUID(cr *extv1alpha1.Grafana, uid string) {
+	for i, existing := range cr.Status.ManagedFolderUIDs {
+		if existing == uid {
+			cr.Status.ManagedFolderUIDs = append(cr.Status.ManagedFolderUIDs[:i], cr.Status.ManagedFolderUIDs[i+1:]...)
+			return
 		}
 	}
 }
@@ -855,12 +887,74 @@ func detectDuplicateDashboards(ctx context.Context, dashboards []*grafanav1beta1
 	return skippedCRs
 }
 
-// cleanupOrphanDashboards removes dashboards from operator-managed folders that
-// no longer correspond to any GrafanaDashboard CR. It iterates over all orgs so
-// that orgs where every CR was removed still get cleaned up.
+// runOrphanCleanup builds the expected-folder set, runs dashboard orphan
+// cleanup, then runs folder orphan cleanup.
+func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, foldersByOrg map[int64]map[string]struct{}, protectedUIDs map[int64]map[string]struct{}) {
+	log := logf.FromContext(ctx).WithName("Dashboards")
+
+	cleanupFolders := make(map[int64]map[string]struct{})
+	protectedFolders := make(map[int64]map[string]struct{})
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		defaultUID := fmt.Sprintf("org-%d-default", org.OrgID64)
+		cleanupFolders[org.OrgID64] = map[string]struct{}{defaultUID: {}}
+		protectedFolders[org.OrgID64] = map[string]struct{}{defaultUID: {}}
+		for uid := range foldersByOrg[org.OrgID64] {
+			cleanupFolders[org.OrgID64][uid] = struct{}{}
+			protectedFolders[org.OrgID64][uid] = struct{}{}
+		}
+		for _, uid := range cr.Status.ManagedFolderUIDs {
+			cleanupFolders[org.OrgID64][uid] = struct{}{}
+		}
+	}
+
+	// Enhance both sets from ALL eligible dashboards (even temporarily
+	// unhealthy ones). cleanupFolders gets every folder UID for every org
+	// (broad dashboard search). protectedFolders only adds the folder for
+	// orgs where the dashboard is targeted (per scaffolding annotations).
+	// If any folder UID resolution fails, skip folder cleanup entirely.
+	skipFolderCleanup := false
+	if eligibleDash, eligErr := r.getEligibleDashboards(ctx, cr); eligErr == nil {
+		for _, source := range eligibleDash {
+			uid, _, folderErr := getFolderUID(ctx, r.client, source)
+			if folderErr != nil {
+				log.Error(folderErr, "skipping folder orphan cleanup: transient error resolving folder UID",
+					"dashboard", source.Name)
+				skipFolderCleanup = true
+				break
+			}
+			if uid != "" {
+				for _, org := range vars.Organisations {
+					if org == nil || org.OrgID64 <= 0 {
+						continue
+					}
+					cleanupFolders[org.OrgID64][uid] = struct{}{}
+					if shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
+						protectedFolders[org.OrgID64][uid] = struct{}{}
+					}
+				}
+			}
+		}
+	} else {
+		log.Error(eligErr, "skipping folder orphan cleanup: cannot build folder protection set")
+		skipFolderCleanup = true
+	}
+
+	r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
+
+	if !skipFolderCleanup {
+		r.cleanupOrphanFolders(ctx, cr, vars.Organisations, cleanupFolders, protectedFolders)
+	}
+}
+
+// cleanupOrphanDashboards removes dashboards from operator-managed folders
+// that no longer correspond to any protected GrafanaDashboard CR.
 func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs []*extv1alpha1.TenantOrg, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) {
 	log := logf.FromContext(ctx).WithName("cleanupOrphanDashboards")
 
+	var deleted, failed int
 	for _, org := range orgs {
 		if org == nil || org.OrgID64 <= 0 {
 			continue
@@ -904,6 +998,9 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 				orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
 				if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {
 					orgLog.Error(err, "failed to delete orphaned dashboard", "uid", hit.UID)
+					failed++
+				} else {
+					deleted++
 				}
 			}
 
@@ -912,6 +1009,131 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 			}
 			page++
 		}
+	}
+
+	if deleted > 0 || failed > 0 {
+		log.Info("orphan dashboard cleanup complete", "deleted", deleted, "failed", failed)
+	}
+}
+
+// deleteOrphanDashboardsInFolder removes all dashboards from an orphan folder
+// and checks for sub-folders. Returns true if the folder is safe to delete.
+func (r *DashboardsReconciler) deleteOrphanDashboardsInFolder(ctx context.Context, orgID int64, folderUID string, orgLog logr.Logger) bool {
+	page := 1
+	limit := 1000
+	for {
+		params := api.NewGrafanaSearchParams().
+			WithType(api.GrafanaSearchTypeDashboard).
+			WithFolderUIDs(folderUID).
+			WithLimit(limit).
+			WithPage(page)
+		hits, err := r.apiClient.SearchInOrg(ctx, orgID, params)
+		if err != nil {
+			orgLog.Error(err, "failed to search dashboards in orphan folder, skipping", "folderUID", folderUID)
+			return false
+		}
+		for _, hit := range hits {
+			orgLog.Info("deleting orphaned dashboard in orphan folder",
+				"uid", hit.UID, "title", hit.Title, "folderUID", folderUID)
+			if _, delErr := r.apiClient.DeleteDashboardInOrg(ctx, orgID, hit.UID); delErr != nil {
+				orgLog.Error(delErr, "failed to delete dashboard in orphan folder, aborting folder deletion",
+					"uid", hit.UID, "folderUID", folderUID)
+				return false
+			}
+		}
+		if len(hits) < limit {
+			break
+		}
+		page++
+	}
+
+	subParams := api.NewGrafanaSearchParams().
+		WithType(api.GrafanaSearchTypeFolder).
+		WithFolderUIDs(folderUID).
+		WithLimit(1)
+	subHits, subErr := r.apiClient.SearchInOrg(ctx, orgID, subParams)
+	if subErr != nil {
+		orgLog.Error(subErr, "failed to check sub-folders, skipping deletion", "folderUID", folderUID)
+		return false
+	}
+	if len(subHits) > 0 {
+		orgLog.V(1).Info("orphan folder has sub-folders, skipping",
+			"folderUID", folderUID)
+		return false
+	}
+	return true
+}
+
+// cleanupOrphanFolders removes operator-managed folders that are no longer
+// referenced. Folders in protectedFolders are skipped. After a folder is
+// confirmed absent from all orgs, its UID is removed from status.
+func (r *DashboardsReconciler) cleanupOrphanFolders(ctx context.Context, cr *extv1alpha1.Grafana, orgs []*extv1alpha1.TenantOrg, managedFolders, protectedFolders map[int64]map[string]struct{}) {
+	log := logf.FromContext(ctx).WithName("cleanupOrphanFolders")
+
+	type folderState struct {
+		stillPresent bool
+	}
+	candidates := map[string]*folderState{}
+
+	var deleted, failed int
+	for _, org := range orgs {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+
+		managed := managedFolders[org.OrgID64]
+		protected := protectedFolders[org.OrgID64]
+		if protected == nil {
+			protected = map[string]struct{}{}
+		}
+
+		for folderUID := range managed {
+			if isDefaultFolderUID(folderUID) {
+				continue
+			}
+			if _, ok := protected[folderUID]; ok {
+				continue
+			}
+
+			if _, seen := candidates[folderUID]; !seen {
+				candidates[folderUID] = &folderState{}
+			}
+
+			if _, err := r.apiClient.GetFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
+				if !strings.Contains(err.Error(), "status 404") {
+					orgLog.Error(err, "transient error checking folder, assuming still present", "folderUID", folderUID)
+					candidates[folderUID].stillPresent = true
+				}
+				continue
+			}
+
+			// Delete orphan dashboards inside, check for sub-folders.
+			if !r.deleteOrphanDashboardsInFolder(ctx, org.OrgID64, folderUID, orgLog) {
+				candidates[folderUID].stillPresent = true
+				continue // error or sub-folders present
+			}
+
+			orgLog.Info("deleting orphaned folder", "folderUID", folderUID)
+			if _, delErr := r.apiClient.DeleteFolderInOrg(ctx, org.OrgID64, folderUID); delErr != nil {
+				orgLog.Error(delErr, "failed to delete orphaned folder", "folderUID", folderUID)
+				candidates[folderUID].stillPresent = true
+				failed++
+			} else {
+				deleted++
+			}
+		}
+	}
+
+	// Remove fully-cleaned folder UIDs from the persistent status field.
+	for uid, state := range candidates {
+		if !state.stillPresent {
+			removeManagedFolderUID(cr, uid)
+		}
+	}
+
+	if deleted > 0 || failed > 0 {
+		log.Info("orphan folder cleanup complete", "deleted", deleted, "failed", failed)
 	}
 }
 

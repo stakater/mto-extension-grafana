@@ -75,6 +75,7 @@ type Client interface {
 
 	// Folders
 	DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error)
+	DeleteFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDefaultResponse, error)
 	CreateFolderInOrg(ctx context.Context, orgID int64, payload any) (*GrafanaFolder, error)
 	UpdateFolder(ctx context.Context, uid string, payload any) (*GrafanaFolder, error)
 	UpdateFolderInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaFolder, error)
@@ -350,6 +351,15 @@ func (c *httpClient) UpdateDashboardPermissionsInOrg(
 func (c *httpClient) DeleteFolder(ctx context.Context, uid string) (*GrafanaDefaultResponse, error) {
 	var res GrafanaDefaultResponse
 	err := c.Request(ctx, httpclient.DELETE, "/api/folders/"+uid, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *httpClient) DeleteFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	err := c.RequestWithOrgID(ctx, httpclient.DELETE, "/api/folders/"+uid, orgID, nil, &res, true)
 	if err != nil {
 		return nil, err
 	}

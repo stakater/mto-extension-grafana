@@ -302,6 +302,11 @@ type GrafanaStatus struct {
 	//
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	TenantStatus TenantStatus `json:"tenantStatus,omitempty"`
+	// ManagedFolderUIDs tracks folder UIDs created by the operator in tenant orgs.
+	//
+	// +listType=set
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	ManagedFolderUIDs []string `json:"managedFolderUIDs,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

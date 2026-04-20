@@ -224,6 +224,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.TenantStatus = desired.Status.TenantStatus
 		latest.Status.ObservedGeneration = desired.Status.ObservedGeneration
 		latest.Status.Phase = desired.Status.Phase
+		latest.Status.ManagedFolderUIDs = desired.Status.ManagedFolderUIDs
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err
@@ -402,14 +403,15 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}
 
-	// folderPred fires only on spec changes (generation bump) — folder creates
-	// and deletes are irrelevant until a dashboard references the folder.
+	// folderPred fires on spec changes (generation bump) and deletes so that
+	// orphan folder cleanup can remove tenant-org folders when a GrafanaFolder
+	// CR is deleted.
 	folderPred := predicate.Funcs{
 		CreateFunc: func(event.CreateEvent) bool { return false },
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
 		},
-		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 
@@ -420,7 +422,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&grafanav1beta1.GrafanaDatasource{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsSyncPredicate)).
 		// fire reconcile when a GrafanaDashboard is created, updated, or deleted
 		Watches(&grafanav1beta1.GrafanaDashboard{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(dsPred)).
-		// fire reconcile when a GrafanaFolder spec changes (e.g. title rename)
+		// fire reconcile when a GrafanaFolder spec changes (e.g. title rename) or is deleted (orphan cleanup)
 		Watches(&grafanav1beta1.GrafanaFolder{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(folderPred)).
 		// fire reconcile when an SSO secret referenced by a Grafana CR changes
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate)).

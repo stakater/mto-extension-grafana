@@ -225,6 +225,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.ObservedGeneration = desired.Status.ObservedGeneration
 		latest.Status.Phase = desired.Status.Phase
 		latest.Status.ManagedFolderUIDs = desired.Status.ManagedFolderUIDs
+		latest.Status.AggregatedViews = desired.Status.AggregatedViews
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err
@@ -436,6 +437,7 @@ var stageFactories = map[extv1alpha1.OperatorStageName]func(reconcilers.Reconcil
 	extv1alpha1.OperatorStageOrganisations:   reconcilers_grafana.NewOrganisationsReconciler,
 	extv1alpha1.OperatorStageSyncDatasources: reconcilers_grafana.NewDatasourcesReconciler,
 	extv1alpha1.OperatorStageSyncDashboards:  reconcilers_grafana.NewDashboardsReconciler,
+	extv1alpha1.OperatorStageAggregatedViews: reconcilers_grafana.NewAggregatedViewsReconciler,
 	extv1alpha1.OperatorStageComplete:        reconcilers_grafana.NewCompleteReconciler,
 }
 
@@ -453,6 +455,7 @@ func GetInstallationStages() []extv1alpha1.OperatorStageName {
 		extv1alpha1.OperatorStageGrafanaConfig,
 		extv1alpha1.OperatorStageSyncDatasources,
 		extv1alpha1.OperatorStageSyncDashboards,
+		extv1alpha1.OperatorStageAggregatedViews,
 		extv1alpha1.OperatorStageComplete,
 	}
 }

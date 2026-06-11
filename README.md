@@ -20,6 +20,7 @@ multi-tenant Grafana organizations with SSO integration.
     - [SSO modes](#sso-modes)
     - [Group-to-role mapping](#group-to-role-mapping)
     - [Testing SSO locally](#testing-sso-locally)
+- [Aggregated views](#aggregated-views)
 - [Reference](#reference)
     - [CRD specification](#crd-specification)
     - [Example configurations](#example-configurations)
@@ -375,6 +376,27 @@ The demo uses an external Keycloak instance configured in `test/dex/dex-keycloak
 ## Datasources and dashboards
 
 For detailed guidance on deploying `GrafanaDatasource` and `GrafanaDashboard` CRs — including required fields, UID rules, tenant header setup, datasource UID rewriting, folder placement, scaffolding annotations, and lifecycle behavior — see the [User Guide](docs/user-guide.md).
+
+---
+
+<!-- vale off -->
+## Aggregated views
+
+For users that belong to multiple tenant orgs, the controller can create one extra Grafana org per user — `Aggregate View — <login>` — that mirrors the dashboards, datasources, and folders from every tenant org they have access to. Removes the need to switch orgs to look at different tenants.
+
+Enable via the `Grafana` CR:
+
+```yaml
+spec:
+  aggregatedViews:
+    enabled: true
+    folderPrefix: "Tenant {{ .Tenant }} — "   # optional; {{ .Tenant }} is the only variable
+```
+
+Owners are always **Viewer** in their aggregated view, regardless of role in underlying tenants — prevents inviting other users (cross-tenant leak) and editing mirrored content (would self-heal). Dashboards render normally; Explore requires switching to a tenant org.
+
+Lifecycle: removing a user from a tenant prunes that tenant's content from their view; losing all tenant memberships deletes the org. Per-user state is in `status.aggregatedViews`.
+<!-- vale on -->
 
 ---
 

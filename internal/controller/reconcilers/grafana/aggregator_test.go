@@ -1,0 +1,289 @@
+/*
+Copyright 2025 Stakater.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+*/
+
+package grafana
+
+import (
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/spyzhov/ajson"
+
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+)
+
+var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func() {
+
+	Describe("deriveMirrorUID", func() {
+		It("produces deterministic UIDs", func() {
+			uid1 := deriveMirrorUID("tenantA", "prom-x")
+			uid2 := deriveMirrorUID("tenantA", "prom-x")
+			Expect(uid1).To(Equal(uid2))
+		})
+
+		It("differs across tenants for the same baseUID", func() {
+			Expect(deriveMirrorUID("tenantA", "prom-x")).
+				NotTo(Equal(deriveMirrorUID("tenantB", "prom-x")))
+		})
+
+		It("differs across baseUIDs for the same tenant", func() {
+			Expect(deriveMirrorUID("tenantA", "prom-x")).
+				NotTo(Equal(deriveMirrorUID("tenantA", "prom-y")))
+		})
+
+		It("starts with the mirror prefix", func() {
+			Expect(deriveMirrorUID("tenantA", "prom-x")).To(HavePrefix(MirrorUIDPrefix))
+		})
+
+		It("stays within 40 characters even for long baseUIDs", func() {
+			long := strings.Repeat("x", 60)
+			uid := deriveMirrorUID("verylongtenantname", long)
+			Expect(len(uid)).To(BeNumerically("<=", grafanaUIDMaxLen))
+		})
+
+		It("isMirrorUID returns true for its own outputs", func() {
+			Expect(isMirrorUID(deriveMirrorUID("t", "u"))).To(BeTrue())
+			Expect(isMirrorUID("u")).To(BeFalse())
+			Expect(isMirrorUID("")).To(BeFalse())
+		})
+	})
+
+	Describe("deriveMirrorFolderUID", func() {
+		It("produces deterministic ≤40-char UIDs", func() {
+			uid := deriveMirrorFolderUID("tenantA")
+			Expect(uid).To(HavePrefix(MirrorUIDPrefix))
+			Expect(len(uid)).To(BeNumerically("<=", grafanaUIDMaxLen))
+			Expect(deriveMirrorFolderUID("tenantA")).To(Equal(uid))
+		})
+
+		It("differs per tenant", func() {
+			Expect(deriveMirrorFolderUID("tenantA")).
+				NotTo(Equal(deriveMirrorFolderUID("tenantB")))
+		})
+
+		It("top-level UID is distinct from a sub-folder UID for any source", func() {
+			Expect(deriveMirrorFolderUID("tenantA")).
+				NotTo(Equal(deriveMirrorSubFolderUID("tenantA", "src-folder")))
+		})
+
+		It("sub-folder UIDs differ by source folder UID", func() {
+			Expect(deriveMirrorSubFolderUID("tenantA", "folder-1")).
+				NotTo(Equal(deriveMirrorSubFolderUID("tenantA", "folder-2")))
+		})
+	})
+
+	Describe("renderFolderTitle", func() {
+		It("substitutes {{ .Tenant }}", func() {
+			out, err := renderFolderTitle("[{{ .Tenant }}] ", "tenantA")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(out).To(Equal("[tenantA] "))
+		})
+
+		It("returns empty for empty template", func() {
+			out, err := renderFolderTitle("", "tenantA")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(out).To(BeEmpty())
+		})
+
+		It("errors on unknown variable", func() {
+			_, err := renderFolderTitle("{{ .Unknown }}", "tenantA")
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("errors on malformed template", func() {
+			_, err := renderFolderTitle("{{ .Tenant", "tenantA")
+			Expect(err).To(HaveOccurred())
+		})
+	})
+
+	Describe("rewriteDashboardDatasourceUIDsForMirror", func() {
+		var vars *extv1alpha1.OperatorReconcileVars
+
+		BeforeEach(func() {
+			vars = &extv1alpha1.OperatorReconcileVars{
+				Datasources: map[string]string{
+					"prom-x": "prometheus",
+					"loki-x": "loki",
+				},
+			}
+		})
+
+		parseAndRewrite := func(jsonStr, member string) *ajson.Node {
+			root, err := ajson.Unmarshal([]byte(jsonStr))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rewriteDashboardDatasourceUIDsForMirror(root, vars, member)).To(Succeed())
+			return root
+		}
+
+		It("rewrites panel.datasource.uid from base UID", func() {
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "prom-x"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("rewrites tenant-suffixed datasource UIDs (post-changeTenant input)", func() {
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "prom-x-tenantA"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("rewrites targets[].datasource.uid", func() {
+			root := parseAndRewrite(`{
+				"panels": [
+					{"targets": [{"datasource": {"type": "prometheus", "uid": "prom-x"}}]}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			target, _ := panel.MustKey("targets").GetIndex(0)
+			ds, _ := target.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("rewrites nested row panels", func() {
+			root := parseAndRewrite(`{
+				"panels": [
+					{"type": "row", "panels": [
+						{"datasource": {"type": "loki", "uid": "loki-x"}}
+					]}
+				]
+			}`, "tenantA")
+			row, _ := root.MustKey("panels").GetIndex(0)
+			nested, _ := row.MustKey("panels").GetIndex(0)
+			ds, _ := nested.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "loki-x")))
+		})
+
+		It("rewrites templating.list[].datasource.uid", func() {
+			root := parseAndRewrite(`{
+				"templating": {
+					"list": [{"datasource": {"type": "prometheus", "uid": "prom-x"}}]
+				}
+			}`, "tenantA")
+			item, _ := root.MustKey("templating").MustKey("list").GetIndex(0)
+			ds, _ := item.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("rewrites annotations.list[].datasource.uid", func() {
+			root := parseAndRewrite(`{
+				"annotations": {
+					"list": [{"datasource": {"type": "prometheus", "uid": "prom-x"}}]
+				}
+			}`, "tenantA")
+			item, _ := root.MustKey("annotations").MustKey("list").GetIndex(0)
+			ds, _ := item.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("leaves unmanaged datasource UIDs alone", func() {
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "unknown-ds"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal("unknown-ds"))
+		})
+
+		It("skips string-form datasource refs", func() {
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": "Prometheus"}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			Expect(ds.Type()).To(Equal(ajson.String))
+		})
+
+		It("is idempotent — re-running on a mirror UID leaves it unchanged", func() {
+			first := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "prom-x"}}
+				]
+			}`, "tenantA")
+			// Re-marshal and re-rewrite — should be a no-op since UID already has m- prefix.
+			bytes, err := ajson.Marshal(first)
+			Expect(err).ToNot(HaveOccurred())
+			second, err := ajson.Unmarshal(bytes)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rewriteDashboardDatasourceUIDsForMirror(second, vars, "tenantA")).To(Succeed())
+			panel, _ := second.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+	})
+
+	Describe("shouldDeleteOrphanDS", func() {
+		It("deletes tenant-suffixed UIDs not in protected set", func() {
+			Expect(shouldDeleteOrphanDS("prom-x-tenantA", "tenantA", nil)).To(BeTrue())
+		})
+		It("preserves protected tenant-suffixed UIDs", func() {
+			protected := map[string]struct{}{"prom-x-tenantA": {}}
+			Expect(shouldDeleteOrphanDS("prom-x-tenantA", "tenantA", protected)).To(BeFalse())
+		})
+		It("preserves non-suffixed UIDs in tenant orgs", func() {
+			Expect(shouldDeleteOrphanDS("prom-x", "tenantA", nil)).To(BeFalse())
+		})
+	})
+
+	Describe("AggregatedViewRole", func() {
+		It("is Viewer — owners never gain edit rights regardless of tenant role mix", func() {
+			// Hard-coded by design: prevents an Admin owner from adding other
+			// users to their org (which would leak cross-tenant content) and
+			// avoids the footgun of editing mirrors that self-heal.
+			Expect(AggregatedViewRole).To(Equal("Viewer"))
+		})
+	})
+
+	Describe("AggregatedViewOrgName / IsAggregatedViewOrgName", func() {
+		It("round-trips a login", func() {
+			name := AggregatedViewOrgName("alice")
+			Expect(name).To(Equal("Aggregate View — alice"))
+			Expect(IsAggregatedViewOrgName(name)).To(BeTrue())
+		})
+		It("returns empty for empty login", func() {
+			Expect(AggregatedViewOrgName("")).To(BeEmpty())
+			Expect(AggregatedViewOrgName("   ")).To(BeEmpty())
+		})
+		It("recognises only its own prefix", func() {
+			Expect(IsAggregatedViewOrgName("Main Org.")).To(BeFalse())
+			Expect(IsAggregatedViewOrgName("agg-a")).To(BeFalse())
+		})
+	})
+})

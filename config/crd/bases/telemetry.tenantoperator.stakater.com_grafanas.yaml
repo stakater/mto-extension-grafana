@@ -38,6 +38,18 @@ spec:
             type: object
           spec:
             properties:
+              aggregatedViews:
+                description: AggregatedViews enables per-user aggregated-view orgs.
+                properties:
+                  enabled:
+                    type: boolean
+                  folderPrefix:
+                    default: '[{{ .Tenant }}] '
+                    description: |-
+                      FolderPrefix is a Go template applied to each mirrored folder title.
+                      Available variables: {{ .Tenant }}.
+                    type: string
+                type: object
               deletionPolicy:
                 default: Delete
                 description: DeletionPolicyType defines the policy for handling resource
@@ -310,6 +322,41 @@ spec:
           status:
             description: GrafanaStatus defines the observed state of Grafana Extension.
             properties:
+              aggregatedViews:
+                description: AggregatedViews reports per-user aggregated-view state.
+                items:
+                  description: AggregatedViewStatus describes one user's aggregated-view
+                    org.
+                  properties:
+                    dashboardCount:
+                      type: integer
+                    datasourceCount:
+                      type: integer
+                    error:
+                      type: string
+                    lastSyncTime:
+                      type: string
+                    login:
+                      type: string
+                    orgID:
+                      format: int64
+                      type: integer
+                    orgName:
+                      type: string
+                    phase:
+                      type: string
+                    tenants:
+                      items:
+                        type: string
+                      type: array
+                    userID:
+                      format: int64
+                      type: integer
+                  required:
+                  - login
+                  - orgName
+                  type: object
+                type: array
               conditions:
                 description: Conditions represent the latest available observations
                   of the Grafana Extension's state.
@@ -369,10 +416,8 @@ spec:
                   type: object
                 type: array
               managedFolderUIDs:
-                description: |-
-                  ManagedFolderUIDs tracks folder UIDs created by the operator in tenant
-                  orgs. Persists across GrafanaFolder/GrafanaDashboard CR deletions so
-                  orphan cleanup can still find and remove folders the operator created.
+                description: ManagedFolderUIDs tracks folder UIDs created by the operator
+                  in tenant orgs.
                 items:
                   type: string
                 type: array

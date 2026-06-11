@@ -30,6 +30,10 @@ const (
 	TenantOrgStatusCreate TenantOrgStatus = "Create"
 	TenantOrgStatusDelete TenantOrgStatus = "Delete"
 	TenantOrgStatusActive TenantOrgStatus = "Active"
+	// TenantOrgStatusAggregated marks an operator-managed aggregated-view
+	// org — not backed by a Tenant CR, exempt from the orphan-org delete sweep.
+	TenantOrgStatusAggregated       TenantOrgStatus = "Aggregated"
+	TenantOrgStatusAggregatedCreate TenantOrgStatus = "AggregatedCreate"
 )
 
 type TenantOrg struct {
@@ -250,6 +254,25 @@ type GrafanaSpec struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Resync Interval"
 	ResyncInterval *metav1.Duration `json:"resyncInterval,omitempty"`
+	// AggregatedViews enables per-user aggregated-view orgs.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Aggregated Views"
+	AggregatedViews *AggregatedViewsSpec `json:"aggregatedViews,omitempty"`
+}
+
+// AggregatedViewsSpec creates one "Aggregate View — <login>" org per Grafana
+// user, mirroring read-only copies of dashboards + datasources from every
+// tenant org the user belongs to. Users always land in their aggregated view
+// on login. Disabled by default for upgrade safety.
+type AggregatedViewsSpec struct {
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// FolderPrefix is a Go template applied to each mirrored folder title.
+	// Available variables: {{ .Tenant }}.
+	// +kubebuilder:default="[{{ .Tenant }}] "
+	// +optional
+	FolderPrefix string `json:"folderPrefix,omitempty"`
 }
 
 const (
@@ -307,6 +330,24 @@ type GrafanaStatus struct {
 	// +listType=set
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	ManagedFolderUIDs []string `json:"managedFolderUIDs,omitempty"`
+	// AggregatedViews reports per-user aggregated-view state.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	AggregatedViews []AggregatedViewStatus `json:"aggregatedViews,omitempty"`
+}
+
+// AggregatedViewStatus describes one user's aggregated-view org.
+type AggregatedViewStatus struct {
+	Login           string   `json:"login"`
+	UserID          int64    `json:"userID,omitempty"`
+	OrgName         string   `json:"orgName"`
+	OrgID           int64    `json:"orgID,omitempty"`
+	Tenants         []string `json:"tenants,omitempty"`
+	Phase           string   `json:"phase,omitempty"`
+	LastSyncTime    string   `json:"lastSyncTime,omitempty"`
+	DashboardCount  int      `json:"dashboardCount,omitempty"`
+	DatasourceCount int      `json:"datasourceCount,omitempty"`
+	Error           string   `json:"error,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

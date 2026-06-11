@@ -143,10 +143,10 @@ var _ = Describe("GrafanaSearchParams", func() {
 	})
 })
 
-var _ = Describe("isNotFoundErr", func() {
+var _ = Describe("IsNotFoundErr", func() {
 	DescribeTable("detection",
 		func(err error, expected bool) {
-			Expect(isNotFoundErr(err)).To(Equal(expected))
+			Expect(IsNotFoundErr(err)).To(Equal(expected))
 		},
 		Entry("StatusCode() returning 404 -> true",
 			&statusCodeErr{code: 404, msg: "not found"}, true),

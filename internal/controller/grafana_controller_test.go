@@ -94,9 +94,9 @@ var _ = Describe("Grafana Controller", Ordered, func() {
 	})
 
 	Context("GetInstallationStages", Label("controller"), func() {
-		It("should return exactly 6 stages", func() {
+		It("should return exactly 7 stages", func() {
 			stages := GetInstallationStages()
-			Expect(stages).To(HaveLen(6))
+			Expect(stages).To(HaveLen(7))
 		})
 
 		It("should return stages in correct order", func() {
@@ -107,6 +107,7 @@ var _ = Describe("Grafana Controller", Ordered, func() {
 				extv1alpha1.OperatorStageGrafanaConfig,
 				extv1alpha1.OperatorStageSyncDatasources,
 				extv1alpha1.OperatorStageSyncDashboards,
+				extv1alpha1.OperatorStageAggregatedViews,
 				extv1alpha1.OperatorStageComplete,
 			}))
 		})

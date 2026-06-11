@@ -61,6 +61,14 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 		log.Error(err, "failed to get tenants and organizations")
 		return metav1.ConditionFalse, err
 	}
+
+	// Reclassify aggregated-view orgs (by name prefix) so they survive the
+	// orphan-org delete sweep — AggregatedViewsReconciler owns their lifecycle.
+	for _, m := range mappings {
+		if m.Status == extv1alpha1.TenantOrgStatusDelete && IsAggregatedViewOrgName(m.Name) {
+			m.Status = extv1alpha1.TenantOrgStatusAggregated
+		}
+	}
 	vars.Organisations = mappings
 
 	// --- Create Organizations in Grafana for each Tenant ---
@@ -70,8 +78,9 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 
 	var errs []error
 	for _, mapping := range snapshot {
-		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
-			resp, err := r.apiClient.DeleteOrganization(ctx, mapping.OrgID)
+		switch mapping.Status {
+		case extv1alpha1.TenantOrgStatusDelete:
+			resp, err := r.apiClient.DeleteOrganization(ctx, mapping.OrgID64)
 			if err != nil {
 				log.Error(err, "failed to delete organization", "orgId", mapping.OrgID)
 				vars.RecordTenantError(mapping.Name, err)
@@ -82,38 +91,39 @@ func (r *OrganisationsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1
 				log.V(1).Info("organization deleted", "orgId", mapping.OrgID, "message", resp.Message)
 			}
 			vars.DelOrg(mapping)
-			continue
-		}
-		if mapping.Status == extv1alpha1.TenantOrgStatusActive {
+		case extv1alpha1.TenantOrgStatusActive, extv1alpha1.TenantOrgStatusAggregated:
 			vars.MarkTenantSynced(mapping.Name, time.Now())
-			continue
+		case extv1alpha1.TenantOrgStatusCreate:
+			orgPayload := map[string]any{"name": mapping.Name}
+			resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
+			if err != nil {
+				vars.RecordTenantError(mapping.Name, err)
+				errs = append(errs, fmt.Errorf("create org %s: %w", mapping.Name, err))
+				continue
+			}
+			orgId, err := resp.OrgId.Int64()
+			if err != nil {
+				log.Error(err, "failed to convert organization ID to int64", "orgId", resp.OrgId)
+				vars.RecordTenantError(mapping.Name, err)
+				errs = append(errs, fmt.Errorf("org %s: convert orgID: %w", mapping.Name, err))
+				continue
+			}
+			orgIdInt := int(orgId)
+			vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
+			vars.MarkTenantSynced(mapping.Name, time.Now())
+			log.V(1).Info("organization created", "orgId", orgIdInt, "name", mapping.Name)
 		}
-		orgPayload := map[string]any{"name": mapping.Name}
-		resp, err := r.apiClient.CreateOrganization(ctx, orgPayload)
-		if err != nil {
-			vars.RecordTenantError(mapping.Name, err)
-			errs = append(errs, fmt.Errorf("create org %s: %w", mapping.Name, err))
-			continue
-		}
-		orgId, err := resp.OrgId.Int64()
-		if err != nil {
-			log.Error(err, "failed to convert organization ID to int64", "orgId", resp.OrgId)
-			vars.RecordTenantError(mapping.Name, err)
-			errs = append(errs, fmt.Errorf("org %s: convert orgID: %w", mapping.Name, err))
-			continue
-		}
-		orgIdInt := int(orgId)
-		vars.UpdateOrg(extv1alpha1.NewTenantOrgStatus(mapping.Name, orgIdInt, extv1alpha1.TenantOrgStatusActive))
-		vars.MarkTenantSynced(mapping.Name, time.Now())
-		log.V(1).Info("organization created", "orgId", orgIdInt, "name", mapping.Name)
 	}
 
-	// Remove failed orgs (still in Create status with OrgID=0) from vars.Organisations.
-	// Later stages (datasources, dashboards) iterate vars.Organisations and use OrgID64.
-	// Leaving a failed org with OrgID64=0 would cause upserts into Grafana's main org.
+	// Keep Active tenant orgs + aggregated-view orgs; drop anything stuck in
+	// Create (CreateOrganization above failed).
 	activeOrgs := make([]*extv1alpha1.TenantOrg, 0, len(vars.Organisations))
 	for _, org := range vars.Organisations {
-		if org.Status == extv1alpha1.TenantOrgStatusActive && org.OrgID64 > 0 {
+		if org.OrgID64 <= 0 {
+			continue
+		}
+		switch org.Status {
+		case extv1alpha1.TenantOrgStatusActive, extv1alpha1.TenantOrgStatusAggregated:
 			activeOrgs = append(activeOrgs, org)
 		}
 	}

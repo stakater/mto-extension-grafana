@@ -1,0 +1,32 @@
+apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
+kind: Grafana
+metadata:
+  name: super-org-demo
+  namespace: mto-extension-grafana-system
+spec:
+  deletionPolicy: Delete
+  scaffolding:
+    mode: OnAnnotation
+  server:
+    name: grafana
+    namespace: telemetry
+  sso:
+    mode: disabled
+  tenantRoleMapping:
+    admin:
+      grafanaRole: grafanaadmin
+      pattern: clusteradmin || cluster-admin
+    owner:
+      grafanaRole: admin
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    editor:
+      grafanaRole: editor
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    viewer:
+      grafanaRole: viewer
+      pattern: tenant-{{ .Tenant }}-{{ .Role }}s
+    tieBreakStrategy: highest
+    fallback: deny
+  aggregatedViews:
+    enabled: true
+    folderPrefix: "Tenant {{ .Tenant }} — "

@@ -175,9 +175,9 @@ func (m *FullMockGrafanaClient) CreateOrganization(_ context.Context, payload an
 	}, nil
 }
 
-func (m *FullMockGrafanaClient) DeleteOrganization(_ context.Context, orgId int) (*api.GrafanaDefaultResponse, error) {
-	m.record("DeleteOrganization", int64(orgId))
-	if err := m.getError("DeleteOrganization", int64(orgId)); err != nil {
+func (m *FullMockGrafanaClient) DeleteOrganization(_ context.Context, orgID int64) (*api.GrafanaDefaultResponse, error) {
+	m.record("DeleteOrganization", orgID)
+	if err := m.getError("DeleteOrganization", orgID); err != nil {
 		return nil, err
 	}
 	return &api.GrafanaDefaultResponse{Message: "Organization deleted"}, nil
@@ -497,6 +497,48 @@ func (m *FullMockGrafanaClient) GetAllFolders(_ context.Context) ([]*api.Grafana
 		return nil, err
 	}
 	return []*api.GrafanaFolderReference{}, nil
+}
+
+// --- Users (admin scope) ---
+
+func (m *FullMockGrafanaClient) GetAllUsers(_ context.Context) ([]*api.GrafanaUser, error) {
+	m.record("GetAllUsers", 0)
+	if err := m.getError("GetAllUsers", 0); err != nil {
+		return nil, err
+	}
+	return []*api.GrafanaUser{}, nil
+}
+
+func (m *FullMockGrafanaClient) GetUserOrgs(_ context.Context, userID int64) ([]*api.GrafanaUserOrgMembership, error) {
+	m.record("GetUserOrgs", userID)
+	if err := m.getError("GetUserOrgs", userID); err != nil {
+		return nil, err
+	}
+	return []*api.GrafanaUserOrgMembership{}, nil
+}
+
+func (m *FullMockGrafanaClient) AddUserToOrg(_ context.Context, orgID int64, _, _ string) (*api.GrafanaDefaultResponse, error) {
+	m.record("AddUserToOrg", orgID)
+	if err := m.getError("AddUserToOrg", orgID); err != nil {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{}, nil
+}
+
+func (m *FullMockGrafanaClient) UpdateUserRoleInOrg(_ context.Context, orgID, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	m.record("UpdateUserRoleInOrg", orgID)
+	if err := m.getError("UpdateUserRoleInOrg", orgID); err != nil {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{}, nil
+}
+
+func (m *FullMockGrafanaClient) SetUserUsingOrg(_ context.Context, userID, orgID int64) (*api.GrafanaDefaultResponse, error) {
+	m.record("SetUserUsingOrg", orgID)
+	if err := m.getError("SetUserUsingOrg", userID); err != nil {
+		return nil, err
+	}
+	return &api.GrafanaDefaultResponse{}, nil
 }
 
 // Compile-time check that FullMockGrafanaClient implements api.Client.

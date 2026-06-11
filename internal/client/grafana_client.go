@@ -29,7 +29,7 @@ type Client interface {
 	GetHealth(ctx context.Context) (*GrafanaHealth, error)
 
 	// Organizations
-	DeleteOrganization(ctx context.Context, orgId int) (*GrafanaDefaultResponse, error)
+	DeleteOrganization(ctx context.Context, orgID int64) (*GrafanaDefaultResponse, error)
 	CreateOrganization(ctx context.Context, payload any) (*GrafanaOrganizationResponse, error)
 	UpdateOrganization(ctx context.Context, orgId int, payload any) (*GrafanaDefaultResponse, error)
 	GetOrganization(ctx context.Context, orgId int) (*GrafanaOrganization, error)
@@ -81,6 +81,13 @@ type Client interface {
 	UpdateFolderInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaFolder, error)
 	GetFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaFolder, error)
 	GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error)
+
+	// Users (admin scope)
+	GetAllUsers(ctx context.Context) ([]*GrafanaUser, error)
+	GetUserOrgs(ctx context.Context, userID int64) ([]*GrafanaUserOrgMembership, error)
+	AddUserToOrg(ctx context.Context, orgID int64, loginOrEmail, role string) (*GrafanaDefaultResponse, error)
+	UpdateUserRoleInOrg(ctx context.Context, orgID, userID int64, role string) (*GrafanaDefaultResponse, error)
+	SetUserUsingOrg(ctx context.Context, userID, orgID int64) (*GrafanaDefaultResponse, error)
 }
 
 // --- Other APIs
@@ -97,9 +104,9 @@ func (c *httpClient) GetHealth(ctx context.Context) (*GrafanaHealth, error) {
 // --- Organizations
 
 // DELETE /api/orgs/:orgId
-func (c *httpClient) DeleteOrganization(ctx context.Context, orgId int) (*GrafanaDefaultResponse, error) {
+func (c *httpClient) DeleteOrganization(ctx context.Context, orgID int64) (*GrafanaDefaultResponse, error) {
 	var org GrafanaDefaultResponse
-	err := c.Request(ctx, httpclient.DELETE, fmt.Sprintf("/api/orgs/%d", orgId), nil, &org, true)
+	err := c.Request(ctx, httpclient.DELETE, fmt.Sprintf("/api/orgs/%d", orgID), nil, &org, true)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +515,7 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 	var probe GrafanaDataSource
 	getErr := c.RequestWithOrgID(ctx, httpclient.GET, pathUID, orgID, nil, &probe, true)
 	if getErr != nil {
-		if isNotFoundErr(getErr) {
+		if IsNotFoundErr(getErr) {
 			return c.createOrResolveConflict(ctx, orgID, payload)
 		}
 		return nil, getErr
@@ -527,7 +534,7 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 func (c *httpClient) createOrResolveConflict(ctx context.Context, orgID int64, payload any) (*GrafanaDataSourceResponse, error) {
 	var res GrafanaDataSourceResponse
 	if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {
-		if !isConflictErr(err) {
+		if !IsConflictErr(err) {
 			return nil, err
 		}
 		return c.resolveConflictByName(ctx, orgID, payload)
@@ -563,18 +570,21 @@ func (c *httpClient) resolveConflictByName(ctx context.Context, orgID int64, pay
 	return nil, fmt.Errorf("409 conflict but no datasource with name %q found in org %d", ds.Name, orgID)
 }
 
-// isNotFoundErr returns true if err represents HTTP 404.
+// IsNotFoundErr returns true if err represents HTTP 404.
 // Works with multiple possible error shapes to avoid brittle matching.
-func isNotFoundErr(err error) bool {
-	return isHTTPStatus(err, 404)
+func IsNotFoundErr(err error) bool {
+	return IsHTTPStatus(err, 404)
 }
 
-// isConflictErr returns true if err represents HTTP 409.
-func isConflictErr(err error) bool {
-	return isHTTPStatus(err, 409)
+// IsConflictErr returns true if err represents HTTP 409.
+func IsConflictErr(err error) bool {
+	return IsHTTPStatus(err, 409)
 }
 
-func isHTTPStatus(err error, code int) bool {
+// IsHTTPStatus reports whether err wraps a response with the given status code.
+// Prefers a typed StatusCode() interface, with a substring fallback for client
+// shapes that surface status as text only.
+func IsHTTPStatus(err error, code int) bool {
 	type statusCoder interface{ StatusCode() int }
 	var sc statusCoder
 	if errors.As(err, &sc) && sc.StatusCode() == code {
@@ -582,4 +592,55 @@ func isHTTPStatus(err error, code int) bool {
 	}
 	needle := fmt.Sprintf("status %d", code)
 	return strings.Contains(strings.ToLower(err.Error()), needle)
+}
+
+// --- Users (admin scope) ---
+
+func (c *httpClient) GetAllUsers(ctx context.Context) ([]*GrafanaUser, error) {
+	var res []*GrafanaUser
+	if err := c.Request(ctx, httpclient.GET, "/api/users", nil, &res, true); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *httpClient) GetUserOrgs(ctx context.Context, userID int64) ([]*GrafanaUserOrgMembership, error) {
+	var res []*GrafanaUserOrgMembership
+	path := fmt.Sprintf("/api/users/%d/orgs", userID)
+	if err := c.Request(ctx, httpclient.GET, path, nil, &res, true); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// AddUserToOrg returns 409 when the user is already a member; callers
+// typically follow up with UpdateUserRoleInOrg.
+func (c *httpClient) AddUserToOrg(ctx context.Context, orgID int64, loginOrEmail, role string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	payload := map[string]string{"loginOrEmail": loginOrEmail, "role": role}
+	path := fmt.Sprintf("/api/orgs/%d/users", orgID)
+	if err := c.Request(ctx, httpclient.POST, path, payload, &res, true); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *httpClient) UpdateUserRoleInOrg(ctx context.Context, orgID, userID int64, role string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	payload := map[string]string{"role": role}
+	path := fmt.Sprintf("/api/orgs/%d/users/%d", orgID, userID)
+	if err := c.Request(ctx, httpclient.PATCH, path, payload, &res, true); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SetUserUsingOrg sets the user's default org. Next session lands there.
+func (c *httpClient) SetUserUsingOrg(ctx context.Context, userID, orgID int64) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	path := fmt.Sprintf("/api/users/%d/using/%d", userID, orgID)
+	if err := c.Request(ctx, httpclient.POST, path, nil, &res, true); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }

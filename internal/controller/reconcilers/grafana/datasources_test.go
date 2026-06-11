@@ -83,7 +83,7 @@ func (m *datasourceMockClient) DeleteDatasourceInOrg(_ context.Context, orgID in
 func (m *datasourceMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
 	return &api.GrafanaHealth{}, nil
 }
-func (m *datasourceMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+func (m *datasourceMockClient) DeleteOrganization(_ context.Context, _ int64) (*api.GrafanaDefaultResponse, error) {
 	return nil, nil
 }
 func (m *datasourceMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
@@ -189,6 +189,21 @@ func (m *datasourceMockClient) GetFolderInOrg(_ context.Context, _ int64, _ stri
 }
 func (m *datasourceMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
 	return nil, nil
+}
+func (m *datasourceMockClient) GetAllUsers(_ context.Context) ([]*api.GrafanaUser, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) GetUserOrgs(_ context.Context, _ int64) ([]*api.GrafanaUserOrgMembership, error) {
+	return nil, nil
+}
+func (m *datasourceMockClient) AddUserToOrg(_ context.Context, _ int64, _, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *datasourceMockClient) UpdateUserRoleInOrg(_ context.Context, _, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *datasourceMockClient) SetUserUsingOrg(_ context.Context, _, _ int64) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
 }
 
 var _ api.Client = (*datasourceMockClient)(nil)

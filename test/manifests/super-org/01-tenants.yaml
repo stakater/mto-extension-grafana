@@ -1,0 +1,35 @@
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata:
+  name: agg-a
+spec:
+  quota: small
+  accessControl:
+    owners:
+      users:
+        - agg-a-owner@example.com
+    viewers:
+      users:
+        - agg-a-viewer@example.com
+  namespaces:
+    withTenantPrefix:
+      - dev
+  desc: "Super-org demo tenant A"
+---
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata:
+  name: agg-b
+spec:
+  quota: small
+  accessControl:
+    owners:
+      users:
+        - agg-b-owner@example.com
+    viewers:
+      users:
+        - agg-b-viewer@example.com
+  namespaces:
+    withTenantPrefix:
+      - dev
+  desc: "Super-org demo tenant B"

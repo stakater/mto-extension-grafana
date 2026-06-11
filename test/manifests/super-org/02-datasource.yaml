@@ -1,0 +1,23 @@
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: super-org-prom
+  namespace: telemetry
+spec:
+  instanceSelector:
+    matchLabels:
+      datasource: grafana
+  allowCrossNamespaceImport: true
+  resyncPeriod: 10m0s
+  datasource:
+    uid: super-org-prom
+    name: SuperOrgProm
+    type: prometheus
+    access: proxy
+    url: http://prometheus.telemetry.svc:9090
+    isDefault: false
+    editable: false
+    jsonData:
+      httpHeaderName1: 'X-Scope-OrgID'
+      timeInterval: 5s
+      prometheusType: Prometheus

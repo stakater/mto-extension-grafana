@@ -104,17 +104,18 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		log.Error(protectedErr, "skipping orphan cleanup to avoid mass deletion")
 	}
 
-	// Per org, per datasource — track expected UIDs for orphan cleanup
-	expectedUIDs := map[int64]map[string]struct{}{}
 	var errs []error
 	var succeededOrgs int
 	for _, org := range vars.Organisations {
+		// Aggregated-view orgs are handled by AggregatedViewsReconciler; the
+		// per-tenant logic here would set X-Scope-OrgID to the aggregated-view
+		// org name, which is wrong for the source-tenant scoping we need.
+		if org.Status == extv1alpha1.TenantOrgStatusAggregated {
+			continue
+		}
+
 		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
 		orgLog.Info("begin tenant datasource sync")
-
-		if expectedUIDs[org.OrgID64] == nil {
-			expectedUIDs[org.OrgID64] = map[string]struct{}{}
-		}
 
 		orgHadError := false
 		for _, source := range datasources {
@@ -163,7 +164,6 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 				continue
 			}
 
-			expectedUIDs[org.OrgID64][datasource.UID] = struct{}{}
 			orgLog.Info("datasource synchronized in Grafana", "targetUID", datasource.UID)
 		}
 
@@ -174,35 +174,8 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		orgLog.Info("finished tenant datasource sync")
 	}
 
-	// Orphan cleanup: remove tenant-scoped datasources that no longer match a CR
 	if protectedErr == nil {
-		for _, org := range vars.Organisations {
-			orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
-			suffix := "-" + org.Name
-
-			remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
-			if err != nil {
-				orgLog.Error(err, "failed to list datasources for orphan cleanup")
-				continue
-			}
-
-			protected := protectedUIDs[org.OrgID64]
-			if protected == nil {
-				protected = map[string]struct{}{}
-			}
-			for _, ds := range remote {
-				if ds == nil || !strings.HasSuffix(ds.UID, suffix) {
-					continue
-				}
-				if _, ok := protected[ds.UID]; ok {
-					continue
-				}
-				orgLog.Info("deleting orphaned tenant datasource", "uid", ds.UID)
-				if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
-					orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
-				}
-			}
-		}
+		r.cleanupOrphanDatasources(ctx, vars.Organisations, protectedUIDs)
 	}
 
 	log.V(1).Info("reconciliation complete")
@@ -514,9 +487,9 @@ func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alph
 	datasource.OrgID = org.OrgID64
 	datasource.UID = fmt.Sprintf("%s-%s", baseUID, org.Name)
 
-	// Grafana enforces a maximum UID length of 40 characters
-	if len(datasource.UID) > 40 {
-		return fmt.Errorf("constructed datasource UID %q is %d chars (max 40); shorten spec.datasource.uid in %s", datasource.UID, len(datasource.UID), source.Name)
+	if len(datasource.UID) > grafanaUIDMaxLen {
+		return fmt.Errorf("constructed datasource UID %q is %d chars (max %d); shorten spec.datasource.uid in %s",
+			datasource.UID, len(datasource.UID), grafanaUIDMaxLen, source.Name)
 	}
 
 	headerId, err := r.getTenantHeader(datasource)
@@ -557,4 +530,53 @@ func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alph
 		"url", datasource.URL)
 
 	return nil
+}
+
+// cleanupOrphanDatasources deletes tenant-org datasources without a
+// matching CR. Aggregated-view orgs are skipped — AggregatedViewsReconciler
+// has its own expectedUIDs tracking and would otherwise wipe mirrors.
+func (r *DatasourcesReconciler) cleanupOrphanDatasources(
+	ctx context.Context,
+	orgs []*extv1alpha1.TenantOrg,
+	protectedUIDs map[int64]map[string]struct{},
+) {
+	log := logf.FromContext(ctx).WithName("Datasources.orphanCleanup")
+	for _, org := range orgs {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		if org.Status == extv1alpha1.TenantOrgStatusAggregated {
+			continue
+		}
+		orgLog := log.WithValues("tenant", org.Name, "orgID", org.OrgID64)
+		remote, err := r.apiClient.GetAllDatasourcesInOrg(ctx, org.OrgID64)
+		if err != nil {
+			orgLog.Error(err, "failed to list datasources for orphan cleanup")
+			continue
+		}
+		for _, ds := range remote {
+			if ds == nil {
+				continue
+			}
+			if !shouldDeleteOrphanDS(ds.UID, org.Name, protectedUIDs[org.OrgID64]) {
+				continue
+			}
+			orgLog.Info("deleting orphaned datasource", "uid", ds.UID)
+			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, org.OrgID64, ds.UID); err != nil {
+				orgLog.Error(err, "failed to delete orphaned datasource", "uid", ds.UID)
+			}
+		}
+	}
+}
+
+// shouldDeleteOrphanDS reports whether a tenant-org datasource is an
+// operator-managed clone that no longer has a CR backing it. Tenant clones
+// are identified by the "-<tenant>" UID suffix and protected by the set of
+// UIDs the current sync still expects.
+func shouldDeleteOrphanDS(uid, orgName string, protected map[string]struct{}) bool {
+	if !strings.HasSuffix(uid, "-"+orgName) {
+		return false
+	}
+	_, ok := protected[uid]
+	return !ok
 }

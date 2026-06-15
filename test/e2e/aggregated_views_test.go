@@ -222,13 +222,47 @@ var _ = Describe("AggregatedViews — per-user mirror org lifecycle", Ordered, L
 			deleteManifest(aggDashFile)
 			deleteManifest(aggDSFile)
 			_, _ = k8sCli.Delete("tenant", aggTenantName).Do()
+
 			By("reverting extension to base manifest")
 			applyManifest(baseExtAfterFile)
+
+			// Enabling aggregatedViews creates an org per qualifying Grafana
+			// user — including the bootstrap admin, which auto-joins every
+			// tenant org Grafana creates. The disable path intentionally
+			// leaves existing orgs in place (Grafana refuses to delete orgs
+			// with members), so this test must actively delete every
+			// "Aggregate View — *" org it could have caused, or it pollutes
+			// downstream specs that assert exact org listings.
+			By("removing every Aggregate View — * org this test produced")
+			orgs, err := api.GetAllOrganizations(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			for _, o := range orgs {
+				if o == nil || !strings.HasPrefix(o.Name, "Aggregate View — ") {
+					continue
+				}
+				// Move admin off this org first if it's their active org —
+				// Grafana refuses to delete an org while it's any user's
+				// "current" org.
+				_, _, _ = doRaw("POST", "/api/users/1/using/1", nil)
+				resp, body, derr := doRaw("DELETE", fmt.Sprintf("/api/orgs/%d", o.Id), nil)
+				if derr != nil || resp.StatusCode >= 300 {
+					By(fmt.Sprintf("warning: could not delete %q (%d): %s", o.Name, resp.StatusCode, string(body)))
+				}
+			}
+
 			Eventually(func() bool {
-				_, ok := findOrgID(aggOrgName)
-				return !ok
+				orgs, err := api.GetAllOrganizations(ctx)
+				if err != nil {
+					return false
+				}
+				for _, o := range orgs {
+					if o != nil && strings.HasPrefix(o.Name, "Aggregate View — ") {
+						return false
+					}
+				}
+				return true
 			}).WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(BeTrue(),
-				"aggregated-view org %q should be deleted after user removal", aggOrgName)
+				"no Aggregate View — * orgs should remain after cleanup")
 		})
 	})
 

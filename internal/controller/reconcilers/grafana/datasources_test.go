@@ -151,6 +151,9 @@ func (m *datasourceMockClient) GetDashboard(_ context.Context, _ string) (*api.G
 func (m *datasourceMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
 	return nil, nil
 }
+func (m *datasourceMockClient) GetDashboardFullInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboardFull, error) {
+	return nil, nil
+}
 func (m *datasourceMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
 	return nil, nil
 }

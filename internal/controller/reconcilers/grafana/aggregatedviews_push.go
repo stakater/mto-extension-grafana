@@ -35,13 +35,14 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	tenantByOrgID map[int64]*extv1alpha1.TenantOrg,
 	bundles map[string]*tenantBundle,
 	prev extv1alpha1.AggregatedViewStatus,
+	useMinTenantRole bool,
 ) *extv1alpha1.AggregatedViewStatus {
 	log := logf.FromContext(ctx).WithName("AggregatedViews").
 		WithValues("login", user.Login, "userID", user.ID)
 
 	orgName := AggregatedViewOrgName(user.Login)
 
-	userTenants, currentRole, currentOrgID, err := r.resolveUserTenants(ctx, user, orgName, tenantByOrgID, bundles)
+	userTenants, tenantRoles, currentRole, currentOrgID, err := r.resolveUserTenants(ctx, user, orgName, tenantByOrgID, bundles)
 	if err != nil {
 		log.Error(err, "failed to list user orgs")
 		return &extv1alpha1.AggregatedViewStatus{
@@ -72,7 +73,8 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	// choice after the initial landing.
 	justAddedToAggregatedOrg := currentRole == ""
 
-	if err := r.ensureUserMembershipDiff(ctx, aggregatedOrgID, user, AggregatedViewRole, currentRole); err != nil {
+	desiredRole := aggregatedViewRoleFor(tenantRoles, useMinTenantRole)
+	if err := r.ensureUserMembershipDiff(ctx, aggregatedOrgID, user, desiredRole, currentRole); err != nil {
 		log.Error(err, "failed to ensure user membership in aggregated-view org")
 		return &extv1alpha1.AggregatedViewStatus{
 			Login: user.Login, UserID: user.ID, OrgName: orgName, OrgID: aggregatedOrgID,
@@ -137,16 +139,18 @@ func (r *AggregatedViewsReconciler) resolveUserTenants(
 	orgName string,
 	tenantByOrgID map[int64]*extv1alpha1.TenantOrg,
 	bundles map[string]*tenantBundle,
-) (userTenants []*tenantBundle, currentRole string, currentOrgID int64, err error) {
+) (userTenants []*tenantBundle, tenantRoles []string, currentRole string, currentOrgID int64, err error) {
 	memberships, err := r.apiClient.GetUserOrgs(ctx, user.ID)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, nil, "", 0, err
 	}
 	userTenants = make([]*tenantBundle, 0, len(memberships))
+	tenantRoles = make([]string, 0, len(memberships))
 	for _, m := range memberships {
 		if t, ok := tenantByOrgID[m.OrgID]; ok {
 			if b, ok2 := bundles[t.Name]; ok2 {
 				userTenants = append(userTenants, b)
+				tenantRoles = append(tenantRoles, m.Role)
 			}
 		}
 		if m.Name == orgName {
@@ -154,7 +158,7 @@ func (r *AggregatedViewsReconciler) resolveUserTenants(
 			currentOrgID = m.OrgID
 		}
 	}
-	return userTenants, currentRole, currentOrgID, nil
+	return userTenants, tenantRoles, currentRole, currentOrgID, nil
 }
 
 // pushAllBundles upserts every tenant bundle's folders, datasources, and

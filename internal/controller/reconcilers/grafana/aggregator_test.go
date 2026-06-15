@@ -275,11 +275,43 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 	})
 
 	Describe("AggregatedViewRole", func() {
-		It("is Viewer — owners never gain edit rights regardless of tenant role mix", func() {
-			// Hard-coded by design: prevents an Admin owner from adding other
-			// users to their org (which would leak cross-tenant content) and
-			// avoids the footgun of editing mirrors that self-heal.
+		It("is Viewer — the default floor for aggregated-view ownership", func() {
+			// Default policy (UseMinTenantRole=false): prevents privilege
+			// escalation by keeping every owner at Viewer. Editor-equivalent
+			// access (e.g., Explore for traces) is only unlocked via the
+			// opt-in UseMinTenantRole policy.
 			Expect(AggregatedViewRole).To(Equal("Viewer"))
+		})
+	})
+
+	Describe("aggregatedViewRoleFor", func() {
+		It("returns the static default (Viewer) when useMinTenantRole is off", func() {
+			Expect(aggregatedViewRoleFor([]string{"Admin", "Editor"}, false)).To(Equal("Viewer"))
+		})
+		It("returns Viewer when tenantRoles is empty regardless of flag", func() {
+			Expect(aggregatedViewRoleFor(nil, true)).To(Equal("Viewer"))
+			Expect(aggregatedViewRoleFor([]string{}, true)).To(Equal("Viewer"))
+		})
+		It("returns Editor when all tenants are Editor", func() {
+			Expect(aggregatedViewRoleFor([]string{"Editor", "Editor"}, true)).To(Equal("Editor"))
+		})
+		It("returns Editor when tenants are Admin + Editor (MIN clamps Admin)", func() {
+			Expect(aggregatedViewRoleFor([]string{"Admin", "Editor"}, true)).To(Equal("Editor"))
+		})
+		It("returns Viewer when any tenant is Viewer", func() {
+			Expect(aggregatedViewRoleFor([]string{"Admin", "Viewer"}, true)).To(Equal("Viewer"))
+			Expect(aggregatedViewRoleFor([]string{"Editor", "Viewer"}, true)).To(Equal("Viewer"))
+		})
+		It("returns Admin when every tenant is Admin", func() {
+			Expect(aggregatedViewRoleFor([]string{"Admin", "Admin"}, true)).To(Equal("Admin"))
+		})
+		It("treats unknown roles as Viewer-equivalent (safety)", func() {
+			// An unfamiliar role string must not accidentally promote — it
+			// gets clamped to Viewer so the MIN computation stays safe.
+			Expect(aggregatedViewRoleFor([]string{"Admin", "SomeFutureRole"}, true)).To(Equal("Viewer"))
+		})
+		It("is case-insensitive and trims whitespace", func() {
+			Expect(aggregatedViewRoleFor([]string{" admin ", "EDITOR"}, true)).To(Equal("Editor"))
 		})
 	})
 

@@ -79,6 +79,15 @@ type GrafanaDashboard struct {
 	Meta      GrafanaDashboardMeta   `json:"meta,omitempty"`
 }
 
+// GrafanaDashboardFull is the raw, full-fidelity dashboard payload from
+// /api/dashboards/uid/{uid}. Unlike GrafanaDashboard, the Dashboard field is
+// RawMessage so panels/templating/queries survive an unmarshal-marshal cycle.
+// Used when mirroring manually-created dashboards into aggregated-view orgs.
+type GrafanaDashboardFull struct {
+	Dashboard json.RawMessage      `json:"dashboard,omitempty"`
+	Meta      GrafanaDashboardMeta `json:"meta,omitempty"`
+}
+
 type GrafanaDashboardDetail struct {
 	ID            int             `json:"id,omitempty"`
 	UID           string          `json:"uid,omitempty"`

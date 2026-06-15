@@ -39,10 +39,12 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 	if err != nil {
 		log.Error(err, "failed to search dashboards for orphan cleanup")
 	}
+	foundDashUIDs := map[string]struct{}{}
 	for _, hit := range dashHits {
 		if hit == nil || !isMirrorUID(hit.UID) {
 			continue
 		}
+		foundDashUIDs[hit.UID] = struct{}{}
 		if _, ok := expectedDashUIDs[hit.UID]; ok {
 			continue
 		}
@@ -53,15 +55,26 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 			delete(r.dashHashCache, fmt.Sprintf("aggregated:%d:%s", aggregatedOrgID, hit.UID))
 		}
 	}
+	// Self-heal: if a mirror we expected isn't present (user deleted it
+	// from their aggregated view), the hash cache still believes it's
+	// pushed and would skip re-push forever. Drop the cache entry so the
+	// next reconcile's pushBundleDashboard re-creates it.
+	for uid := range expectedDashUIDs {
+		if _, ok := foundDashUIDs[uid]; !ok {
+			delete(r.dashHashCache, fmt.Sprintf("aggregated:%d:%s", aggregatedOrgID, uid))
+		}
+	}
 
 	dsList, err := r.apiClient.GetAllDatasourcesInOrg(ctx, aggregatedOrgID)
 	if err != nil {
 		log.Error(err, "failed to list datasources for orphan cleanup")
 	} else {
+		foundDSUIDs := map[string]struct{}{}
 		for _, ds := range dsList {
 			if ds == nil || !isMirrorUID(ds.UID) {
 				continue
 			}
+			foundDSUIDs[ds.UID] = struct{}{}
 			if _, ok := expectedDSUIDs[ds.UID]; ok {
 				continue
 			}
@@ -71,6 +84,13 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 			} else {
 				// Drop the cache entry so a future re-mirror isn't suppressed.
 				delete(r.dsHashCache, fmt.Sprintf("%d:%s", aggregatedOrgID, ds.UID))
+			}
+		}
+		// Self-heal: same as dashboards — if an expected mirror DS is
+		// missing, drop the cache so it gets re-pushed.
+		for uid := range expectedDSUIDs {
+			if _, ok := foundDSUIDs[uid]; !ok {
+				delete(r.dsHashCache, fmt.Sprintf("%d:%s", aggregatedOrgID, uid))
 			}
 		}
 	}

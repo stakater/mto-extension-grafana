@@ -50,6 +50,16 @@ type GrafanaReconciler struct {
 	// is caught within seconds instead of waiting for the baseline interval.
 	burstMu    sync.Mutex
 	burstState map[types.NamespacedName]burstState
+
+	// stageMu guards stageReconcilers. Stage reconcilers are memoized across
+	// reconcile cycles because they carry in-memory state — most importantly
+	// the dashboard / datasource hash caches — that must persist for the
+	// cache to do its job. Rebuilding them per reconcile (the previous
+	// behavior of GetReconcilerForStage) silently disables hash-skipping and
+	// causes every push to be re-issued, which bumps Grafana's dashboard
+	// version every cycle and forces user browsers to reload.
+	stageMu          sync.Mutex
+	stageReconcilers map[extv1alpha1.OperatorStageName]reconcilers.OperatorReconciler
 }
 
 // burstState holds the per-CR signals needed to decide whether a reconcile
@@ -134,7 +144,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
-		reconciler := GetReconcilerForStage(stage, reconcilers.ReconcilerDeps{
+		reconciler := r.reconcilerForStage(stage, reconcilers.ReconcilerDeps{
 			Client:    r.Client,
 			APIReader: r.APIReader,
 		})
@@ -246,6 +256,27 @@ func (r *GrafanaReconciler) forgetBurstState(key types.NamespacedName) {
 	r.burstMu.Lock()
 	defer r.burstMu.Unlock()
 	delete(r.burstState, key)
+}
+
+// reconcilerForStage returns the memoized stage reconciler, building it
+// once and reusing it across reconcile cycles so per-reconciler in-memory
+// state (notably the dashboard/datasource hash caches) survives. The free
+// GetReconcilerForStage helper remains for unit tests that need a fresh
+// instance per call.
+func (r *GrafanaReconciler) reconcilerForStage(stage extv1alpha1.OperatorStageName, deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
+	r.stageMu.Lock()
+	defer r.stageMu.Unlock()
+	if r.stageReconcilers == nil {
+		r.stageReconcilers = map[extv1alpha1.OperatorStageName]reconcilers.OperatorReconciler{}
+	}
+	if rc, ok := r.stageReconcilers[stage]; ok {
+		return rc
+	}
+	rc := GetReconcilerForStage(stage, deps)
+	if rc != nil {
+		r.stageReconcilers[stage] = rc
+	}
+	return rc
 }
 
 // applyBurstWindow returns the requeue interval to use, applying a tighter

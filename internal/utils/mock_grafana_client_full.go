@@ -372,6 +372,16 @@ func (m *FullMockGrafanaClient) GetDashboardInOrg(_ context.Context, orgID int64
 	return nil, fmt.Errorf("HttpClient GET /api/dashboards/uid/%s: status 404", uid)
 }
 
+func (m *FullMockGrafanaClient) GetDashboardFullInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDashboardFull, error) {
+	m.record("GetDashboardFullInOrg", orgID, uid)
+	if err := m.getError("GetDashboardFullInOrg", orgID); err != nil {
+		return nil, err
+	}
+	// Tests that need a real payload should preload it via a custom mock —
+	// the default returns 404 since no Grafana exists behind this mock.
+	return nil, fmt.Errorf("HttpClient GET /api/dashboards/uid/%s: status 404", uid)
+}
+
 func (m *FullMockGrafanaClient) GetAllDashboardsInOrg(_ context.Context, orgID int64, query string) ([]*api.GrafanaSearchResult, error) {
 	m.record("GetAllDashboardsInOrg", orgID, query)
 	if err := m.getError("GetAllDashboardsInOrg", orgID); err != nil {

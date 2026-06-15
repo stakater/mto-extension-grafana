@@ -128,6 +128,9 @@ func (m *benchMockClient) GetDashboard(_ context.Context, _ string) (*api.Grafan
 func (m *benchMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
 	return nil, fmt.Errorf("status 404")
 }
+func (m *benchMockClient) GetDashboardFullInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboardFull, error) {
+	return nil, fmt.Errorf("status 404")
+}
 func (m *benchMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
 	return nil, nil
 }

@@ -123,6 +123,9 @@ func (m *commonMockClient) GetDashboard(_ context.Context, _ string) (*api.Grafa
 func (m *commonMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
 	return nil, nil
 }
+func (m *commonMockClient) GetDashboardFullInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboardFull, error) {
+	return nil, nil
+}
 func (m *commonMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
 	return nil, nil
 }

@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 )
 
@@ -59,6 +61,7 @@ type Client interface {
 	CreateUpdateDashboardInOrg(ctx context.Context, orgID int64, payload *GrafanaDashboardRequest) (*GrafanaDashboardResponse, error)
 	GetDashboard(ctx context.Context, uid string) (*GrafanaDashboard, error)
 	GetDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboard, error)
+	GetDashboardFullInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboardFull, error)
 	GetAllDashboardsInOrg(ctx context.Context, orgID int64, query string) ([]*GrafanaSearchResult, error)
 
 	// Folder Permissions
@@ -142,23 +145,23 @@ func (c *httpClient) GetOrganization(ctx context.Context, orgId int) (*GrafanaOr
 	return &org, nil
 }
 
-// GET /api/orgs — paginated. Grafana caps `perpage` at 5000; we iterate until
-// a short page is returned. Without pagination, instances with >1000 orgs (the
-// default page size) would silently truncate.
+// GET /api/orgs — empirically, this endpoint returns ALL orgs (up to its
+// internal default page size of 1000) without any query parameters in this
+// Grafana version. Adding `?perpage=&page=` parameters returns an empty
+// array instead of paginating, so we call it bare. If you ever cross the
+// 1000-org ceiling, logs will warn and you'll want to switch to
+// /api/orgs/search (which requires elevated permissions).
 func (c *httpClient) GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganization, error) {
-	const perPage = 1000
-	var out []*GrafanaOrganization
-	for page := 1; ; page++ {
-		var batch []*GrafanaOrganization
-		path := fmt.Sprintf("/api/orgs?perpage=%d&page=%d", perPage, page)
-		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {
-			return nil, err
-		}
-		out = append(out, batch...)
-		if len(batch) < perPage {
-			return out, nil
-		}
+	var orgs []*GrafanaOrganization
+	if err := c.Request(ctx, httpclient.GET, "/api/orgs", nil, &orgs, true); err != nil {
+		return nil, err
 	}
+	if len(orgs) >= 1000 {
+		logf.FromContext(ctx).WithName("GrafanaClient").Info(
+			"GetAllOrganizations returned 1000 orgs — possibly truncated; orgs beyond this page won't be reconciled",
+			"count", len(orgs))
+	}
+	return orgs, nil
 }
 
 // --- SSO Settings ---
@@ -312,6 +315,19 @@ func (c *httpClient) GetDashboard(ctx context.Context, uid string) (*GrafanaDash
 // GET /api/dashboards/uid/:uid
 func (c *httpClient) GetDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboard, error) {
 	var res GrafanaDashboard
+	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/dashboards/uid/"+uid, orgID, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GetDashboardFullInOrg returns the full-fidelity dashboard payload (raw JSON
+// for the dashboard body). Use this when you need to preserve panels /
+// templating / queries — e.g., to mirror a manually-created dashboard into
+// another org without losing fields the typed struct doesn't model.
+func (c *httpClient) GetDashboardFullInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboardFull, error) {
+	var res GrafanaDashboardFull
 	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/dashboards/uid/"+uid, orgID, nil, &res, true)
 	if err != nil {
 		return nil, err

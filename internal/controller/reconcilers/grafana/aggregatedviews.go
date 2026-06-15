@@ -188,7 +188,7 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		if u == nil || u.Login == "" || u.IsDisabled {
 			continue
 		}
-		st := r.reconcileOneUser(ctx, vars, u, tenantByOrgID, bundles, prevByLogin[u.Login])
+		st := r.reconcileOneUser(ctx, vars, u, tenantByOrgID, bundles, prevByLogin[u.Login], pv.UseMinTenantRole)
 		if st != nil {
 			statuses = append(statuses, *st)
 		}

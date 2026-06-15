@@ -98,6 +98,9 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			bundle.datasources = append(bundle.datasources, ds)
 		}
 
+		// Track which base UIDs are CR-backed so the manual-dashboard pass
+		// below can skip them (CR wins on UID collision).
+		crBackedBaseUIDs := map[string]struct{}{}
 		for _, source := range dashboards {
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), tenant.Name) {
 				continue
@@ -109,12 +112,139 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			}
 			if item != nil {
 				bundle.dashboards = append(bundle.dashboards, *item)
+				if uid := extractDashboardUID(source); uid != "" {
+					crBackedBaseUIDs[uid] = struct{}{}
+				}
 			}
+		}
+
+		// Optional: also mirror dashboards that exist in this tenant org but
+		// have no CR backing them (manual / ClickOps content). Lets devs see
+		// their in-flight work in aggregated views before promoting to GitOps.
+		if cr.Spec.AggregatedViews != nil && cr.Spec.AggregatedViews.MirrorManualDashboards {
+			items, manualErrs := r.discoverManualDashboards(ctx, tenant, vars, bundle, crBackedBaseUIDs)
+			bundle.dashboards = append(bundle.dashboards, items...)
+			errs = append(errs, manualErrs...)
 		}
 
 		out[tenant.Name] = bundle
 	}
 	return out, errs
+}
+
+// discoverManualDashboards lists dashboards present in tenant.OrgID64 via the
+// Grafana Search API and builds mirror bundle items for any not already
+// backed by a CR and not themselves mirror-prefixed. Errors per dashboard
+// are collected but don't abort the whole tenant.
+func (r *AggregatedViewsReconciler) discoverManualDashboards(
+	ctx context.Context,
+	tenant *extv1alpha1.TenantOrg,
+	vars *extv1alpha1.OperatorReconcileVars,
+	bundle *tenantBundle,
+	crBackedBaseUIDs map[string]struct{},
+) ([]dashboardBundleItem, []error) {
+	log := logf.FromContext(ctx).WithName("AggregatedViews.phase1.manual").
+		WithValues("tenant", tenant.Name)
+
+	hits, err := r.apiClient.SearchInOrg(ctx, tenant.OrgID64,
+		api.NewGrafanaSearchParams().WithType(api.GrafanaSearchTypeDashboard).WithLimit(1000))
+	if err != nil {
+		return nil, []error{fmt.Errorf("phase1 manual-discover tenant %s: search: %w", tenant.Name, err)}
+	}
+
+	var items []dashboardBundleItem
+	var errs []error
+	for _, hit := range hits {
+		if hit == nil || hit.UID == "" {
+			continue
+		}
+		// Skip mirrors (shouldn't be in a tenant org, but guard anyway).
+		if isMirrorUID(hit.UID) {
+			continue
+		}
+		// CR wins on collision — if a CR already produced a mirror for this
+		// base UID, the manual one is the same dashboard.
+		if _, isCR := crBackedBaseUIDs[hit.UID]; isCR {
+			continue
+		}
+
+		item, err := r.buildManualDashboardBundleItem(ctx, tenant, vars, bundle, hit)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if item != nil {
+			items = append(items, *item)
+		}
+	}
+	log.V(1).Info("manual dashboards discovered", "count", len(items))
+	return items, errs
+}
+
+// buildManualDashboardBundleItem fetches a manually-created dashboard's full
+// JSON and rewrites it for the aggregated view (mirror UID + DS UID rewrite +
+// folder placement). Mirrors the CR-backed buildDashboardBundleItem but skips
+// changeTenant because the manual dashboard already has tenant-suffixed DS UIDs.
+func (r *AggregatedViewsReconciler) buildManualDashboardBundleItem(
+	ctx context.Context,
+	tenant *extv1alpha1.TenantOrg,
+	vars *extv1alpha1.OperatorReconcileVars,
+	bundle *tenantBundle,
+	hit *api.GrafanaSearchResult,
+) (*dashboardBundleItem, error) {
+	full, err := r.apiClient.GetDashboardFullInOrg(ctx, tenant.OrgID64, hit.UID)
+	if err != nil {
+		return nil, fmt.Errorf("phase1 manual tenant %s fetch %s: %w", tenant.Name, hit.UID, err)
+	}
+	if len(full.Dashboard) == 0 {
+		return nil, fmt.Errorf("phase1 manual tenant %s fetch %s: empty dashboard body", tenant.Name, hit.UID)
+	}
+
+	jsonRoot, err := ajson.Unmarshal(full.Dashboard)
+	if err != nil {
+		return nil, fmt.Errorf("phase1 manual tenant %s parse %s: %w", tenant.Name, hit.UID, err)
+	}
+	if err := rewriteDashboardDatasourceUIDsForMirror(jsonRoot, vars, tenant.Name); err != nil {
+		return nil, fmt.Errorf("phase1 manual tenant %s rewrite %s: %w", tenant.Name, hit.UID, err)
+	}
+
+	mirrorUID := deriveMirrorUID(tenant.Name, hit.UID)
+	if err := jsonRoot.AppendObject("uid", ajson.StringNode("", mirrorUID)); err != nil {
+		return nil, fmt.Errorf("phase1 manual tenant %s set uid %s: %w", tenant.Name, hit.UID, err)
+	}
+	// Strip volatile / id fields just like the CR path.
+	for _, k := range []string{"status", "id"} {
+		if jsonRoot.HasKey(k) {
+			if n, _ := jsonRoot.GetKey(k); n != nil {
+				_ = n.Delete()
+			}
+		}
+	}
+	newBytes, err := ajson.Marshal(jsonRoot)
+	if err != nil {
+		return nil, fmt.Errorf("phase1 manual tenant %s marshal %s: %w", tenant.Name, hit.UID, err)
+	}
+
+	// Place under the matching mirror sub-folder if the source's folder is
+	// one we mirrored; else under the tenant's top folder.
+	targetFolderUID := bundle.topFolderUID
+	if mirrorSub, ok := bundle.sourceFolderToMirror[full.Meta.FolderUID]; ok {
+		targetFolderUID = mirrorSub
+	}
+
+	req := &api.GrafanaDashboardRequest{
+		Message:   "Mirrored by Grafana Extension Operator (aggregated view, manual source)",
+		FolderUID: targetFolderUID,
+		Overwrite: true,
+	}
+	if err := json.Unmarshal(newBytes, &req.Dashboard); err != nil {
+		return nil, fmt.Errorf("phase1 manual tenant %s unmarshal %s: %w", tenant.Name, hit.UID, err)
+	}
+	return &dashboardBundleItem{
+		sourceCRName: "manual:" + hit.UID,
+		mirrorUID:    mirrorUID,
+		req:          req,
+	}, nil
 }
 
 // buildDashboardBundleItem produces a pre-built upsert request for a single

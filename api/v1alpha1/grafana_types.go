@@ -272,6 +272,41 @@ type AggregatedViewsSpec struct {
 	// +kubebuilder:default="[{{ .Tenant }}] "
 	// +optional
 	FolderPrefix string `json:"folderPrefix,omitempty"`
+
+	// MirrorManualDashboards, when true, also mirrors dashboards that exist
+	// in a tenant org but are NOT backed by a GrafanaDashboard CR (i.e.,
+	// created manually via the Grafana UI / API).
+	//
+	// Use case: developers iterate dashboards in ClickOps style before
+	// committing to GitOps. Without this flag, those in-flight dashboards
+	// are invisible in aggregated views; only GitOps-deployed dashboards
+	// appear.
+	//
+	// Trade-off: more API calls per reconcile (one Search + one GET per
+	// manual dashboard per tenant). Hash-caches short-circuit unchanged
+	// content so steady-state cost is modest.
+	// +optional
+	MirrorManualDashboards bool `json:"mirrorManualDashboards,omitempty"`
+
+	// UseMinTenantRole controls the owner's role in their aggregated-view org.
+	//
+	//   false (default) — every owner is Viewer in their aggregated view.
+	//     Safe: no privilege escalation, but Grafana Explore (incl. traces)
+	//     requires Editor+ and is therefore unavailable from the aggregated
+	//     view. Users switch to a tenant org for Explore.
+	//
+	//   true — the owner is granted the MIN of their tenant org roles
+	//     (Admin > Editor > Viewer). If they are Editor+ in every tenant
+	//     they belong to, they get Editor in the aggregated view and can
+	//     use Explore. If ANY tenant restricts them to Viewer, the
+	//     aggregated view is Viewer too — preserving the most restrictive
+	//     tenant's intent.
+	//
+	// Org membership management remains the operator's. Editor in Grafana
+	// cannot invite other users, so this does not enable cross-tenant
+	// content leakage via membership manipulation.
+	// +optional
+	UseMinTenantRole bool `json:"useMinTenantRole,omitempty"`
 }
 
 const (

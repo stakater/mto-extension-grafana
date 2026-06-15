@@ -21,11 +21,52 @@ const MirrorUIDPrefix = "m-"
 // The OrganisationsReconciler delete sweep skips orgs with this prefix.
 const AggregatedViewOrgNamePrefix = "Aggregate View — "
 
-// AggregatedViewRole is the role every owner gets in their aggregated-view
-// org. Viewer-only is deliberate: it prevents an Admin owner from inviting
-// other users (which would leak cross-tenant content) and removes the footgun
-// of editing mirrors that self-heal on the next reconcile.
+// AggregatedViewRole is the default role every owner gets in their
+// aggregated-view org when UseMinTenantRole is off. Viewer is deliberate:
+// it prevents an Admin owner from inviting other users (which would leak
+// cross-tenant content) and removes the footgun of editing mirrors that
+// self-heal on the next reconcile. When UseMinTenantRole is on, this is
+// the floor — anything below Viewer is clamped here.
 const AggregatedViewRole = "Viewer"
+
+// aggregatedViewRoleFor decides the owner's role in their aggregated-view
+// org. With useMinTenantRole=false, every owner is the static default
+// (Viewer). With useMinTenantRole=true, the role is the MIN of their
+// tenant roles (Admin > Editor > Viewer) — preserving the most restrictive
+// tenant's intent while still granting Editor in the aggregated view when
+// every tenant allows it.
+func aggregatedViewRoleFor(tenantRoles []string, useMinTenantRole bool) string {
+	if !useMinTenantRole || len(tenantRoles) == 0 {
+		return AggregatedViewRole
+	}
+	// Pick the lowest-ranked known role. Unknown roles are treated as
+	// Viewer-equivalent (rank 1) so a malformed membership doesn't
+	// silently grant Admin.
+	minRank := 4
+	minRole := AggregatedViewRole
+	for _, r := range tenantRoles {
+		rk, normalized := grafanaRoleRank(r)
+		if rk < minRank {
+			minRank = rk
+			minRole = normalized
+		}
+	}
+	return minRole
+}
+
+// grafanaRoleRank ranks Grafana org roles: Admin > Editor > Viewer.
+// Unknown roles map to Viewer-equivalent so they can't promote a user above
+// the most restrictive known role in a MIN computation.
+func grafanaRoleRank(role string) (int, string) {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "admin":
+		return 3, "Admin"
+	case "editor":
+		return 2, "Editor"
+	default:
+		return 1, "Viewer"
+	}
+}
 
 // grafanaUIDMaxLen is Grafana's hard limit on dashboard/datasource UIDs.
 const grafanaUIDMaxLen = 40

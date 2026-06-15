@@ -310,6 +310,29 @@ var _ = Describe("TenantOrg Helper Functions", func() {
 			spec := &GrafanaSpec{ResyncInterval: &d}
 			Expect(spec.GetResyncInterval()).To(Equal(MinResyncInterval))
 		})
+
+		It("should return AggregatedViewsResyncInterval when AggregatedViews is enabled and no explicit value", func() {
+			spec := &GrafanaSpec{
+				AggregatedViews: &AggregatedViewsSpec{Enabled: true},
+			}
+			Expect(spec.GetResyncInterval()).To(Equal(AggregatedViewsResyncInterval))
+		})
+
+		It("should fall back to default when AggregatedViews is configured but disabled", func() {
+			spec := &GrafanaSpec{
+				AggregatedViews: &AggregatedViewsSpec{Enabled: false},
+			}
+			Expect(spec.GetResyncInterval()).To(Equal(DefaultResyncInterval))
+		})
+
+		It("should honor an explicit ResyncInterval even when AggregatedViews is enabled", func() {
+			d := metav1.Duration{Duration: 60 * time.Second}
+			spec := &GrafanaSpec{
+				ResyncInterval:  &d,
+				AggregatedViews: &AggregatedViewsSpec{Enabled: true},
+			}
+			Expect(spec.GetResyncInterval()).To(Equal(60 * time.Second))
+		})
 	})
 
 	Describe("DelOrg additional tests", func() {

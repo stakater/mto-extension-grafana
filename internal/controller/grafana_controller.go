@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	krtunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,6 +42,22 @@ type GrafanaReconciler struct {
 	PerfMonitor *utils.PerformanceMonitor
 	Recorder    record.EventRecorder
 	APIReader   client.Reader
+
+	// burstMu guards burstState. burstState tracks, per Grafana CR, the last
+	// timestamp at which a "user-predicting" event was observed (spec change
+	// or tenant set change). Used to switch the requeue cadence to burst mode
+	// for AggregatedViewsBurstWindow after the event so a brand-new SSO login
+	// is caught within seconds instead of waiting for the baseline interval.
+	burstMu    sync.Mutex
+	burstState map[types.NamespacedName]burstState
+}
+
+// burstState holds the per-CR signals needed to decide whether a reconcile
+// should kick off a burst window. Only meaningful when AggregatedViews is on.
+type burstState struct {
+	lastBurstAt     time.Time
+	lastGeneration  int64
+	lastTenantCount int
 }
 
 // +kubebuilder:rbac:groups=grafana.integreatly.org,resources=grafanas,verbs=get;list;watch;create;update;patch
@@ -96,6 +114,14 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 
 	ext := &extv1alpha1.Grafana{}
 	if err := r.Get(ctx, req.NamespacedName, ext); err != nil {
+		if apierrors.IsNotFound(err) {
+			// CR was deleted — drop any in-memory burst-window state for it so
+			// the map doesn't grow over the operator's lifetime. Returning
+			// nil here also stops the existing "treat NotFound as error"
+			// behavior we used to have on this path.
+			r.forgetBurstState(req.NamespacedName)
+			return ctrl.Result{}, nil
+		}
 		errorString := "failed to get current resource, there is no reason to continue"
 		log.Error(err, errorString)
 		return ctrl.Result{}, err
@@ -203,9 +229,67 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		log.Info("requeuing due to tenant errors", "count", len(vars.TenantErrors), "after", resync)
 	}
 
+	// When AggregatedViews is enabled, briefly switch to a tighter requeue
+	// cadence after events that predict new SSO logins (spec change, tenant
+	// add/remove). Outside the burst window the baseline (resync) is used.
+	resync = r.applyBurstWindow(req.NamespacedName, ext, vars, resync)
+
 	// Periodic requeue ensures orphan cleanup runs even when delete events
 	// for GrafanaDatasource/GrafanaDashboard CRs are missed by the informer.
 	return ctrl.Result{RequeueAfter: resync}, nil
+}
+
+// forgetBurstState removes any tracked burst state for a deleted CR. Called
+// from the NotFound path of Reconcile so the in-memory map doesn't accumulate
+// stale keys over the operator's lifetime.
+func (r *GrafanaReconciler) forgetBurstState(key types.NamespacedName) {
+	r.burstMu.Lock()
+	defer r.burstMu.Unlock()
+	delete(r.burstState, key)
+}
+
+// applyBurstWindow returns the requeue interval to use, applying a tighter
+// "burst" cadence when AggregatedViews is enabled and a user-predicting
+// event was just observed. Stateful across reconciles via r.burstState so
+// the window closes after AggregatedViewsBurstWindow of quiet.
+func (r *GrafanaReconciler) applyBurstWindow(
+	key types.NamespacedName,
+	ext *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+	baseline time.Duration,
+) time.Duration {
+	if ext.Spec.AggregatedViews == nil || !ext.Spec.AggregatedViews.Enabled {
+		return baseline
+	}
+
+	activeTenantCount := 0
+	for _, org := range vars.Organisations {
+		if org != nil && org.Status == extv1alpha1.TenantOrgStatusActive {
+			activeTenantCount++
+		}
+	}
+
+	r.burstMu.Lock()
+	defer r.burstMu.Unlock()
+	if r.burstState == nil {
+		r.burstState = map[types.NamespacedName]burstState{}
+	}
+	state := r.burstState[key]
+
+	// Open / refresh the burst window when the CR's generation changed
+	// (spec edit) or the active tenant set changed.
+	if state.lastGeneration != ext.Generation || state.lastTenantCount != activeTenantCount {
+		state.lastBurstAt = time.Now()
+		state.lastGeneration = ext.Generation
+		state.lastTenantCount = activeTenantCount
+	}
+	r.burstState[key] = state
+
+	if time.Since(state.lastBurstAt) < extv1alpha1.AggregatedViewsBurstWindow &&
+		extv1alpha1.AggregatedViewsBurstInterval < baseline {
+		return extv1alpha1.AggregatedViewsBurstInterval
+	}
+	return baseline
 }
 
 // updateStatusWithRetry re-fetches the latest CR, copies the desired status

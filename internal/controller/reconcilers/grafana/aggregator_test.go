@@ -49,6 +49,18 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 			Expect(len(uid)).To(BeNumerically("<=", grafanaUIDMaxLen))
 		})
 
+		It("keeps uniqueness across truncated long baseUIDs via the hash anchor", func() {
+			// Two baseUIDs that share an arbitrarily long common prefix —
+			// the only differentiating bytes fall AFTER the 40-char cap. The
+			// hash8 segment must keep the result unique.
+			common := strings.Repeat("a", 50)
+			a := deriveMirrorUID("tenantA", common+"-X")
+			b := deriveMirrorUID("tenantA", common+"-Y")
+			Expect(a).NotTo(Equal(b), "hash8 must keep truncated UIDs unique")
+			Expect(len(a)).To(Equal(grafanaUIDMaxLen))
+			Expect(len(b)).To(Equal(grafanaUIDMaxLen))
+		})
+
 		It("isMirrorUID returns true for its own outputs", func() {
 			Expect(isMirrorUID(deriveMirrorUID("t", "u"))).To(BeTrue())
 			Expect(isMirrorUID("u")).To(BeFalse())

@@ -280,14 +280,14 @@ type GrafanaFolderReference struct {
 // --- Users ---
 
 type GrafanaUser struct {
-	ID            int64  `json:"id"`
-	Login         string `json:"login"`
-	Email         string `json:"email,omitempty"`
-	Name          string `json:"name,omitempty"`
-	IsAdmin       bool   `json:"isAdmin,omitempty"`
-	IsDisabled    bool   `json:"isDisabled,omitempty"`
-	AuthLabels    []any  `json:"authLabels,omitempty"`
-	LastSeenAtAge string `json:"lastSeenAtAge,omitempty"`
+	ID            int64    `json:"id"`
+	Login         string   `json:"login"`
+	Email         string   `json:"email,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	IsAdmin       bool     `json:"isAdmin,omitempty"`
+	IsDisabled    bool     `json:"isDisabled,omitempty"`
+	AuthLabels    []string `json:"authLabels,omitempty"`
+	LastSeenAtAge string   `json:"lastSeenAtAge,omitempty"`
 	// OrgID is the user's default org. Only populated by /api/users/{id}
 	// (single-user GET); the list endpoint omits it.
 	OrgID int64 `json:"orgId,omitempty"`

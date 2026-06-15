@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 )
@@ -143,14 +142,23 @@ func (c *httpClient) GetOrganization(ctx context.Context, orgId int) (*GrafanaOr
 	return &org, nil
 }
 
-// GET /api/orgs?perpage=10&page=1
+// GET /api/orgs — paginated. Grafana caps `perpage` at 5000; we iterate until
+// a short page is returned. Without pagination, instances with >1000 orgs (the
+// default page size) would silently truncate.
 func (c *httpClient) GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganization, error) {
-	var orgs []*GrafanaOrganization
-	err := c.Request(ctx, httpclient.GET, "/api/orgs", nil, &orgs, true)
-	if err != nil {
-		return nil, err
+	const perPage = 1000
+	var out []*GrafanaOrganization
+	for page := 1; ; page++ {
+		var batch []*GrafanaOrganization
+		path := fmt.Sprintf("/api/orgs?perpage=%d&page=%d", perPage, page)
+		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+		if len(batch) < perPage {
+			return out, nil
+		}
 	}
-	return orgs, nil
 }
 
 // --- SSO Settings ---
@@ -582,26 +590,34 @@ func IsConflictErr(err error) bool {
 }
 
 // IsHTTPStatus reports whether err wraps a response with the given status code.
-// Prefers a typed StatusCode() interface, with a substring fallback for client
-// shapes that surface status as text only.
+// Uses errors.As against the StatusCode() interface — no substring matching,
+// so JSON bodies / wrapped messages containing literal "status 409" can't
+// produce a false positive.
 func IsHTTPStatus(err error, code int) bool {
 	type statusCoder interface{ StatusCode() int }
 	var sc statusCoder
-	if errors.As(err, &sc) && sc.StatusCode() == code {
-		return true
-	}
-	needle := fmt.Sprintf("status %d", code)
-	return strings.Contains(strings.ToLower(err.Error()), needle)
+	return errors.As(err, &sc) && sc.StatusCode() == code
 }
 
 // --- Users (admin scope) ---
 
+// GetAllUsers walks /api/users pages until a short page is returned. Without
+// pagination, Grafana's default page (1000) silently truncates large instances
+// and any user beyond it never gets an aggregated-view org.
 func (c *httpClient) GetAllUsers(ctx context.Context) ([]*GrafanaUser, error) {
-	var res []*GrafanaUser
-	if err := c.Request(ctx, httpclient.GET, "/api/users", nil, &res, true); err != nil {
-		return nil, err
+	const perPage = 1000
+	var out []*GrafanaUser
+	for page := 1; ; page++ {
+		var batch []*GrafanaUser
+		path := fmt.Sprintf("/api/users?perpage=%d&page=%d", perPage, page)
+		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+		if len(batch) < perPage {
+			return out, nil
+		}
 	}
-	return res, nil
 }
 
 func (c *httpClient) GetUserOrgs(ctx context.Context, userID int64) ([]*GrafanaUserOrgMembership, error) {

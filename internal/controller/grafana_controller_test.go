@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -33,6 +34,89 @@ import (
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
+
+var _ = Describe("applyBurstWindow", Label("unit"), func() {
+	var (
+		key      types.NamespacedName
+		r        *GrafanaReconciler
+		ext      *extv1alpha1.Grafana
+		vars     *extv1alpha1.OperatorReconcileVars
+		baseline = extv1alpha1.AggregatedViewsResyncInterval // 10s
+	)
+
+	BeforeEach(func() {
+		key = types.NamespacedName{Name: "g", Namespace: "ns"}
+		r = &GrafanaReconciler{}
+		ext = &extv1alpha1.Grafana{
+			ObjectMeta: metav1.ObjectMeta{Generation: 1},
+			Spec:       extv1alpha1.GrafanaSpec{AggregatedViews: &extv1alpha1.AggregatedViewsSpec{Enabled: true}},
+		}
+		vars = &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{
+				{Name: "t1", Status: extv1alpha1.TenantOrgStatusActive, OrgID64: 1},
+			},
+		}
+	})
+
+	It("returns baseline when AggregatedViews is disabled", func() {
+		ext.Spec.AggregatedViews = nil
+		Expect(r.applyBurstWindow(key, ext, vars, 30*time.Second)).To(Equal(30 * time.Second))
+	})
+
+	It("returns burst interval on the reconcile that observes a new generation", func() {
+		// First call — state was zero, generation=1 differs, burst opens.
+		got := r.applyBurstWindow(key, ext, vars, baseline)
+		Expect(got).To(Equal(extv1alpha1.AggregatedViewsBurstInterval))
+	})
+
+	It("returns burst interval when tenant count changes", func() {
+		// Prime state so that gen+count both match — no burst on first probe.
+		_ = r.applyBurstWindow(key, ext, vars, baseline)
+		// Same generation, fresh poll within burst window — still burst since
+		// the window is open from the first observation.
+		Expect(r.applyBurstWindow(key, ext, vars, baseline)).To(Equal(extv1alpha1.AggregatedViewsBurstInterval))
+
+		// Force the window closed, then add a tenant — burst reopens.
+		r.burstState[key] = burstState{
+			lastBurstAt:     time.Now().Add(-2 * extv1alpha1.AggregatedViewsBurstWindow),
+			lastGeneration:  ext.Generation,
+			lastTenantCount: 1,
+		}
+		vars.Organisations = append(vars.Organisations,
+			&extv1alpha1.TenantOrg{Name: "t2", Status: extv1alpha1.TenantOrgStatusActive, OrgID64: 2})
+		Expect(r.applyBurstWindow(key, ext, vars, baseline)).To(Equal(extv1alpha1.AggregatedViewsBurstInterval))
+	})
+
+	It("returns baseline after the burst window expires", func() {
+		_ = r.applyBurstWindow(key, ext, vars, baseline)
+		r.burstState[key] = burstState{
+			lastBurstAt:     time.Now().Add(-2 * extv1alpha1.AggregatedViewsBurstWindow),
+			lastGeneration:  ext.Generation,
+			lastTenantCount: 1,
+		}
+		Expect(r.applyBurstWindow(key, ext, vars, baseline)).To(Equal(baseline))
+	})
+
+	It("never returns a value larger than baseline", func() {
+		// Burst is open but baseline is tighter than burst interval.
+		_ = r.applyBurstWindow(key, ext, vars, baseline)
+		tight := 1 * time.Second
+		Expect(r.applyBurstWindow(key, ext, vars, tight)).To(Equal(tight))
+	})
+
+	It("only counts Active tenant orgs", func() {
+		_ = r.applyBurstWindow(key, ext, vars, baseline)
+		r.burstState[key] = burstState{
+			lastBurstAt:     time.Now().Add(-2 * extv1alpha1.AggregatedViewsBurstWindow),
+			lastGeneration:  ext.Generation,
+			lastTenantCount: 1,
+		}
+		// Add a non-Active tenant — count should NOT change, no burst.
+		vars.Organisations = append(vars.Organisations,
+			&extv1alpha1.TenantOrg{Name: "t2", Status: extv1alpha1.TenantOrgStatusCreate, OrgID64: 2})
+		Expect(r.applyBurstWindow(key, ext, vars, baseline)).To(Equal(baseline))
+	})
+})
 
 var _ = Describe("Grafana Controller", Ordered, func() {
 	Context("GetReconcilerForStage", Label("controller"), func() {

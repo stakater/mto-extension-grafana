@@ -344,6 +344,9 @@ spec:
                     orgName:
                       type: string
                     phase:
+                      description: |-
+                        AggregatedViewPhase is the lifecycle state of a single user's aggregated
+                        view. Kept as a typed string so callers can't pass arbitrary literals.
                       type: string
                     tenants:
                       items:

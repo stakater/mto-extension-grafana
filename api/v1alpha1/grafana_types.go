@@ -32,8 +32,7 @@ const (
 	TenantOrgStatusActive TenantOrgStatus = "Active"
 	// TenantOrgStatusAggregated marks an operator-managed aggregated-view
 	// org — not backed by a Tenant CR, exempt from the orphan-org delete sweep.
-	TenantOrgStatusAggregated       TenantOrgStatus = "Aggregated"
-	TenantOrgStatusAggregatedCreate TenantOrgStatus = "AggregatedCreate"
+	TenantOrgStatusAggregated TenantOrgStatus = "Aggregated"
 )
 
 type TenantOrg struct {
@@ -278,16 +277,33 @@ type AggregatedViewsSpec struct {
 const (
 	DefaultResyncInterval = 30 * time.Second
 	MinResyncInterval     = 10 * time.Second
+	// AggregatedViewsResyncInterval is the default resync cadence used when
+	// AggregatedViews is enabled. New SSO users only appear via polling, so
+	// a tighter baseline bounds the worst-case "cold login" latency. Hash
+	// caches absorb the extra reconciles when nothing changed.
+	AggregatedViewsResyncInterval = 10 * time.Second
+	// AggregatedViewsBurstInterval is the requeue cadence used briefly after
+	// an event that predicts new logins (CR spec change, tenant added).
+	AggregatedViewsBurstInterval = 2 * time.Second
+	// AggregatedViewsBurstWindow caps how long burst polling stays active
+	// after a triggering event before falling back to the baseline.
+	AggregatedViewsBurstWindow = 60 * time.Second
 )
 
 // GetResyncInterval returns the configured resync interval, clamped to MinResyncInterval.
-// Returns DefaultResyncInterval (30s) when not explicitly set.
+// Returns DefaultResyncInterval (30s) when not explicitly set, except when
+// AggregatedViews is enabled — in that case the default tightens to
+// AggregatedViewsResyncInterval (10s) so new SSO logins are detected quickly.
+// An explicit spec.resyncInterval always wins over this default.
 func (s *GrafanaSpec) GetResyncInterval() time.Duration {
 	if s.ResyncInterval != nil {
 		if s.ResyncInterval.Duration < MinResyncInterval {
 			return MinResyncInterval
 		}
 		return s.ResyncInterval.Duration
+	}
+	if s.AggregatedViews != nil && s.AggregatedViews.Enabled {
+		return AggregatedViewsResyncInterval
 	}
 	return DefaultResyncInterval
 }
@@ -336,18 +352,33 @@ type GrafanaStatus struct {
 	AggregatedViews []AggregatedViewStatus `json:"aggregatedViews,omitempty"`
 }
 
+// AggregatedViewPhase is the lifecycle state of a single user's aggregated
+// view. Kept as a typed string so callers can't pass arbitrary literals.
+type AggregatedViewPhase string
+
+const (
+	// AggregatedViewPhaseActive — org exists, all content mirrored.
+	AggregatedViewPhaseActive AggregatedViewPhase = "Active"
+	// AggregatedViewPhasePartialMirror — org exists, some bundle pushes failed.
+	// Set on a transient/per-item failure; next reconcile may recover.
+	AggregatedViewPhasePartialMirror AggregatedViewPhase = "PartialMirror"
+	// AggregatedViewPhaseFailed — terminal failure for this user this cycle
+	// (membership resolution, org creation, etc.). No content was pushed.
+	AggregatedViewPhaseFailed AggregatedViewPhase = "Failed"
+)
+
 // AggregatedViewStatus describes one user's aggregated-view org.
 type AggregatedViewStatus struct {
-	Login           string   `json:"login"`
-	UserID          int64    `json:"userID,omitempty"`
-	OrgName         string   `json:"orgName"`
-	OrgID           int64    `json:"orgID,omitempty"`
-	Tenants         []string `json:"tenants,omitempty"`
-	Phase           string   `json:"phase,omitempty"`
-	LastSyncTime    string   `json:"lastSyncTime,omitempty"`
-	DashboardCount  int      `json:"dashboardCount,omitempty"`
-	DatasourceCount int      `json:"datasourceCount,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	Login           string              `json:"login"`
+	UserID          int64               `json:"userID,omitempty"`
+	OrgName         string              `json:"orgName"`
+	OrgID           int64               `json:"orgID,omitempty"`
+	Tenants         []string            `json:"tenants,omitempty"`
+	Phase           AggregatedViewPhase `json:"phase,omitempty"`
+	LastSyncTime    string              `json:"lastSyncTime,omitempty"`
+	DashboardCount  int                 `json:"dashboardCount,omitempty"`
+	DatasourceCount int                 `json:"datasourceCount,omitempty"`
+	Error           string              `json:"error,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

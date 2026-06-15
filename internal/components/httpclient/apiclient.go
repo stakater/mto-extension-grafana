@@ -24,6 +24,23 @@ type Client interface {
 	RequestWithOrgID(ctx context.Context, method httpVerb, path string, orgID int64, body any, object any, want2xx bool) error
 }
 
+// HTTPError is returned by Request* when the response is non-2xx and the
+// caller asked for 2xx. It exposes StatusCode() so callers can match without
+// string parsing.
+type HTTPError struct {
+	Method string
+	Path   string
+	Status int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("HttpClient %s %s: status %d", e.Method, e.Path, e.Status)
+}
+
+// StatusCode lets callers use errors.As to extract the HTTP status without
+// substring matching on the error string.
+func (e *HTTPError) StatusCode() int { return e.Status }
+
 // ---- HTTP verbs ----
 
 // HTTP verbs used in requests.
@@ -156,7 +173,7 @@ func (c *httpClient) do(req *http.Request, want2xx bool) ([]byte, error) {
 	if want2xx && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
 		// Don't log the full response body as it might contain sensitive data
 		c.log.Error(fmt.Errorf("HTTP error"), "HTTP request failed", "method", req.Method, "path", req.URL.Path, "status", resp.StatusCode)
-		return nil, fmt.Errorf("HttpClient %s %s: status %d", req.Method, req.URL.Path, resp.StatusCode)
+		return nil, &HTTPError{Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode}
 	}
 
 	return b, nil

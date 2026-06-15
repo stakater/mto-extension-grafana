@@ -69,30 +69,22 @@ func IsAggregatedViewOrgName(name string) bool {
 
 // deriveMirrorUID returns a deterministic ≤40-char UID for a mirror of
 // (memberTenant, baseUID). Form: "m-<tenantShort>-<hash8>-<baseUID>",
-// truncated to fit; falls back to hash-only when even the head won't fit.
+// truncated to fit. The hash8 prefix (32 bits of SHA-256(tenant:baseUID))
+// is the uniqueness anchor — truncating the trailing baseUID does not lose
+// collision resistance.
 func deriveMirrorUID(memberTenant, baseUID string) string {
 	tenantShort := memberTenant
 	if len(tenantShort) > 8 {
 		tenantShort = tenantShort[:8]
 	}
 	sum := sha256.Sum256([]byte(memberTenant + ":" + baseUID))
-	hex32 := hex.EncodeToString(sum[:])
-	hash8 := hex32[:8]
+	hash8 := hex.EncodeToString(sum[:])[:8]
 
-	readable := fmt.Sprintf("%s%s-%s-%s", MirrorUIDPrefix, tenantShort, hash8, baseUID)
-	if len(readable) <= grafanaUIDMaxLen {
-		return readable
+	uid := fmt.Sprintf("%s%s-%s-%s", MirrorUIDPrefix, tenantShort, hash8, baseUID)
+	if len(uid) > grafanaUIDMaxLen {
+		return uid[:grafanaUIDMaxLen]
 	}
-	headLen := len(MirrorUIDPrefix) + len(tenantShort) + 1 + len(hash8) + 1
-	remaining := grafanaUIDMaxLen - headLen
-	if remaining > 0 && len(baseUID) > remaining {
-		return readable[:grafanaUIDMaxLen]
-	}
-	fallback := MirrorUIDPrefix + tenantShort + "-" + hex32
-	if len(fallback) > grafanaUIDMaxLen {
-		fallback = fallback[:grafanaUIDMaxLen]
-	}
-	return fallback
+	return uid
 }
 
 func isMirrorUID(uid string) bool { return strings.HasPrefix(uid, MirrorUIDPrefix) }

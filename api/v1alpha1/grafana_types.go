@@ -30,6 +30,9 @@ const (
 	TenantOrgStatusCreate TenantOrgStatus = "Create"
 	TenantOrgStatusDelete TenantOrgStatus = "Delete"
 	TenantOrgStatusActive TenantOrgStatus = "Active"
+	// TenantOrgStatusAggregated marks an operator-managed aggregated-view
+	// org — not backed by a Tenant CR, exempt from the orphan-org delete sweep.
+	TenantOrgStatusAggregated TenantOrgStatus = "Aggregated"
 )
 
 type TenantOrg struct {
@@ -250,21 +253,92 @@ type GrafanaSpec struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Resync Interval"
 	ResyncInterval *metav1.Duration `json:"resyncInterval,omitempty"`
+	// AggregatedViews enables per-user aggregated-view orgs.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Aggregated Views"
+	AggregatedViews *AggregatedViewsSpec `json:"aggregatedViews,omitempty"`
+}
+
+// AggregatedViewsSpec creates one "Aggregate View — <login>" org per Grafana
+// user, mirroring read-only copies of dashboards + datasources from every
+// tenant org the user belongs to. Users always land in their aggregated view
+// on login. Disabled by default for upgrade safety.
+type AggregatedViewsSpec struct {
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// FolderPrefix is a Go template applied to each mirrored folder title.
+	// Available variables: {{ .Tenant }}.
+	// +kubebuilder:default="[{{ .Tenant }}] "
+	// +optional
+	FolderPrefix string `json:"folderPrefix,omitempty"`
+
+	// MirrorManualDashboards, when true, also mirrors dashboards that exist
+	// in a tenant org but are NOT backed by a GrafanaDashboard CR (i.e.,
+	// created manually via the Grafana UI / API).
+	//
+	// Use case: developers iterate dashboards in ClickOps style before
+	// committing to GitOps. Without this flag, those in-flight dashboards
+	// are invisible in aggregated views; only GitOps-deployed dashboards
+	// appear.
+	//
+	// Trade-off: more API calls per reconcile (one Search + one GET per
+	// manual dashboard per tenant). Hash-caches short-circuit unchanged
+	// content so steady-state cost is modest.
+	// +optional
+	MirrorManualDashboards bool `json:"mirrorManualDashboards,omitempty"`
+
+	// UseMinTenantRole controls the owner's role in their aggregated-view org.
+	//
+	//   false (default) — every owner is Viewer in their aggregated view.
+	//     Safe: no privilege escalation, but Grafana Explore (incl. traces)
+	//     requires Editor+ and is therefore unavailable from the aggregated
+	//     view. Users switch to a tenant org for Explore.
+	//
+	//   true — the owner is granted the MIN of their tenant org roles
+	//     (Admin > Editor > Viewer). If they are Editor+ in every tenant
+	//     they belong to, they get Editor in the aggregated view and can
+	//     use Explore. If ANY tenant restricts them to Viewer, the
+	//     aggregated view is Viewer too — preserving the most restrictive
+	//     tenant's intent.
+	//
+	// Org membership management remains the operator's. Editor in Grafana
+	// cannot invite other users, so this does not enable cross-tenant
+	// content leakage via membership manipulation.
+	// +optional
+	UseMinTenantRole bool `json:"useMinTenantRole,omitempty"`
 }
 
 const (
 	DefaultResyncInterval = 30 * time.Second
 	MinResyncInterval     = 10 * time.Second
+	// AggregatedViewsResyncInterval is the default resync cadence used when
+	// AggregatedViews is enabled. New SSO users only appear via polling, so
+	// a tighter baseline bounds the worst-case "cold login" latency. Hash
+	// caches absorb the extra reconciles when nothing changed.
+	AggregatedViewsResyncInterval = 10 * time.Second
+	// AggregatedViewsBurstInterval is the requeue cadence used briefly after
+	// an event that predicts new logins (CR spec change, tenant added).
+	AggregatedViewsBurstInterval = 2 * time.Second
+	// AggregatedViewsBurstWindow caps how long burst polling stays active
+	// after a triggering event before falling back to the baseline.
+	AggregatedViewsBurstWindow = 60 * time.Second
 )
 
 // GetResyncInterval returns the configured resync interval, clamped to MinResyncInterval.
-// Returns DefaultResyncInterval (30s) when not explicitly set.
+// Returns DefaultResyncInterval (30s) when not explicitly set, except when
+// AggregatedViews is enabled — in that case the default tightens to
+// AggregatedViewsResyncInterval (10s) so new SSO logins are detected quickly.
+// An explicit spec.resyncInterval always wins over this default.
 func (s *GrafanaSpec) GetResyncInterval() time.Duration {
 	if s.ResyncInterval != nil {
 		if s.ResyncInterval.Duration < MinResyncInterval {
 			return MinResyncInterval
 		}
 		return s.ResyncInterval.Duration
+	}
+	if s.AggregatedViews != nil && s.AggregatedViews.Enabled {
+		return AggregatedViewsResyncInterval
 	}
 	return DefaultResyncInterval
 }
@@ -307,6 +381,39 @@ type GrafanaStatus struct {
 	// +listType=set
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	ManagedFolderUIDs []string `json:"managedFolderUIDs,omitempty"`
+	// AggregatedViews reports per-user aggregated-view state.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	AggregatedViews []AggregatedViewStatus `json:"aggregatedViews,omitempty"`
+}
+
+// AggregatedViewPhase is the lifecycle state of a single user's aggregated
+// view. Kept as a typed string so callers can't pass arbitrary literals.
+type AggregatedViewPhase string
+
+const (
+	// AggregatedViewPhaseActive — org exists, all content mirrored.
+	AggregatedViewPhaseActive AggregatedViewPhase = "Active"
+	// AggregatedViewPhasePartialMirror — org exists, some bundle pushes failed.
+	// Set on a transient/per-item failure; next reconcile may recover.
+	AggregatedViewPhasePartialMirror AggregatedViewPhase = "PartialMirror"
+	// AggregatedViewPhaseFailed — terminal failure for this user this cycle
+	// (membership resolution, org creation, etc.). No content was pushed.
+	AggregatedViewPhaseFailed AggregatedViewPhase = "Failed"
+)
+
+// AggregatedViewStatus describes one user's aggregated-view org.
+type AggregatedViewStatus struct {
+	Login           string              `json:"login"`
+	UserID          int64               `json:"userID,omitempty"`
+	OrgName         string              `json:"orgName"`
+	OrgID           int64               `json:"orgID,omitempty"`
+	Tenants         []string            `json:"tenants,omitempty"`
+	Phase           AggregatedViewPhase `json:"phase,omitempty"`
+	LastSyncTime    string              `json:"lastSyncTime,omitempty"`
+	DashboardCount  int                 `json:"dashboardCount,omitempty"`
+	DatasourceCount int                 `json:"datasourceCount,omitempty"`
+	Error           string              `json:"error,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

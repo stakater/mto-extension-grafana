@@ -38,6 +38,53 @@ spec:
             type: object
           spec:
             properties:
+              aggregatedViews:
+                description: AggregatedViews enables per-user aggregated-view orgs.
+                properties:
+                  enabled:
+                    type: boolean
+                  folderPrefix:
+                    default: '[{{ .Tenant }}] '
+                    description: |-
+                      FolderPrefix is a Go template applied to each mirrored folder title.
+                      Available variables: {{ .Tenant }}.
+                    type: string
+                  mirrorManualDashboards:
+                    description: |-
+                      MirrorManualDashboards, when true, also mirrors dashboards that exist
+                      in a tenant org but are NOT backed by a GrafanaDashboard CR (i.e.,
+                      created manually via the Grafana UI / API).
+
+                      Use case: developers iterate dashboards in ClickOps style before
+                      committing to GitOps. Without this flag, those in-flight dashboards
+                      are invisible in aggregated views; only GitOps-deployed dashboards
+                      appear.
+
+                      Trade-off: more API calls per reconcile (one Search + one GET per
+                      manual dashboard per tenant). Hash-caches short-circuit unchanged
+                      content so steady-state cost is modest.
+                    type: boolean
+                  useMinTenantRole:
+                    description: |-
+                      UseMinTenantRole controls the owner's role in their aggregated-view org.
+
+                        false (default) — every owner is Viewer in their aggregated view.
+                          Safe: no privilege escalation, but Grafana Explore (incl. traces)
+                          requires Editor+ and is therefore unavailable from the aggregated
+                          view. Users switch to a tenant org for Explore.
+
+                        true — the owner is granted the MIN of their tenant org roles
+                          (Admin > Editor > Viewer). If they are Editor+ in every tenant
+                          they belong to, they get Editor in the aggregated view and can
+                          use Explore. If ANY tenant restricts them to Viewer, the
+                          aggregated view is Viewer too — preserving the most restrictive
+                          tenant's intent.
+
+                      Org membership management remains the operator's. Editor in Grafana
+                      cannot invite other users, so this does not enable cross-tenant
+                      content leakage via membership manipulation.
+                    type: boolean
+                type: object
               deletionPolicy:
                 default: Delete
                 description: DeletionPolicyType defines the policy for handling resource
@@ -310,6 +357,44 @@ spec:
           status:
             description: GrafanaStatus defines the observed state of Grafana Extension.
             properties:
+              aggregatedViews:
+                description: AggregatedViews reports per-user aggregated-view state.
+                items:
+                  description: AggregatedViewStatus describes one user's aggregated-view
+                    org.
+                  properties:
+                    dashboardCount:
+                      type: integer
+                    datasourceCount:
+                      type: integer
+                    error:
+                      type: string
+                    lastSyncTime:
+                      type: string
+                    login:
+                      type: string
+                    orgID:
+                      format: int64
+                      type: integer
+                    orgName:
+                      type: string
+                    phase:
+                      description: |-
+                        AggregatedViewPhase is the lifecycle state of a single user's aggregated
+                        view. Kept as a typed string so callers can't pass arbitrary literals.
+                      type: string
+                    tenants:
+                      items:
+                        type: string
+                      type: array
+                    userID:
+                      format: int64
+                      type: integer
+                  required:
+                  - login
+                  - orgName
+                  type: object
+                type: array
               conditions:
                 description: Conditions represent the latest available observations
                   of the Grafana Extension's state.
@@ -369,10 +454,8 @@ spec:
                   type: object
                 type: array
               managedFolderUIDs:
-                description: |-
-                  ManagedFolderUIDs tracks folder UIDs created by the operator in tenant
-                  orgs. Persists across GrafanaFolder/GrafanaDashboard CR deletions so
-                  orphan cleanup can still find and remove folders the operator created.
+                description: ManagedFolderUIDs tracks folder UIDs created by the operator
+                  in tenant orgs.
                 items:
                   type: string
                 type: array

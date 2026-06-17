@@ -51,7 +51,7 @@ func newConfigMockClient() *configMockClient {
 func (m *configMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
 	return &api.GrafanaHealth{}, nil
 }
-func (m *configMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+func (m *configMockClient) DeleteOrganization(_ context.Context, _ int64) (*api.GrafanaDefaultResponse, error) {
 	return nil, nil
 }
 func (m *configMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
@@ -120,6 +120,9 @@ func (m *configMockClient) GetDashboard(_ context.Context, _ string) (*api.Grafa
 func (m *configMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
 	return nil, nil
 }
+func (m *configMockClient) GetDashboardFullInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboardFull, error) {
+	return nil, nil
+}
 func (m *configMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
 	return nil, nil
 }
@@ -158,6 +161,21 @@ func (m *configMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) 
 }
 func (m *configMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
 	return nil, nil
+}
+func (m *configMockClient) GetAllUsers(_ context.Context) ([]*api.GrafanaUser, error) {
+	return nil, nil
+}
+func (m *configMockClient) GetUserOrgs(_ context.Context, _ int64) ([]*api.GrafanaUserOrgMembership, error) {
+	return nil, nil
+}
+func (m *configMockClient) AddUserToOrg(_ context.Context, _ int64, _, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *configMockClient) UpdateUserRoleInOrg(_ context.Context, _, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *configMockClient) SetUserUsingOrg(_ context.Context, _, _ int64) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
 }
 
 var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {

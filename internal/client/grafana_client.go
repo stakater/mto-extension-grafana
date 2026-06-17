@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
-	"strings"
+
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 )
@@ -29,7 +30,7 @@ type Client interface {
 	GetHealth(ctx context.Context) (*GrafanaHealth, error)
 
 	// Organizations
-	DeleteOrganization(ctx context.Context, orgId int) (*GrafanaDefaultResponse, error)
+	DeleteOrganization(ctx context.Context, orgID int64) (*GrafanaDefaultResponse, error)
 	CreateOrganization(ctx context.Context, payload any) (*GrafanaOrganizationResponse, error)
 	UpdateOrganization(ctx context.Context, orgId int, payload any) (*GrafanaDefaultResponse, error)
 	GetOrganization(ctx context.Context, orgId int) (*GrafanaOrganization, error)
@@ -60,6 +61,7 @@ type Client interface {
 	CreateUpdateDashboardInOrg(ctx context.Context, orgID int64, payload *GrafanaDashboardRequest) (*GrafanaDashboardResponse, error)
 	GetDashboard(ctx context.Context, uid string) (*GrafanaDashboard, error)
 	GetDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboard, error)
+	GetDashboardFullInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboardFull, error)
 	GetAllDashboardsInOrg(ctx context.Context, orgID int64, query string) ([]*GrafanaSearchResult, error)
 
 	// Folder Permissions
@@ -81,6 +83,13 @@ type Client interface {
 	UpdateFolderInOrg(ctx context.Context, orgID int64, uid string, payload any) (*GrafanaFolder, error)
 	GetFolderInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaFolder, error)
 	GetAllFolders(ctx context.Context) ([]*GrafanaFolderReference, error)
+
+	// Users (admin scope)
+	GetAllUsers(ctx context.Context) ([]*GrafanaUser, error)
+	GetUserOrgs(ctx context.Context, userID int64) ([]*GrafanaUserOrgMembership, error)
+	AddUserToOrg(ctx context.Context, orgID int64, loginOrEmail, role string) (*GrafanaDefaultResponse, error)
+	UpdateUserRoleInOrg(ctx context.Context, orgID, userID int64, role string) (*GrafanaDefaultResponse, error)
+	SetUserUsingOrg(ctx context.Context, userID, orgID int64) (*GrafanaDefaultResponse, error)
 }
 
 // --- Other APIs
@@ -97,9 +106,9 @@ func (c *httpClient) GetHealth(ctx context.Context) (*GrafanaHealth, error) {
 // --- Organizations
 
 // DELETE /api/orgs/:orgId
-func (c *httpClient) DeleteOrganization(ctx context.Context, orgId int) (*GrafanaDefaultResponse, error) {
+func (c *httpClient) DeleteOrganization(ctx context.Context, orgID int64) (*GrafanaDefaultResponse, error) {
 	var org GrafanaDefaultResponse
-	err := c.Request(ctx, httpclient.DELETE, fmt.Sprintf("/api/orgs/%d", orgId), nil, &org, true)
+	err := c.Request(ctx, httpclient.DELETE, fmt.Sprintf("/api/orgs/%d", orgID), nil, &org, true)
 	if err != nil {
 		return nil, err
 	}
@@ -136,12 +145,21 @@ func (c *httpClient) GetOrganization(ctx context.Context, orgId int) (*GrafanaOr
 	return &org, nil
 }
 
-// GET /api/orgs?perpage=10&page=1
+// GET /api/orgs — empirically, this endpoint returns ALL orgs (up to its
+// internal default page size of 1000) without any query parameters in this
+// Grafana version. Adding `?perpage=&page=` parameters returns an empty
+// array instead of paginating, so we call it bare. If you ever cross the
+// 1000-org ceiling, logs will warn and you'll want to switch to
+// /api/orgs/search (which requires elevated permissions).
 func (c *httpClient) GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganization, error) {
 	var orgs []*GrafanaOrganization
-	err := c.Request(ctx, httpclient.GET, "/api/orgs", nil, &orgs, true)
-	if err != nil {
+	if err := c.Request(ctx, httpclient.GET, "/api/orgs", nil, &orgs, true); err != nil {
 		return nil, err
+	}
+	if len(orgs) >= 1000 {
+		logf.FromContext(ctx).WithName("GrafanaClient").Info(
+			"GetAllOrganizations returned 1000 orgs — possibly truncated; orgs beyond this page won't be reconciled",
+			"count", len(orgs))
 	}
 	return orgs, nil
 }
@@ -297,6 +315,19 @@ func (c *httpClient) GetDashboard(ctx context.Context, uid string) (*GrafanaDash
 // GET /api/dashboards/uid/:uid
 func (c *httpClient) GetDashboardInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboard, error) {
 	var res GrafanaDashboard
+	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/dashboards/uid/"+uid, orgID, nil, &res, true)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GetDashboardFullInOrg returns the full-fidelity dashboard payload (raw JSON
+// for the dashboard body). Use this when you need to preserve panels /
+// templating / queries — e.g., to mirror a manually-created dashboard into
+// another org without losing fields the typed struct doesn't model.
+func (c *httpClient) GetDashboardFullInOrg(ctx context.Context, orgID int64, uid string) (*GrafanaDashboardFull, error) {
+	var res GrafanaDashboardFull
 	err := c.RequestWithOrgID(ctx, httpclient.GET, "/api/dashboards/uid/"+uid, orgID, nil, &res, true)
 	if err != nil {
 		return nil, err
@@ -508,7 +539,7 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 	var probe GrafanaDataSource
 	getErr := c.RequestWithOrgID(ctx, httpclient.GET, pathUID, orgID, nil, &probe, true)
 	if getErr != nil {
-		if isNotFoundErr(getErr) {
+		if IsNotFoundErr(getErr) {
 			return c.createOrResolveConflict(ctx, orgID, payload)
 		}
 		return nil, getErr
@@ -527,7 +558,7 @@ func (c *httpClient) UpsertDatasourceInOrg(ctx context.Context, orgID int64, uid
 func (c *httpClient) createOrResolveConflict(ctx context.Context, orgID int64, payload any) (*GrafanaDataSourceResponse, error) {
 	var res GrafanaDataSourceResponse
 	if err := c.RequestWithOrgID(ctx, httpclient.POST, "/api/datasources", orgID, payload, &res, true); err != nil {
-		if !isConflictErr(err) {
+		if !IsConflictErr(err) {
 			return nil, err
 		}
 		return c.resolveConflictByName(ctx, orgID, payload)
@@ -563,23 +594,85 @@ func (c *httpClient) resolveConflictByName(ctx context.Context, orgID int64, pay
 	return nil, fmt.Errorf("409 conflict but no datasource with name %q found in org %d", ds.Name, orgID)
 }
 
-// isNotFoundErr returns true if err represents HTTP 404.
+// IsNotFoundErr returns true if err represents HTTP 404.
 // Works with multiple possible error shapes to avoid brittle matching.
-func isNotFoundErr(err error) bool {
-	return isHTTPStatus(err, 404)
+func IsNotFoundErr(err error) bool {
+	return IsHTTPStatus(err, 404)
 }
 
-// isConflictErr returns true if err represents HTTP 409.
-func isConflictErr(err error) bool {
-	return isHTTPStatus(err, 409)
+// IsConflictErr returns true if err represents HTTP 409.
+func IsConflictErr(err error) bool {
+	return IsHTTPStatus(err, 409)
 }
 
-func isHTTPStatus(err error, code int) bool {
+// IsHTTPStatus reports whether err wraps a response with the given status code.
+// Uses errors.As against the StatusCode() interface — no substring matching,
+// so JSON bodies / wrapped messages containing literal "status 409" can't
+// produce a false positive.
+func IsHTTPStatus(err error, code int) bool {
 	type statusCoder interface{ StatusCode() int }
 	var sc statusCoder
-	if errors.As(err, &sc) && sc.StatusCode() == code {
-		return true
+	return errors.As(err, &sc) && sc.StatusCode() == code
+}
+
+// --- Users (admin scope) ---
+
+// GetAllUsers walks /api/users pages until a short page is returned. Without
+// pagination, Grafana's default page (1000) silently truncates large instances
+// and any user beyond it never gets an aggregated-view org.
+func (c *httpClient) GetAllUsers(ctx context.Context) ([]*GrafanaUser, error) {
+	const perPage = 1000
+	var out []*GrafanaUser
+	for page := 1; ; page++ {
+		var batch []*GrafanaUser
+		path := fmt.Sprintf("/api/users?perpage=%d&page=%d", perPage, page)
+		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+		if len(batch) < perPage {
+			return out, nil
+		}
 	}
-	needle := fmt.Sprintf("status %d", code)
-	return strings.Contains(strings.ToLower(err.Error()), needle)
+}
+
+func (c *httpClient) GetUserOrgs(ctx context.Context, userID int64) ([]*GrafanaUserOrgMembership, error) {
+	var res []*GrafanaUserOrgMembership
+	path := fmt.Sprintf("/api/users/%d/orgs", userID)
+	if err := c.Request(ctx, httpclient.GET, path, nil, &res, true); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// AddUserToOrg returns 409 when the user is already a member; callers
+// typically follow up with UpdateUserRoleInOrg.
+func (c *httpClient) AddUserToOrg(ctx context.Context, orgID int64, loginOrEmail, role string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	payload := map[string]string{"loginOrEmail": loginOrEmail, "role": role}
+	path := fmt.Sprintf("/api/orgs/%d/users", orgID)
+	if err := c.Request(ctx, httpclient.POST, path, payload, &res, true); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *httpClient) UpdateUserRoleInOrg(ctx context.Context, orgID, userID int64, role string) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	payload := map[string]string{"role": role}
+	path := fmt.Sprintf("/api/orgs/%d/users/%d", orgID, userID)
+	if err := c.Request(ctx, httpclient.PATCH, path, payload, &res, true); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SetUserUsingOrg sets the user's default org. Next session lands there.
+func (c *httpClient) SetUserUsingOrg(ctx context.Context, userID, orgID int64) (*GrafanaDefaultResponse, error) {
+	var res GrafanaDefaultResponse
+	path := fmt.Sprintf("/api/users/%d/using/%d", userID, orgID)
+	if err := c.Request(ctx, httpclient.POST, path, nil, &res, true); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }

@@ -54,7 +54,7 @@ func newCommonMockClient() *commonMockClient {
 func (m *commonMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
 	return &api.GrafanaHealth{}, nil
 }
-func (m *commonMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+func (m *commonMockClient) DeleteOrganization(_ context.Context, _ int64) (*api.GrafanaDefaultResponse, error) {
 	return nil, nil
 }
 func (m *commonMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
@@ -123,6 +123,9 @@ func (m *commonMockClient) GetDashboard(_ context.Context, _ string) (*api.Grafa
 func (m *commonMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
 	return nil, nil
 }
+func (m *commonMockClient) GetDashboardFullInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboardFull, error) {
+	return nil, nil
+}
 func (m *commonMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
 	return nil, nil
 }
@@ -161,6 +164,21 @@ func (m *commonMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) 
 }
 func (m *commonMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
 	return nil, nil
+}
+func (m *commonMockClient) GetAllUsers(_ context.Context) ([]*api.GrafanaUser, error) {
+	return nil, nil
+}
+func (m *commonMockClient) GetUserOrgs(_ context.Context, _ int64) ([]*api.GrafanaUserOrgMembership, error) {
+	return nil, nil
+}
+func (m *commonMockClient) AddUserToOrg(_ context.Context, _ int64, _, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *commonMockClient) UpdateUserRoleInOrg(_ context.Context, _, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *commonMockClient) SetUserUsingOrg(_ context.Context, _, _ int64) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
 }
 
 // buildFakeK8sClient creates a fake K8s client pre-loaded with the given Tenant objects.

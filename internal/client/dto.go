@@ -79,6 +79,15 @@ type GrafanaDashboard struct {
 	Meta      GrafanaDashboardMeta   `json:"meta,omitempty"`
 }
 
+// GrafanaDashboardFull is the raw, full-fidelity dashboard payload from
+// /api/dashboards/uid/{uid}. Unlike GrafanaDashboard, the Dashboard field is
+// RawMessage so panels/templating/queries survive an unmarshal-marshal cycle.
+// Used when mirroring manually-created dashboards into aggregated-view orgs.
+type GrafanaDashboardFull struct {
+	Dashboard json.RawMessage      `json:"dashboard,omitempty"`
+	Meta      GrafanaDashboardMeta `json:"meta,omitempty"`
+}
+
 type GrafanaDashboardDetail struct {
 	ID            int             `json:"id,omitempty"`
 	UID           string          `json:"uid,omitempty"`
@@ -275,4 +284,26 @@ type GrafanaFolderReference struct {
 	UID       string `json:"uid,omitempty"`
 	Title     string `json:"title,omitempty"`
 	ParentUID string `json:"parentUid,omitempty"`
+}
+
+// --- Users ---
+
+type GrafanaUser struct {
+	ID            int64    `json:"id"`
+	Login         string   `json:"login"`
+	Email         string   `json:"email,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	IsAdmin       bool     `json:"isAdmin,omitempty"`
+	IsDisabled    bool     `json:"isDisabled,omitempty"`
+	AuthLabels    []string `json:"authLabels,omitempty"`
+	LastSeenAtAge string   `json:"lastSeenAtAge,omitempty"`
+	// OrgID is the user's default org. Only populated by /api/users/{id}
+	// (single-user GET); the list endpoint omits it.
+	OrgID int64 `json:"orgId,omitempty"`
+}
+
+type GrafanaUserOrgMembership struct {
+	OrgID int64  `json:"orgId"`
+	Name  string `json:"name"`
+	Role  string `json:"role"` // Viewer | Editor | Admin
 }

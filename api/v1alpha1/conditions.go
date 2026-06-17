@@ -23,5 +23,6 @@ const (
 	OperatorStageOrganisations   OperatorStageName = "Organisations"
 	OperatorStageSyncDatasources OperatorStageName = "SyncDatasources"
 	OperatorStageSyncDashboards  OperatorStageName = "SyncDashboards"
+	OperatorStageAggregatedViews OperatorStageName = "AggregatedViews"
 	OperatorStageComplete        OperatorStageName = "Complete"
 )

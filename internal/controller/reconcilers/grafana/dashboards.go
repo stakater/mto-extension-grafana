@@ -26,12 +26,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// dashboardHashCache stores SHA256 hashes of the last successfully pushed
-// dashboard request, keyed by "namespace/name:orgID:dashboardUID" where
-// namespace/name identifies the Grafana extension CR. Persists across
-// reconcile cycles to skip unnecessary Grafana API calls when content is
-// unchanged. Assumes single-threaded reconciliation (MaxConcurrentReconciles=1).
-var dashboardHashCache = map[string]string{}
+// grafanaSuccessResponse is the value Grafana returns in DashboardResponse.Status
+// for a successful create/update call.
+const grafanaSuccessResponse = "success"
 
 // computeDashboardHash returns a SHA256 hex digest of the dashboard JSON model
 // and its target folderUID. Returns an error if the request is nil, the
@@ -58,12 +55,20 @@ type DashboardsReconciler struct {
 	client    client.Client
 	apiReader client.Reader
 	apiClient api.Client
+
+	// hashCache stores SHA256 hashes of the last successfully pushed
+	// dashboard request, keyed by "namespace/name:orgID:dashboardUID".
+	// Persists across reconcile cycles to skip unnecessary Grafana API
+	// calls when content is unchanged. Single-goroutine safe under
+	// MaxConcurrentReconciles=1.
+	hashCache map[string]string
 }
 
 func NewDashboardsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &DashboardsReconciler{
 		client:    deps.Client,
 		apiReader: deps.APIReader,
+		hashCache: map[string]string{},
 	}
 }
 
@@ -149,6 +154,10 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			log.Error(nil, "invalid org id; skipping", "tenant", org.Name)
 			continue
 		}
+		// Aggregated-view orgs are handled by AggregatedViewsReconciler.
+		if org.Status == extv1alpha1.TenantOrgStatusAggregated {
+			continue
+		}
 		if _, ok := foldersByOrg[org.OrgID64]; !ok {
 			foldersByOrg[org.OrgID64] = make(map[string]struct{})
 		}
@@ -178,7 +187,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		r.runOrphanCleanup(ctx, cr, vars, foldersByOrg, protectedUIDs)
 	}
 
-	cleanupDashboardHashCache(crKey, expectedUIDs)
+	r.cleanupHashCache(crKey, expectedUIDs)
 
 	if len(errs) > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)
@@ -268,7 +277,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		}
 
 		cacheKey := fmt.Sprintf("%s:%d:%s", crKey, org.OrgID64, dashUID)
-		if hashErr == nil && dashExists && dashboardHashCache[cacheKey] == hash {
+		if hashErr == nil && dashExists && r.hashCache[cacheKey] == hash {
 			log.V(1).Info("dashboard unchanged, skipping sync",
 				"resource", source.Name, "tenant", org.Name)
 			continue
@@ -282,7 +291,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
 			continue
 		}
-		if payload.Status != "success" {
+		if payload.Status != grafanaSuccessResponse {
 			e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
 			log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
 			vars.RecordTenantError(org.Name, e)
@@ -291,7 +300,10 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		}
 
 		if hashErr == nil {
-			dashboardHashCache[cacheKey] = hash
+			if r.hashCache == nil {
+				r.hashCache = map[string]string{}
+			}
+			r.hashCache[cacheKey] = hash
 		}
 	}
 	return errs
@@ -484,11 +496,11 @@ func (r *DashboardsReconciler) syncFolderTitle(ctx context.Context, orgID int64,
 	return nil
 }
 
-// cleanupDashboardHashCache removes stale entries from dashboardHashCache
+// cleanupHashCache removes stale entries from the reconciler's hashCache
 // for orgs/dashboards that were not seen during this reconcile cycle.
 // Only entries belonging to the given crKey are considered; other CRs'
 // entries are preserved.
-func cleanupDashboardHashCache(crKey string, expectedUIDs map[int64]map[string]struct{}) {
+func (r *DashboardsReconciler) cleanupHashCache(crKey string, expectedUIDs map[int64]map[string]struct{}) {
 	validKeys := make(map[string]struct{})
 	for orgID, uidSet := range expectedUIDs {
 		for uid := range uidSet {
@@ -496,12 +508,12 @@ func cleanupDashboardHashCache(crKey string, expectedUIDs map[int64]map[string]s
 		}
 	}
 	prefix := crKey + ":"
-	for key := range dashboardHashCache {
+	for key := range r.hashCache {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
 		if _, ok := validKeys[key]; !ok {
-			delete(dashboardHashCache, key)
+			delete(r.hashCache, key)
 		}
 	}
 }

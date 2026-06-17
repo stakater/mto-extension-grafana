@@ -1,0 +1,13 @@
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaFolder
+metadata:
+  name: random-folder
+  namespace: telemetry
+spec:
+  instanceSelector:
+    matchLabels:
+      folders: grafana
+  allowCrossNamespaceImport: true
+  resyncPeriod: 10m0s
+  uid: random
+  title: random

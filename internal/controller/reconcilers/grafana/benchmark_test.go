@@ -62,7 +62,7 @@ func (m *benchMockClient) DeleteDashboardInOrg(_ context.Context, _ int64, _ str
 func (m *benchMockClient) GetHealth(_ context.Context) (*api.GrafanaHealth, error) {
 	return &api.GrafanaHealth{}, nil
 }
-func (m *benchMockClient) DeleteOrganization(_ context.Context, _ int) (*api.GrafanaDefaultResponse, error) {
+func (m *benchMockClient) DeleteOrganization(_ context.Context, _ int64) (*api.GrafanaDefaultResponse, error) {
 	return &api.GrafanaDefaultResponse{}, nil
 }
 func (m *benchMockClient) CreateOrganization(_ context.Context, _ any) (*api.GrafanaOrganizationResponse, error) {
@@ -128,6 +128,9 @@ func (m *benchMockClient) GetDashboard(_ context.Context, _ string) (*api.Grafan
 func (m *benchMockClient) GetDashboardInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboard, error) {
 	return nil, fmt.Errorf("status 404")
 }
+func (m *benchMockClient) GetDashboardFullInOrg(_ context.Context, _ int64, _ string) (*api.GrafanaDashboardFull, error) {
+	return nil, fmt.Errorf("status 404")
+}
 func (m *benchMockClient) GetAllDashboardsInOrg(_ context.Context, _ int64, _ string) ([]*api.GrafanaSearchResult, error) {
 	return nil, nil
 }
@@ -163,6 +166,21 @@ func (m *benchMockClient) GetFolderInOrg(_ context.Context, _ int64, _ string) (
 }
 func (m *benchMockClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {
 	return nil, nil
+}
+func (m *benchMockClient) GetAllUsers(_ context.Context) ([]*api.GrafanaUser, error) {
+	return nil, nil
+}
+func (m *benchMockClient) GetUserOrgs(_ context.Context, _ int64) ([]*api.GrafanaUserOrgMembership, error) {
+	return nil, nil
+}
+func (m *benchMockClient) AddUserToOrg(_ context.Context, _ int64, _, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *benchMockClient) UpdateUserRoleInOrg(_ context.Context, _, _ int64, _ string) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
+}
+func (m *benchMockClient) SetUserUsingOrg(_ context.Context, _, _ int64) (*api.GrafanaDefaultResponse, error) {
+	return &api.GrafanaDefaultResponse{}, nil
 }
 
 // Compile-time check that benchMockClient satisfies api.Client.

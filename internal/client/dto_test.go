@@ -143,23 +143,23 @@ var _ = Describe("GrafanaSearchParams", func() {
 	})
 })
 
-var _ = Describe("isNotFoundErr", func() {
-	DescribeTable("detection",
+var _ = Describe("IsNotFoundErr", func() {
+	DescribeTable("detection — typed StatusCode() only; no string parsing",
 		func(err error, expected bool) {
-			Expect(isNotFoundErr(err)).To(Equal(expected))
+			Expect(IsNotFoundErr(err)).To(Equal(expected))
 		},
 		Entry("StatusCode() returning 404 -> true",
 			&statusCodeErr{code: 404, msg: "not found"}, true),
-		Entry(`error string containing "status 404" -> true`,
-			fmt.Errorf("HttpClient GET /api/foo: status 404"), true),
-		Entry(`error string without "status 404" -> false`,
-			fmt.Errorf("some error 404 happened"), false),
-		Entry(`error string containing "status 403" -> false`,
-			fmt.Errorf("HttpClient GET /api/foo: status 403"), false),
 		Entry("StatusCode() returning 500 -> false",
 			&statusCodeErr{code: 500, msg: "server error"}, false),
 		Entry("wrapped 404 error -> true",
 			fmt.Errorf("outer: %w", &statusCodeErr{code: 404, msg: "not found"}), true),
+		// String-only errors must NOT match — protects against false positives
+		// when a 200 OK response body literally contains "status 404".
+		Entry(`untyped error containing "status 404" -> false`,
+			fmt.Errorf("HttpClient GET /api/foo: status 404"), false),
+		Entry(`response body fragment containing "status 404" -> false`,
+			fmt.Errorf(`{"data":"checking status 404 detection"}`), false),
 	)
 })
 

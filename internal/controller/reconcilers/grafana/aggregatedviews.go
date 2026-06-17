@@ -1,0 +1,203 @@
+/*
+Copyright 2025 Stakater.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+*/
+
+// Package grafana — AggregatedViewsReconciler is split across four files
+// to keep each under the 500-line guideline:
+//
+//	aggregatedviews.go          — types, constructor, top-level Reconcile
+//	aggregatedviews_bundles.go  — phase 1: per-tenant bundle building
+//	aggregatedviews_push.go     — phase 2: per-user org/membership/push
+//	aggregatedviews_cleanup.go  — orphan content + orphan org cleanup
+package grafana
+
+import (
+	"context"
+	"errors"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
+	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
+)
+
+// AggregatedViewsReconciler creates one Grafana org per user
+// ("Aggregate View — <login>") mirroring dashboards and datasources from
+// every tenant org the user belongs to.
+type AggregatedViewsReconciler struct {
+	client    client.Client
+	apiReader client.Reader
+	apiClient api.Client
+
+	// Helper reconcilers expose buildDatasourceModel/changeTenant so we
+	// don't duplicate Secret resolution + JSON rewrites here.
+	dsHelper *DatasourcesReconciler
+	dbHelper *DashboardsReconciler
+
+	// Hash caches for mirror upserts — skip API calls when content is
+	// unchanged. Single-goroutine safe under MaxConcurrentReconciles=1.
+	// Keyed by "orgID:uid" (DS) and "aggregated:orgID:uid" (dashboard).
+	dsHashCache   map[string]string
+	dashHashCache map[string]string
+}
+
+// NewAggregatedViewsReconciler wires the per-user aggregated-view reconciler
+// with its k8s + Grafana API helpers and zero-valued hash caches.
+func NewAggregatedViewsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
+	return &AggregatedViewsReconciler{
+		client:    deps.Client,
+		apiReader: deps.APIReader,
+		dsHelper: &DatasourcesReconciler{
+			client:    deps.Client,
+			apiReader: deps.APIReader,
+		},
+		dbHelper: &DashboardsReconciler{
+			client:    deps.Client,
+			apiReader: deps.APIReader,
+			hashCache: map[string]string{},
+		},
+		dsHashCache:   map[string]string{},
+		dashHashCache: map[string]string{},
+	}
+}
+
+// tenantBundle is the pre-built mirror payload for one tenant. Reused for
+// every user that has that tenant — UIDs and JSON content are user-independent.
+type tenantBundle struct {
+	tenant *extv1alpha1.TenantOrg
+
+	topFolderUID   string
+	topFolderTitle string
+	subFolders     []folderRef
+
+	// sourceFolderUID → mirror sub-folder UID, for routing dashboards.
+	sourceFolderToMirror map[string]string
+
+	datasources []*api.GrafanaDataSource
+	dashboards  []dashboardBundleItem
+}
+
+type folderRef struct {
+	uid, title, parentUID string
+}
+
+type dashboardBundleItem struct {
+	sourceCRName string
+	mirrorUID    string
+	req          *api.GrafanaDashboardRequest
+}
+
+// Reconcile builds per-tenant mirror bundles once, then for every enabled
+// Grafana user creates / updates their "Aggregate View — <login>" org,
+// membership, content (folders + datasources + dashboards), and prunes
+// orphans. Returns ConditionFalse on terminal failures so controller-runtime
+// backs off; ConditionTrue with statuses populated otherwise.
+func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, scheme *runtime.Scheme, req ctrl.Request) (metav1.ConditionStatus, error) {
+	log := logf.FromContext(ctx).WithName("AggregatedViews")
+
+	pv := cr.Spec.AggregatedViews
+	// When disabled we don't sweep existing aggregated-view orgs — Grafana's
+	// DELETE /api/orgs returns 400 while the auto-added admin is a member.
+	// Admins do manual cleanup if they want orgs gone.
+	if pv == nil || !pv.Enabled {
+		log.V(1).Info("aggregatedViews disabled; skipping (existing orgs preserved)")
+		cr.Status.AggregatedViews = nil
+		return metav1.ConditionTrue, nil
+	}
+
+	apiClient, err := getOrInitApiClient(ctx, r.client, r.apiReader, cr)
+	if err != nil {
+		log.Error(err, "failed to get API client")
+		return metav1.ConditionFalse, err
+	}
+	r.apiClient = apiClient
+	r.dsHelper.apiClient = apiClient
+	r.dbHelper.apiClient = apiClient
+
+	tenantByOrgID := make(map[int64]*extv1alpha1.TenantOrg, len(vars.Organisations))
+	tenantOrgs := make([]*extv1alpha1.TenantOrg, 0, len(vars.Organisations))
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 {
+			continue
+		}
+		if org.Status != extv1alpha1.TenantOrgStatusActive {
+			continue
+		}
+		tenantByOrgID[org.OrgID64] = org
+		tenantOrgs = append(tenantOrgs, org)
+	}
+	if len(tenantOrgs) == 0 {
+		log.V(1).Info("no tenant orgs available; nothing to mirror")
+		cr.Status.AggregatedViews = nil
+		return metav1.ConditionTrue, nil
+	}
+
+	datasources, err := r.dsHelper.getSynchronizedDatasources(ctx, cr)
+	if err != nil {
+		log.Error(err, "failed to list synchronized datasources")
+		return metav1.ConditionFalse, err
+	}
+	dashboards, err := r.dbHelper.getSynchronizedDashboards(ctx, cr)
+	if err != nil {
+		log.Error(err, "failed to list synchronized dashboards")
+		return metav1.ConditionFalse, err
+	}
+	if vars.Datasources == nil {
+		vars.Datasources = map[string]string{}
+	}
+	for _, ds := range datasources {
+		baseUID := ds.Spec.Datasource.UID
+		if baseUID != "" {
+			vars.Datasources[baseUID] = ds.Spec.Datasource.Type
+		}
+	}
+
+	// Phase 1: build one bundle per tenant (DS models, dashboard requests,
+	// folder layout). Reused by every user that has that tenant in phase 2.
+	bundles, phase1Errs := r.buildTenantBundles(ctx, cr, vars, tenantOrgs, datasources, dashboards, pv.FolderPrefix)
+	for _, e := range phase1Errs {
+		log.Error(e, "phase-1 prep error (non-fatal)")
+	}
+
+	// Phase 2: per-user push.
+	users, err := r.apiClient.GetAllUsers(ctx)
+	if err != nil {
+		log.Error(err, "failed to list Grafana users")
+		return metav1.ConditionFalse, err
+	}
+	log.Info("discovered Grafana users", "count", len(users))
+
+	prevByLogin := make(map[string]extv1alpha1.AggregatedViewStatus, len(cr.Status.AggregatedViews))
+	for _, prev := range cr.Status.AggregatedViews {
+		prevByLogin[prev.Login] = prev
+	}
+
+	statuses := make([]extv1alpha1.AggregatedViewStatus, 0, len(users))
+	for _, u := range users {
+		if u == nil || u.Login == "" || u.IsDisabled {
+			continue
+		}
+		st := r.reconcileOneUser(ctx, vars, u, tenantByOrgID, bundles, prevByLogin[u.Login], pv.UseMinTenantRole)
+		if st != nil {
+			statuses = append(statuses, *st)
+		}
+	}
+
+	cr.Status.AggregatedViews = statuses
+
+	if cleanupErrs := r.cleanupOrphanAggregatedOrgs(ctx, vars, statuses); len(cleanupErrs) > 0 {
+		return metav1.ConditionFalse, errors.Join(cleanupErrs...)
+	}
+	return metav1.ConditionTrue, nil
+}

@@ -20,6 +20,7 @@ multi-tenant Grafana organizations with SSO integration.
     - [SSO modes](#sso-modes)
     - [Group-to-role mapping](#group-to-role-mapping)
     - [Testing SSO locally](#testing-sso-locally)
+- [Aggregated views](#aggregated-views)
 - [Reference](#reference)
     - [CRD specification](#crd-specification)
     - [Example configurations](#example-configurations)
@@ -375,6 +376,35 @@ The demo uses an external Keycloak instance configured in `test/dex/dex-keycloak
 ## Datasources and dashboards
 
 For detailed guidance on deploying `GrafanaDatasource` and `GrafanaDashboard` CRs — including required fields, UID rules, tenant header setup, datasource UID rewriting, folder placement, scaffolding annotations, and lifecycle behavior — see the [User Guide](docs/user-guide.md).
+
+---
+
+<!-- vale off -->
+## Aggregated views
+
+For users that belong to multiple tenant orgs, the controller can create one extra Grafana org per user — `Aggregate View — <login>` — that mirrors the dashboards, datasources, and folders from every tenant org they have access to. Removes the need to switch orgs to look at different tenants.
+
+Enable via the `Grafana` CR:
+
+```yaml
+spec:
+  aggregatedViews:
+    enabled: true
+    folderPrefix: "Tenant {{ .Tenant }} — "   # optional; {{ .Tenant }} is the only variable
+    useMinTenantRole: false                   # optional; see "Role policy" below
+    mirrorManualDashboards: false             # optional; see "Manual dashboards" below
+```
+
+**Role policy (`useMinTenantRole`).** Default `false`: every owner is **Viewer** in their aggregated view, regardless of their role in the underlying tenants. Safe (no privilege escalation) but Grafana Explore — needed for ad-hoc queries and traces — requires Editor+ and is therefore unavailable from the aggregated view; users switch to a tenant org for Explore.
+
+Set `useMinTenantRole: true` to grant the owner the **minimum** of their tenant org roles (Admin > Editor > Viewer). If they are Editor+ in every tenant they belong to, they get Editor in their aggregated view and can use Explore. If ANY tenant restricts them to Viewer, the aggregated view is Viewer too — preserving the most restrictive tenant's intent. Editor in Grafana cannot manage org membership, so this does not enable cross-tenant content leakage via invites.
+
+**Manual dashboards (`mirrorManualDashboards`).** Default `false`: only `GrafanaDashboard` CRs are mirrored — dashboards created manually via the Grafana UI/API are invisible in aggregated views until promoted to GitOps. Set `true` to also discover and mirror manual (ClickOps) dashboards in each tenant org. Use case: developers iterate dashboards in the UI before committing to GitOps and want their in-flight work visible in the aggregated view immediately. CR-backed dashboards win on UID conflict. Cost: one extra `/api/search` + one `/api/dashboards/uid/...` GET per manual dashboard per tenant per reconcile — short-circuited by hash caches when nothing changed.
+
+**Mirror self-heal.** If a user deletes a mirror dashboard or datasource from their aggregated view, the operator notices on the next reconcile (the expected UID is absent), drops the hash-cache entry, and re-pushes — the mirror reappears within one cycle (~10s on the default polling cadence).
+
+Lifecycle: removing a user from a tenant prunes that tenant's content from their view; losing all tenant memberships deletes the org. Per-user state is in `status.aggregatedViews`.
+<!-- vale on -->
 
 ---
 

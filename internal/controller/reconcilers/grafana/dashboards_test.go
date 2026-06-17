@@ -224,7 +224,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		BeforeEach(func() {
 			mock = newDashboardMockClient()
-			r = &DashboardsReconciler{apiClient: mock}
+			r = &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx = context.TODO()
 		})
 
@@ -673,7 +673,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		BeforeEach(func() {
 			mock = newDashboardMockClient()
-			r = &DashboardsReconciler{apiClient: mock}
+			r = &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx = context.TODO()
 			cr = &extv1alpha1.Grafana{}
 
@@ -1087,7 +1087,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("cleanupOrphanFolders removes deleted UIDs from status", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx := context.TODO()
 			cr := &extv1alpha1.Grafana{}
 			cr.Status.ManagedFolderUIDs = []string{"orphan-folder", "kept-folder"}
@@ -1117,7 +1117,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("cleanupOrphanFolders retains UIDs that fail to delete in some orgs", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx := context.TODO()
 			cr := &extv1alpha1.Grafana{}
 			cr.Status.ManagedFolderUIDs = []string{"fail-folder"}
@@ -1201,7 +1201,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			dash := newDashboardObj("my-dash", "", "custom-folder-uid")
 			k8s := buildK8sClient(dash)
 
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1227,7 +1227,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should not touch unknown folders when no eligible dashboards exist", func() {
 			mock := newDashboardMockClient()
 			k8s := buildK8sClient() // no dashboards in cluster
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1255,7 +1255,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			dash := newDashboardObj("my-dash", "my-folder", "")
 			k8s := buildK8sClient(folder, dash)
 
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1281,7 +1281,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should always run dashboard cleanup even when folder cleanup is skipped", func() {
 			mock := newDashboardMockClient()
 			k8s := buildK8sClient() // no dashboards
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1306,7 +1306,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should include default folder in protection set for every org", func() {
 			mock := newDashboardMockClient()
 			k8s := buildK8sClient()
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1346,7 +1346,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					},
 				}).
 				Build()
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1386,7 +1386,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 					},
 				}).
 				Build()
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := newCR()
 			vars := &extv1alpha1.OperatorReconcileVars{
@@ -1424,7 +1424,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				},
 			}
 			k8s := buildK8sClient(dash)
-			r := &DashboardsReconciler{client: k8s, apiClient: mock}
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
 
 			cr := &extv1alpha1.Grafana{
 				Spec: extv1alpha1.GrafanaSpec{
@@ -1883,7 +1883,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		BeforeEach(func() {
 			mock = newDashboardMockClient()
-			r = &DashboardsReconciler{apiClient: mock}
+			r = &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx = context.TODO()
 		})
 
@@ -2243,7 +2243,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		BeforeEach(func() {
 			mock = newDashboardMockClient()
-			r = &DashboardsReconciler{apiClient: mock}
+			r = &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx = context.TODO()
 			vars = &extv1alpha1.OperatorReconcileVars{
 				Datasources: map[string]string{
@@ -2672,7 +2672,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		// instead of uid (the desired UID from the CR JSON).
 		It("delete-on-conflict should use remoteUID from Grafana search", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx := context.TODO()
 			vars := &extv1alpha1.OperatorReconcileVars{Datasources: map[string]string{}}
 			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
@@ -2705,7 +2705,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 	Context("ensureFolderInOrg", Label("reconciler"), Label("dashboards"), Label("folder-title"), func() {
 		It("should pass custom title when creating a new folder", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "my-folder", "Team Dashboards")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(1))
@@ -2718,7 +2718,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should preserve Default title for auto-generated folders", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "org-2-default", "Default")
 			Expect(err).NotTo(HaveOccurred())
 			createCall := mock.CallLog[1]
@@ -2730,7 +2730,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should not call CreateFolderInOrg when folder already exists and return existing folder", func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "existing-folder", Title: "Existing"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing, err := r.ensureFolderInOrg(context.Background(), 2, "existing-folder", "Any Title")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(0))
@@ -2740,7 +2740,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should be idempotent when called twice", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			// First call: folder doesn't exist, creates it
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "new-folder", "My Folder")
 			Expect(err).NotTo(HaveOccurred())
@@ -2758,7 +2758,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should propagate CreateFolderInOrg error", func() {
 			mock := newDashboardMockClient()
 			mock.ErrorsByOrg["CreateFolderInOrg"] = map[int64]error{2: fmt.Errorf("api error")}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "fail-folder", "Title")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("creating folder fail-folder in org 2"))
@@ -2767,7 +2767,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should propagate GetFolderInOrg non-404 error", func() {
 			mock := newDashboardMockClient()
 			mock.ErrorsByOrg["GetFolderInOrg"] = map[int64]error{2: fmt.Errorf("connection refused")}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "fail-folder", "Title")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("getting folder fail-folder in org 2"))
@@ -2777,7 +2777,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock := newDashboardMockClient()
 			// Folder exists in main org (ID 1) with a real title
 			mock.FoldersByOrg[1] = []*api.GrafanaFolder{{UID: "abc", Title: "Team Dashboards"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "abc", "")
 			Expect(err).NotTo(HaveOccurred())
 			// Should have called GetFolderInOrg twice: once for org 2 (404), once for org 1 (found)
@@ -2791,7 +2791,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should fall back to UID when main org lookup also fails", func() {
 			mock := newDashboardMockClient()
 			// No folder in main org either
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			_, err := r.ensureFolderInOrg(context.Background(), 2, "unknown-uid", "")
 			Expect(err).NotTo(HaveOccurred())
 			// Should have called GetFolderInOrg twice: once for org 2 (404), once for org 1 (404)
@@ -2907,7 +2907,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should update when title differs", func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "f1", Title: "Old"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := mock.FoldersByOrg[2][0]
 			err := r.syncFolderTitle(context.Background(), 2, "f1", "New", existing)
 			Expect(err).NotTo(HaveOccurred())
@@ -2929,7 +2929,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should not update when title matches", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := &api.GrafanaFolder{UID: "f1", Title: "Same"}
 			err := r.syncFolderTitle(context.Background(), 2, "f1", "Same", existing)
 			Expect(err).NotTo(HaveOccurred())
@@ -2940,7 +2940,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "abc", Title: "Old Name"}}
 			mock.FoldersByOrg[1] = []*api.GrafanaFolder{{UID: "abc", Title: "New Name"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := mock.FoldersByOrg[2][0]
 			err := r.syncFolderTitle(context.Background(), 2, "abc", "", existing)
 			Expect(err).NotTo(HaveOccurred())
@@ -2951,7 +2951,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "abc", Title: "Same Name"}}
 			mock.FoldersByOrg[1] = []*api.GrafanaFolder{{UID: "abc", Title: "Same Name"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := mock.FoldersByOrg[2][0]
 			err := r.syncFolderTitle(context.Background(), 2, "abc", "", existing)
 			Expect(err).NotTo(HaveOccurred())
@@ -2961,7 +2961,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should return error when desiredTitle empty and main org lookup fails", func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "abc", Title: "Some Title"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := mock.FoldersByOrg[2][0]
 			// No folder in main org — GetFolderInOrg for org 1 returns 404
 			err := r.syncFolderTitle(context.Background(), 2, "abc", "", existing)
@@ -2972,7 +2972,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		It("should return nil when existing is nil", func() {
 			mock := newDashboardMockClient()
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			err := r.syncFolderTitle(context.Background(), 2, "f1", "Title", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(mock.GetCallCount("UpdateFolderInOrg")).To(Equal(0))
@@ -2982,7 +2982,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "f1", Title: "Old"}}
 			mock.ErrorsByOrg["UpdateFolderInOrg"] = map[int64]error{2: fmt.Errorf("permission denied")}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := mock.FoldersByOrg[2][0]
 			err := r.syncFolderTitle(context.Background(), 2, "f1", "New", existing)
 			Expect(err).To(HaveOccurred())
@@ -2993,7 +2993,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		It("should update default folder title when it changes", func() {
 			mock := newDashboardMockClient()
 			mock.FoldersByOrg[2] = []*api.GrafanaFolder{{UID: "org-2-default", Title: "Default"}}
-			r := &DashboardsReconciler{apiClient: mock}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			existing := mock.FoldersByOrg[2][0]
 			err := r.syncFolderTitle(context.Background(), 2, "org-2-default", "Custom Name", existing)
 			Expect(err).NotTo(HaveOccurred())
@@ -3109,12 +3109,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		}
 
 		BeforeEach(func() {
-			// Clear the package-level cache between tests
-			for k := range dashboardHashCache {
-				delete(dashboardHashCache, k)
-			}
 			mock = newDashboardMockClient()
-			r = &DashboardsReconciler{apiClient: mock}
+			r = &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			ctx = context.TODO()
 			foldersByOrg = map[int64]map[string]struct{}{2: make(map[string]struct{})}
 			cr = &extv1alpha1.Grafana{
@@ -3240,12 +3236,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			// Manually seed the cache with the exact hash that buildDashboardModel
 			// would produce, simulating a previously successful push.
-			tmpR := &DashboardsReconciler{apiClient: mock}
+			tmpR := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
 			tmpReq, _, tmpErr := tmpR.buildDashboardModel(ctx, source, vars, "org-2-default", org)
 			Expect(tmpErr).NotTo(HaveOccurred())
 			seedHash, hashErr := computeDashboardHash(tmpReq)
 			Expect(hashErr).NotTo(HaveOccurred())
-			dashboardHashCache["telemetry/test-ext:2:dash-gone"] = seedHash
+			r.hashCache["telemetry/test-ext:2:dash-gone"] = seedHash
 
 			// No DashboardsByOrg entry → GET returns 404 → exists=false
 			// Cache has a matching hash, but exists=false must force a push.
@@ -3320,26 +3316,26 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			// Cache should NOT have been updated
 			cacheKey := "telemetry/test-ext:2:dash-err"
-			Expect(dashboardHashCache).NotTo(HaveKey(cacheKey))
+			Expect(r.hashCache).NotTo(HaveKey(cacheKey))
 		})
 
 		It("should clean up stale cache entries", func() {
 			// Pre-populate cache with entries including a stale one
-			dashboardHashCache["telemetry/test-ext:2:dash-stale"] = "old-hash"
-			dashboardHashCache["telemetry/test-ext:2:dash-1"] = "valid-hash"
-			dashboardHashCache["other-ns/other-cr:2:dash-x"] = "unrelated-hash"
+			r.hashCache["telemetry/test-ext:2:dash-stale"] = "old-hash"
+			r.hashCache["telemetry/test-ext:2:dash-1"] = "valid-hash"
+			r.hashCache["other-ns/other-cr:2:dash-x"] = "unrelated-hash"
 
 			// Call the real cleanup function: only dash-1 in org 2 is expected
-			cleanupDashboardHashCache("telemetry/test-ext", map[int64]map[string]struct{}{
+			r.cleanupHashCache("telemetry/test-ext", map[int64]map[string]struct{}{
 				2: {"dash-1": {}},
 			})
 
 			// Valid entry preserved
-			Expect(dashboardHashCache).To(HaveKey("telemetry/test-ext:2:dash-1"))
+			Expect(r.hashCache).To(HaveKey("telemetry/test-ext:2:dash-1"))
 			// Stale entry for this CR removed
-			Expect(dashboardHashCache).NotTo(HaveKey("telemetry/test-ext:2:dash-stale"))
+			Expect(r.hashCache).NotTo(HaveKey("telemetry/test-ext:2:dash-stale"))
 			// Unrelated CR entry preserved
-			Expect(dashboardHashCache).To(HaveKey("other-ns/other-cr:2:dash-x"))
+			Expect(r.hashCache).To(HaveKey("other-ns/other-cr:2:dash-x"))
 		})
 	})
 })

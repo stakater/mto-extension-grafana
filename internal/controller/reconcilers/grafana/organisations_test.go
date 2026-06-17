@@ -49,7 +49,7 @@ func processOrgMappings(ctx context.Context, apiClient api.Client, mappings []*e
 	var errs []error
 	for _, mapping := range snapshot {
 		if mapping.Status == extv1alpha1.TenantOrgStatusDelete {
-			resp, err := apiClient.DeleteOrganization(ctx, mapping.OrgID)
+			resp, err := apiClient.DeleteOrganization(ctx, mapping.OrgID64)
 			if err != nil {
 				vars.RecordTenantError(mapping.Name, err)
 				errs = append(errs, fmt.Errorf("delete org %s: %w", mapping.Name, err))

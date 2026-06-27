@@ -393,6 +393,8 @@ spec:
     folderPrefix: "Tenant {{ .Tenant }} — "   # optional; {{ .Tenant }} is the only variable
     useMinTenantRole: false                   # optional; see "Role policy" below
     mirrorManualDashboards: false             # optional; see "Manual dashboards" below
+    unionTraceDatasource:                     # optional; see "Cross-tenant traces" below
+      enabled: false
 ```
 
 **Role policy (`useMinTenantRole`).** Default `false`: every owner is **Viewer** in their aggregated view, regardless of their role in the underlying tenants. Safe (no privilege escalation) but Grafana Explore — needed for ad-hoc queries and traces — requires Editor+ and is therefore unavailable from the aggregated view; users switch to a tenant org for Explore.
@@ -401,7 +403,9 @@ Set `useMinTenantRole: true` to grant the owner the **minimum** of their tenant 
 
 **Manual dashboards (`mirrorManualDashboards`).** Default `false`: only `GrafanaDashboard` CRs are mirrored — dashboards created manually via the Grafana UI/API are invisible in aggregated views until promoted to GitOps. Set `true` to also discover and mirror manual (ClickOps) dashboards in each tenant org. Use case: developers iterate dashboards in the UI before committing to GitOps and want their in-flight work visible in the aggregated view immediately. CR-backed dashboards win on UID conflict. Cost: one extra `/api/search` + one `/api/dashboards/uid/...` GET per manual dashboard per tenant per reconcile — short-circuited by hash caches when nothing changed.
 
-**Mirror self-heal.** If a user deletes a mirror dashboard or datasource from their aggregated view, the operator notices on the next reconcile (the expected UID is absent), drops the hash-cache entry, and re-pushes — the mirror reappears within one cycle (~10s on the default polling cadence).
+**Cross-tenant traces (`unionTraceDatasource`).** Default `false`. Multi-tenant Tempo isolates trace data per tenant via the `X-Scope-OrgID` header, so a per-tenant datasource only ever returns one tenant's spans — a request that crosses tenants can't be followed end-to-end. Set `unionTraceDatasource.enabled: true` to additionally provision one **union** Tempo datasource (`<name> (all tenants)`) in each aggregated-view org, scoped to that user's tenants (`X-Scope-OrgID: tenantA|tenantB|…`). Tempo merges those partitions on read, so a single trace shows the full cross-tenant flow. It is **access-preserving** (the union only spans tenants already in the user's view) and **additive** (per-tenant datasources stay). Tempo only — it requires a synchronized Tempo `GrafanaDatasource` carrying an `X-Scope-OrgID` header; a datasource without one is skipped with a warning. A user in a single tenant gets no union datasource (it would duplicate their per-tenant copy). Grafana Explore needs Editor+, so pair with `useMinTenantRole: true` to query it from Explore.
+
+**Mirror self-heal.** Mirror **datasources** are re-asserted on every reconcile, so any manual edit or deletion is corrected within one cycle (~10s) — the operator's model is the source of truth. Mirror **dashboards** are hash-cached to avoid reloading users' browsers; a deleted one is detected (expected UID absent) and re-pushed on the next reconcile.
 
 Lifecycle: removing a user from a tenant prunes that tenant's content from their view; losing all tenant memberships deletes the org. Per-user state is in `status.aggregatedViews`.
 <!-- vale on -->

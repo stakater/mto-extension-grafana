@@ -45,10 +45,11 @@ type AggregatedViewsReconciler struct {
 	dsHelper *DatasourcesReconciler
 	dbHelper *DashboardsReconciler
 
-	// Hash caches for mirror upserts — skip API calls when content is
-	// unchanged. Single-goroutine safe under MaxConcurrentReconciles=1.
-	// Keyed by "orgID:uid" (DS) and "aggregated:orgID:uid" (dashboard).
-	dsHashCache   map[string]string
+	// Hash cache for mirror DASHBOARD upserts — skips unchanged pushes so users'
+	// browsers don't reload every reconcile. Keyed by "aggregated:orgID:uid".
+	// Datasources are intentionally not cached: they're re-asserted every
+	// reconcile (operator stays the source of truth) and re-pushing one doesn't
+	// reload browsers.
 	dashHashCache map[string]string
 }
 
@@ -67,7 +68,6 @@ func NewAggregatedViewsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.O
 			apiReader: deps.APIReader,
 			hashCache: map[string]string{},
 		},
-		dsHashCache:   map[string]string{},
 		dashHashCache: map[string]string{},
 	}
 }
@@ -170,6 +170,14 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		log.Error(e, "phase-1 prep error (non-fatal)")
 	}
 
+	// Phase 1b: when enabled, build a cross-tenant ("all tenants in the view")
+	// union Tempo datasource template per synchronized Tempo datasource. The
+	// per-user header value is filled in phase 2 from each user's tenant set.
+	var unionTemplates []*unionTraceTemplate
+	if pv.UnionTraceDatasource != nil && pv.UnionTraceDatasource.Enabled {
+		unionTemplates = r.buildUnionTraceTemplates(ctx, datasources)
+	}
+
 	// Phase 2: per-user push.
 	users, err := r.apiClient.GetAllUsers(ctx)
 	if err != nil {
@@ -188,7 +196,7 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		if u == nil || u.Login == "" || u.IsDisabled {
 			continue
 		}
-		st := r.reconcileOneUser(ctx, vars, u, tenantByOrgID, bundles, prevByLogin[u.Login], pv.UseMinTenantRole)
+		st := r.reconcileOneUser(ctx, vars, u, tenantByOrgID, bundles, unionTemplates, prevByLogin[u.Login], pv.UseMinTenantRole)
 		if st != nil {
 			statuses = append(statuses, *st)
 		}

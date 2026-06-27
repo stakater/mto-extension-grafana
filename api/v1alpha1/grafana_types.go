@@ -307,6 +307,30 @@ type AggregatedViewsSpec struct {
 	// content leakage via membership manipulation.
 	// +optional
 	UseMinTenantRole bool `json:"useMinTenantRole,omitempty"`
+
+	// UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
+	// aggregated-view org, so a distributed trace can be followed across the
+	// tenants in that view. Its X-Scope-OrgID is the pipe-joined set of the
+	// tenants mirrored into the view (i.e. the user's own tenants); Tempo
+	// merges those partitions on read and returns the full stitched trace.
+	//
+	// It is access-preserving by construction: an aggregated-view org only
+	// contains the user's own tenants, so the union can never reference a
+	// tenant the user is not a member of.
+	//
+	// Requires a synchronized Tempo GrafanaDatasource (type=tempo) carrying an
+	// X-Scope-OrgID header. Disabled by default.
+	// +optional
+	UnionTraceDatasource *UnionTraceDatasourceSpec `json:"unionTraceDatasource,omitempty"`
+}
+
+// UnionTraceDatasourceSpec controls the cross-tenant ("all tenants in the
+// aggregated view") Tempo datasource. See
+// AggregatedViewsSpec.UnionTraceDatasource for behavior.
+type UnionTraceDatasourceSpec struct {
+	// Enabled turns on the union Tempo datasource in each aggregated-view org.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
 }
 
 const (

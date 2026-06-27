@@ -128,6 +128,26 @@ func deriveMirrorUID(memberTenant, baseUID string) string {
 	return uid
 }
 
+// UnionMirrorUIDPrefix tags the cross-tenant ("all tenants in the view") union
+// datasource mirror. It is itself MirrorUIDPrefix-prefixed, so isMirrorUID
+// recognizes it and the existing orphan cleanup manages it.
+const UnionMirrorUIDPrefix = MirrorUIDPrefix + "u-"
+
+// deriveUnionMirrorUID returns a deterministic ≤40-char UID for the union
+// (cross-tenant) mirror of a base datasource. Form: "m-u-<hash8>-<baseUID>",
+// truncated to fit. A distinct salt ("union|") from deriveMirrorUID guarantees
+// the union UID can never collide with a per-tenant mirror UID — even for a
+// tenant literally named "u" or "union".
+func deriveUnionMirrorUID(baseUID string) string {
+	sum := sha256.Sum256([]byte("union|" + baseUID))
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	uid := fmt.Sprintf("%s%s-%s", UnionMirrorUIDPrefix, hash8, baseUID)
+	if len(uid) > grafanaUIDMaxLen {
+		return uid[:grafanaUIDMaxLen]
+	}
+	return uid
+}
+
 func isMirrorUID(uid string) bool { return strings.HasPrefix(uid, MirrorUIDPrefix) }
 func isMirrorSubFolderUID(uid string) bool {
 	return strings.HasPrefix(uid, MirrorUIDPrefix+"sf-")

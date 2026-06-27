@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -468,6 +469,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			err := r.changeTenant(context.TODO(), org, ds, source)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("tenant header not found"))
+			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(),
+				"missing header must be classified as a non-fatal config error so the stage doesn't fail/requeue")
 		})
 
 		It("should adjust Loki URL path for tenant", func() {
@@ -500,6 +503,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			err := r.changeTenant(context.TODO(), org, ds, source)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("my-special-ds"))
+			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(), "empty UID is a non-fatal config error")
 		})
 
 		It("should include datasource name in length error", func() {
@@ -515,6 +519,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			err := r.changeTenant(context.TODO(), org, ds, source)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("my-ds-cr"))
+			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(), "oversized UID is a non-fatal config error")
 		})
 
 		It("should produce distinct UID, OrgID, and header per org", func() {

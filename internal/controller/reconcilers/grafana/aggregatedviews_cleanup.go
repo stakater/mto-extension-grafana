@@ -69,28 +69,19 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 	if err != nil {
 		log.Error(err, "failed to list datasources for orphan cleanup")
 	} else {
-		foundDSUIDs := map[string]struct{}{}
+		// Datasources are re-asserted every reconcile (no hash cache), so a
+		// missing one is recreated automatically next cycle — only orphan
+		// deletion is needed here.
 		for _, ds := range dsList {
 			if ds == nil || !isMirrorUID(ds.UID) {
 				continue
 			}
-			foundDSUIDs[ds.UID] = struct{}{}
 			if _, ok := expectedDSUIDs[ds.UID]; ok {
 				continue
 			}
 			log.Info("deleting orphaned mirror datasource", "uid", ds.UID)
 			if _, err := r.apiClient.DeleteDatasourceInOrg(ctx, aggregatedOrgID, ds.UID); err != nil {
 				log.Error(err, "failed to delete orphaned mirror datasource", "uid", ds.UID)
-			} else {
-				// Drop the cache entry so a future re-mirror isn't suppressed.
-				delete(r.dsHashCache, fmt.Sprintf("%d:%s", aggregatedOrgID, ds.UID))
-			}
-		}
-		// Self-heal: same as dashboards — if an expected mirror DS is
-		// missing, drop the cache so it gets re-pushed.
-		for uid := range expectedDSUIDs {
-			if _, ok := foundDSUIDs[uid]; !ok {
-				delete(r.dsHashCache, fmt.Sprintf("%d:%s", aggregatedOrgID, uid))
 			}
 		}
 	}

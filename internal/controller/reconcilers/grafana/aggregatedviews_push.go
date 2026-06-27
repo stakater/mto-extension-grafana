@@ -12,9 +12,6 @@ package grafana
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,6 +31,7 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	user *api.GrafanaUser,
 	tenantByOrgID map[int64]*extv1alpha1.TenantOrg,
 	bundles map[string]*tenantBundle,
+	unionTemplates []*unionTraceTemplate,
 	prev extv1alpha1.AggregatedViewStatus,
 	useMinTenantRole bool,
 ) *extv1alpha1.AggregatedViewStatus {
@@ -93,6 +91,15 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	}
 
 	expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, pushErrs := r.pushAllBundles(ctx, aggregatedOrgID, userTenants)
+
+	// Cross-tenant union datasource(s): one per Tempo template, scoped to this
+	// user's tenants. Add their UIDs to the expected set *before* cleanup so the
+	// existing m--prefix orphan sweep keeps them.
+	unionUIDs, unionErrs := r.pushUnionTraceDatasources(ctx, aggregatedOrgID, userTenants, unionTemplates)
+	for uid := range unionUIDs {
+		expectedDSUIDs[uid] = struct{}{}
+	}
+	pushErrs = append(pushErrs, unionErrs...)
 
 	r.cleanupOrphanMirrorContent(ctx, aggregatedOrgID, expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs)
 
@@ -289,16 +296,11 @@ func (r *AggregatedViewsReconciler) pushBundleDatasource(
 	orgID int64,
 	ds *api.GrafanaDataSource,
 ) error {
-	cacheKey := fmt.Sprintf("%d:%s", orgID, ds.UID)
-	hash, hashErr := computeDatasourceHash(ds)
-	if hashErr == nil && r.dsHashCache[cacheKey] == hash {
-		return nil
-	}
+	// Always re-assert: the operator's model is the source of truth, so manual
+	// edits or deletes are corrected next reconcile. Re-pushing a datasource
+	// (unlike a dashboard) doesn't reload browsers, so no hash-skip is needed.
 	if _, err := r.apiClient.UpsertDatasourceInOrg(ctx, orgID, ds.UID, ds); err != nil {
 		return fmt.Errorf("aggregated-view org %d: upsert mirror DS %s: %w", orgID, ds.UID, err)
-	}
-	if hashErr == nil {
-		r.dsHashCache[cacheKey] = hash
 	}
 	return nil
 }
@@ -336,19 +338,6 @@ func (r *AggregatedViewsReconciler) pushBundleDashboard(
 	}
 	log.V(1).Info("dashboard pushed")
 	return nil
-}
-
-// computeDatasourceHash returns a SHA256 hex digest of the serialised DS model.
-func computeDatasourceHash(ds *api.GrafanaDataSource) (string, error) {
-	if ds == nil {
-		return "", fmt.Errorf("computing datasource hash: nil datasource")
-	}
-	bytes, err := json.Marshal(ds)
-	if err != nil {
-		return "", fmt.Errorf("computing datasource hash: marshal: %w", err)
-	}
-	sum := sha256.Sum256(bytes)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // ensureAggregatedOrg returns the user's aggregated-view org ID, creating the org if

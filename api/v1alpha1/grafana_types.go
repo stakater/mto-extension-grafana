@@ -409,6 +409,15 @@ type GrafanaStatus struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	AggregatedViews []AggregatedViewStatus `json:"aggregatedViews,omitempty"`
+	// StrayMirrorTenantOrgs lists tenant orgs that contain mirror-prefixed
+	// ("m-") content the operator never writes there — a sign of manual import
+	// or an older aggregator version. Reported for visibility only; the operator
+	// does not delete it. Bounded by the number of tenant orgs (usually empty).
+	//
+	// +listType=set
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	StrayMirrorTenantOrgs []string `json:"strayMirrorTenantOrgs,omitempty"`
 }
 
 // AggregatedViewPhase is the lifecycle state of a single user's aggregated

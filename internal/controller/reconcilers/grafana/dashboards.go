@@ -706,6 +706,15 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 		}
 	}
 
+	// Tag as operator-managed so tenant-org orphan cleanup can tell this
+	// dashboard apart from user ClickOps content (which is never tagged and
+	// therefore never deleted). See cleanupOrphanDashboards / Issue 8.
+	if err := addManagedTag(jsonRoot); err != nil {
+		e := fmt.Errorf("tagging dashboard as operator-managed: %w", err)
+		log.Error(e, "failed to add managed tag", "resource", cr.Name)
+		return nil, false, e
+	}
+
 	newBytes, err := ajson.Marshal(jsonRoot)
 	if err != nil {
 		e := fmt.Errorf("encoding expanded dashboard model as json: %w", err)
@@ -827,14 +836,19 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		return nil
 	}
 
-	// Already has the tenant suffix — nothing to do
+	// Already tenant-scoped — nothing to do. Natural clones carry the
+	// "-<tenant>" suffix; the hash-compressed clone (long tenant names) is
+	// recognised by matching it back to a known base datasource.
 	if strings.HasSuffix(uidStr, "-"+orgName) {
 		return nil
 	}
+	if base, ok := tenantDatasourceBaseUID(uidStr, orgName, vars.Datasources); ok && base != uidStr {
+		return nil
+	}
 
-	// Direct match: base UID is a managed datasource — apply tenant suffix
+	// Direct match: base UID is a managed datasource — apply tenant scope.
 	if _, ok := vars.Datasources[uidStr]; ok {
-		tenantUID := fmt.Sprintf("%s-%s", uidStr, orgName)
+		tenantUID := deriveTenantDatasourceUID(uidStr, orgName)
 		return ds.SetObject(map[string]*ajson.Node{
 			"type": ajson.StringNode("", typeStr),
 			"uid":  ajson.StringNode("", tenantUID),
@@ -856,7 +870,7 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		return nil
 	}
 
-	tenantUID := fmt.Sprintf("%s-%s", candidates[0], orgName)
+	tenantUID := deriveTenantDatasourceUID(candidates[0], orgName)
 	return ds.SetObject(map[string]*ajson.Node{
 		"type": ajson.StringNode("", typeStr),
 		"uid":  ajson.StringNode("", tenantUID),
@@ -961,8 +975,71 @@ func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1al
 	}
 }
 
+// managedDashboardTag marks a dashboard as operator-created. Tenant-org orphan
+// cleanup only deletes dashboards carrying this tag, so a user's ClickOps
+// dashboards — which never carry it — are never removed by the operator, in any
+// folder (Issue 8). The marker lives on the dashboard in Grafana (returned by
+// search), so it needs no state in the CR status and survives operator restarts.
+const managedDashboardTag = "mto-grafana-managed"
+
+// addManagedTag ensures the dashboard JSON's "tags" array contains
+// managedDashboardTag: it creates the array when absent, replaces a malformed
+// (non-array) tags value, and is a no-op when the tag is already present.
+// The existing array is rebuilt from freshly materialised nodes rather than
+// appended in place — appending to a lazily-parsed ajson array does not persist.
+func addManagedTag(root *ajson.Node) error {
+	if !root.HasKey("tags") {
+		return root.AppendObject("tags",
+			ajson.ArrayNode("", []*ajson.Node{ajson.StringNode("", managedDashboardTag)}))
+	}
+	tags, err := root.GetKey("tags")
+	if err != nil {
+		return fmt.Errorf("getting tags field: %w", err)
+	}
+	var values []*ajson.Node
+	if tags.IsArray() {
+		existing, arrErr := tags.GetArray()
+		if arrErr != nil {
+			return fmt.Errorf("reading tags array: %w", arrErr)
+		}
+		values = make([]*ajson.Node, 0, len(existing)+1)
+		for _, t := range existing {
+			s, sErr := t.GetString()
+			if sErr != nil {
+				continue // skip non-string entries (not valid Grafana tags)
+			}
+			if s == managedDashboardTag {
+				return nil // already tagged — no-op
+			}
+			values = append(values, ajson.StringNode("", s))
+		}
+	}
+	values = append(values, ajson.StringNode("", managedDashboardTag))
+	if err := tags.Delete(); err != nil {
+		return fmt.Errorf("replacing tags field: %w", err)
+	}
+	return root.AppendObject("tags", ajson.ArrayNode("", values))
+}
+
+// hasManagedTag reports whether a search hit carries the operator's managed tag,
+// i.e. whether the operator created the dashboard. Untagged hits are user
+// ClickOps content and must never be orphan-deleted.
+func hasManagedTag(hit *api.GrafanaSearchResult) bool {
+	if hit == nil {
+		return false
+	}
+	for _, t := range hit.Tags {
+		if t == managedDashboardTag {
+			return true
+		}
+	}
+	return false
+}
+
 // cleanupOrphanDashboards removes dashboards from operator-managed folders
-// that no longer correspond to any protected GrafanaDashboard CR.
+// that no longer correspond to any protected GrafanaDashboard CR. Only
+// operator-created dashboards (carrying managedDashboardTag) are eligible for
+// deletion; untagged ClickOps content is always preserved.
 func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs []*extv1alpha1.TenantOrg, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) {
 	log := logf.FromContext(ctx).WithName("cleanupOrphanDashboards")
 
@@ -1005,6 +1082,12 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 
 			for _, hit := range hits {
 				if _, ok := expected[hit.UID]; ok {
+					continue
+				}
+				// Only reap operator-created dashboards. An untagged hit is user
+				// ClickOps content that merely shares a managed folder — keep it
+				// until the user deletes it themselves (Issue 8).
+				if !hasManagedTag(hit) {
 					continue
 				}
 				orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)

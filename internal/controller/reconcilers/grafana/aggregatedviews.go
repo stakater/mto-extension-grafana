@@ -20,6 +20,7 @@ package grafana
 import (
 	"context"
 	"errors"
+	"sort"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -86,6 +87,26 @@ type tenantBundle struct {
 
 	datasources []*api.GrafanaDataSource
 	dashboards  []dashboardBundleItem
+
+	// complete is false when any phase-1 source read for this tenant failed
+	// (folder listing, datasource build, dashboard build, manual discovery), so
+	// the mirror content — and therefore the "expected" set derived from it — may
+	// be missing entries. Orphan cleanup must be skipped for any user holding an
+	// incomplete tenant, or it would delete still-valid mirrors whose source was
+	// only transiently unreadable (the aggregate-view wipe, Issue 3).
+	complete bool
+
+	// strayMirrorUIDs are mirror-prefixed ("m-") dashboard/folder UIDs found in
+	// this tenant org during phase 1. The operator never writes mirrors into a
+	// tenant org, so their presence means manual import or an older aggregator
+	// version. Reported for visibility (Issue 5); never mirrored, never deleted.
+	strayMirrorUIDs []string
+
+	// buildErrs holds this tenant's phase-1 build/discovery errors (the same ones
+	// that set complete=false). reconcileOneUser surfaces them in the user's
+	// status message so a dropped dashboard shows up as PartialMirror with a
+	// reason, not just a log line (Issue 4).
+	buildErrs []error
 }
 
 type folderRef struct {
@@ -169,6 +190,20 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 	for _, e := range phase1Errs {
 		log.Error(e, "phase-1 prep error (non-fatal)")
 	}
+
+	// Report (do not delete) any stray mirror content found in tenant orgs during
+	// phase 1 — the operator never writes mirrors there, so its presence means a
+	// manual import or an older aggregator version (Issue 5).
+	var strayOrgs []string
+	for _, b := range bundles {
+		if len(b.strayMirrorUIDs) > 0 {
+			strayOrgs = append(strayOrgs, b.tenant.Name)
+			log.Info("stray mirror content in tenant org (operator never writes mirrors here; investigate)",
+				"tenant", b.tenant.Name, "count", len(b.strayMirrorUIDs), "uids", b.strayMirrorUIDs)
+		}
+	}
+	sort.Strings(strayOrgs)
+	cr.Status.StrayMirrorTenantOrgs = strayOrgs
 
 	// Phase 1b: when enabled, build a cross-tenant ("all tenants in the view")
 	// union Tempo datasource template per synchronized Tempo datasource. The

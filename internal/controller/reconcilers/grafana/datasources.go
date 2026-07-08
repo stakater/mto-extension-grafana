@@ -222,7 +222,9 @@ func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context
 			if baseUID == "" {
 				continue
 			}
-			protectedUIDs[org.OrgID64][fmt.Sprintf("%s-%s", baseUID, org.Name)] = struct{}{}
+			// Must match the pushed UID exactly (changeTenant), or a live
+			// datasource could be treated as an orphan and deleted.
+			protectedUIDs[org.OrgID64][deriveTenantDatasourceUID(baseUID, org.Name)] = struct{}{}
 		}
 	}
 	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
@@ -501,12 +503,10 @@ func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alph
 	// Set OrgID (for completeness; org scoping is done via request header on the HTTP side)
 	oldUID := datasource.UID
 	datasource.OrgID = org.OrgID64
-	datasource.UID = fmt.Sprintf("%s-%s", baseUID, org.Name)
-
-	if len(datasource.UID) > grafanaUIDMaxLen {
-		return fmt.Errorf("constructed datasource UID %q is %d chars (max %d); shorten spec.datasource.uid in %s: %w",
-			datasource.UID, len(datasource.UID), grafanaUIDMaxLen, source.Name, ErrInvalidTenantDatasource)
-	}
+	// deriveTenantDatasourceUID keeps the natural "<base>-<tenant>" form when it
+	// fits Grafana's UID limit and hash-compresses it when it doesn't, so long
+	// tenant names still get a valid tenant-scoped datasource instead of erroring.
+	datasource.UID = deriveTenantDatasourceUID(baseUID, org.Name)
 
 	headerId, err := r.getTenantHeader(datasource)
 	if err != nil {
@@ -589,6 +589,12 @@ func (r *DatasourcesReconciler) cleanupOrphanDatasources(
 // operator-managed clone that no longer has a CR backing it. Tenant clones
 // are identified by the "-<tenant>" UID suffix and protected by the set of
 // UIDs the current sync still expects.
+//
+// Note: a clone whose UID was hash-compressed (long tenant names, see
+// deriveTenantDatasourceUID) does not carry the "-<tenant>" suffix, so it is
+// never treated as an orphan here. This is deliberate — it can never be wrongly
+// deleted; the trade-off is that such a clone is not auto-reaped when its CR is
+// removed and must be deleted by hand. Long tenant names are rare.
 func shouldDeleteOrphanDS(uid, orgName string, protected map[string]struct{}) bool {
 	if !strings.HasSuffix(uid, "-"+orgName) {
 		return false

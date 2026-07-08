@@ -86,7 +86,12 @@ func ComputeTenantStatus(vars *extv1alpha1.OperatorReconcileVars) extv1alpha1.Te
 	details := make([]extv1alpha1.StatusDetails, 0, len(orgs))
 
 	for _, org := range orgs {
-		if org == nil || org.Status == extv1alpha1.TenantOrgStatusDelete {
+		// Skip orgs that aren't tenants: pending-delete, and aggregate-view orgs
+		// (status Aggregated) which are operator-created outputs, not tenants —
+		// counting them would inflate the failed count with bogus errors (Issue 7).
+		if org == nil ||
+			org.Status == extv1alpha1.TenantOrgStatusDelete ||
+			org.Status == extv1alpha1.TenantOrgStatusAggregated {
 			continue
 		}
 		total++

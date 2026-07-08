@@ -45,6 +45,24 @@ var _ = Describe("ComputeTenantStatus", func() {
 		Expect(status.Details[1].Error).To(ContainSubstring("organization status"))
 	})
 
+	It("excludes aggregate-view (Aggregated) orgs from the tenant counts (Issue 7)", func() {
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 10, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("Aggregate View — admin", 20, extv1alpha1.TenantOrgStatusAggregated),
+				extv1alpha1.NewTenantOrgStatus("Aggregate View — dev", 21, extv1alpha1.TenantOrgStatusAggregated),
+			},
+		}
+
+		status := ComputeTenantStatus(vars)
+		// Only the real tenant is counted; the two aggregate-view orgs are ignored.
+		Expect(status.TotalTenants).To(Equal(int64(1)))
+		Expect(status.Reconciled).To(Equal(int64(1)))
+		Expect(status.Failed).To(Equal(int64(0)))
+		Expect(status.Details).To(HaveLen(1))
+		Expect(status.Details[0].Tenant).To(Equal("tenant-a"))
+	})
+
 	It("marks tenant error as failed", func() {
 		vars := &extv1alpha1.OperatorReconcileVars{
 			Organisations: []*extv1alpha1.TenantOrg{

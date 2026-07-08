@@ -341,6 +341,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.Phase = desired.Status.Phase
 		latest.Status.ManagedFolderUIDs = desired.Status.ManagedFolderUIDs
 		latest.Status.AggregatedViews = desired.Status.AggregatedViews
+		latest.Status.StrayMirrorTenantOrgs = desired.Status.StrayMirrorTenantOrgs
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err

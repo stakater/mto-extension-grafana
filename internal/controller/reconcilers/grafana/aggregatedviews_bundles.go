@@ -42,6 +42,9 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 		bundle := &tenantBundle{
 			tenant:               tenant,
 			sourceFolderToMirror: map[string]string{},
+			// Assume complete; any content-affecting read failure below flips
+			// this false so cleanup is skipped for users holding this tenant.
+			complete: true,
 		}
 
 		bundle.topFolderUID = deriveMirrorFolderUID(tenant.Name)
@@ -57,11 +60,22 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 		hits, err := r.apiClient.SearchInOrg(ctx, tenant.OrgID64,
 			api.NewGrafanaSearchParams().WithType(api.GrafanaSearchTypeFolder).WithLimit(1000))
 		if err != nil {
-			errs = append(errs, fmt.Errorf("phase1: listing folders in tenant %s: %w", tenant.Name, err))
+			e := fmt.Errorf("phase1: listing folders in tenant %s: %w", tenant.Name, err)
+			errs = append(errs, e)
 			hits = nil
+			// Folder listing failed → sub-folder mirror set is incomplete.
+			bundle.complete = false
+			bundle.buildErrs = append(bundle.buildErrs, e)
 		}
 		for _, hit := range hits {
 			if hit == nil || hit.UID == "" || isDefaultFolderUID(hit.UID) {
+				continue
+			}
+			// A mirror-prefixed folder must never exist in a tenant org (the
+			// operator only writes mirrors into aggregate-view orgs). Record it as
+			// stray and skip — mirroring a mirror folder would be wrong (Issue 5).
+			if isMirrorFolderUID(hit.UID) {
+				bundle.strayMirrorUIDs = append(bundle.strayMirrorUIDs, hit.UID)
 				continue
 			}
 			subUID := deriveMirrorSubFolderUID(tenant.Name, hit.UID)
@@ -77,8 +91,10 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			}
 			ds, buildErr := r.dsHelper.buildDatasourceModel(ctx, source)
 			if buildErr != nil {
-				errs = append(errs, fmt.Errorf("phase1 tenant %s build ds %s: %w",
-					tenant.Name, source.Name, buildErr))
+				e := fmt.Errorf("phase1 tenant %s build ds %s: %w", tenant.Name, source.Name, buildErr)
+				errs = append(errs, e)
+				bundle.complete = false
+				bundle.buildErrs = append(bundle.buildErrs, e)
 				continue
 			}
 			// changeTenant sets ds.URL, X-Scope-OrgID headers, Loki URL, and a
@@ -86,8 +102,10 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			// with the mirror UID — keep changeTenant's call for its other
 			// side effects, do not "simplify" this.
 			if changeErr := r.dsHelper.changeTenant(ctx, tenant, ds, source); changeErr != nil {
-				errs = append(errs, fmt.Errorf("phase1 tenant %s changeTenant ds %s: %w",
-					tenant.Name, source.Name, changeErr))
+				e := fmt.Errorf("phase1 tenant %s changeTenant ds %s: %w", tenant.Name, source.Name, changeErr)
+				errs = append(errs, e)
+				bundle.complete = false
+				bundle.buildErrs = append(bundle.buildErrs, e)
 				continue
 			}
 			baseUID := source.Spec.Datasource.UID
@@ -108,6 +126,8 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			item, err := r.buildDashboardBundleItem(ctx, source, tenant, vars, bundle)
 			if err != nil {
 				errs = append(errs, err)
+				bundle.complete = false
+				bundle.buildErrs = append(bundle.buildErrs, err)
 				continue
 			}
 			if item != nil {
@@ -125,6 +145,13 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			items, manualErrs := r.discoverManualDashboards(ctx, tenant, vars, bundle, crBackedBaseUIDs)
 			bundle.dashboards = append(bundle.dashboards, items...)
 			errs = append(errs, manualErrs...)
+			if len(manualErrs) > 0 {
+				// A failed manual-dashboard read means some ClickOps mirrors may
+				// be missing from the expected set — don't let cleanup delete them,
+				// and surface the reason in status (Issue 4).
+				bundle.complete = false
+				bundle.buildErrs = append(bundle.buildErrs, manualErrs...)
+			}
 		}
 
 		out[tenant.Name] = bundle
@@ -158,8 +185,10 @@ func (r *AggregatedViewsReconciler) discoverManualDashboards(
 		if hit == nil || hit.UID == "" {
 			continue
 		}
-		// Skip mirrors (shouldn't be in a tenant org, but guard anyway).
+		// A mirror-prefixed dashboard must never be in a tenant org. Record it as
+		// stray (Issue 5) and skip — it is neither mirrored nor deleted.
 		if isMirrorUID(hit.UID) {
+			bundle.strayMirrorUIDs = append(bundle.strayMirrorUIDs, hit.UID)
 			continue
 		}
 		// CR wins on collision — if a CR already produced a mirror for this

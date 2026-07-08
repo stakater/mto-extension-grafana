@@ -2,7 +2,6 @@ package grafana
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -173,8 +172,6 @@ func FuzzChangeTenantUID(f *testing.F) {
 		r := &DatasourcesReconciler{}
 		err := r.changeTenant(context.TODO(), org, ds, source)
 
-		constructedUID := fmt.Sprintf("%s-%s", baseUID, tenantName)
-
 		// --- Invariant: empty base UID must error ---
 		if baseUID == "" {
 			if err == nil {
@@ -183,24 +180,18 @@ func FuzzChangeTenantUID(f *testing.F) {
 			return
 		}
 
-		// --- Invariant: UID > 40 chars must error ---
-		if len(constructedUID) > 40 {
-			if err == nil {
-				t.Fatalf("changeTenant with UID %q (%d chars) should return error, got nil",
-					constructedUID, len(constructedUID))
-			}
-			return
-		}
-
 		// --- Success path invariants ---
+		// A long base+tenant no longer errors; it is deterministically
+		// compressed to fit, so any non-empty base UID must succeed.
 		if err != nil {
 			t.Fatalf("changeTenant(baseUID=%q, tenant=%q) should succeed, got error: %v",
 				baseUID, tenantName, err)
 		}
 
-		// UID must match expected format and be <= 40 chars.
-		if ds.UID != constructedUID {
-			t.Fatalf("expected UID %q, got %q", constructedUID, ds.UID)
+		// UID must equal the shared derivation and stay within the 40-char limit.
+		expectedUID := deriveTenantDatasourceUID(baseUID, tenantName)
+		if ds.UID != expectedUID {
+			t.Fatalf("expected UID %q, got %q", expectedUID, ds.UID)
 		}
 		if len(ds.UID) > 40 {
 			t.Fatalf("UID %q has length %d > 40", ds.UID, len(ds.UID))

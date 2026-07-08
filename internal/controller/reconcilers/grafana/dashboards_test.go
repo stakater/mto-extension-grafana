@@ -54,6 +54,9 @@ type dashboardMockClient struct {
 	deletedFolderUIDs      map[int64][]string // orgID → UIDs passed to DeleteFolderInOrg
 	deleteFolderErrorByUID map[string]error   // uid → error from DeleteFolderInOrg
 	deleteFolderCallCount  int
+	// leaveHitsUntagged disables the default auto-tagging of search hits, so a
+	// spec can verify that untagged (ClickOps) dashboards are never deleted.
+	leaveHitsUntagged bool
 }
 
 func newDashboardMockClient() *dashboardMockClient {
@@ -77,6 +80,20 @@ func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params
 		}
 	}
 	all := m.SearchByOrg[orgID]
+
+	// The orphan-cleanup mechanics specs below (pagination, error handling,
+	// multi-folder) exercise deletion of operator-created dashboards, which now
+	// must carry managedDashboardTag to be eligible. Tag any untagged fixture hit
+	// so those specs keep testing the mechanics. The "untagged ClickOps survives"
+	// contract is asserted explicitly by the dedicated spec (and the Issue 8
+	// defect specs, which use their own client).
+	if !m.leaveHitsUntagged {
+		for _, r := range all {
+			if r != nil && !hasManagedTag(r) {
+				r.Tags = append(r.Tags, managedDashboardTag)
+			}
+		}
+	}
 
 	// Filter by type when set. Results with an empty Type field always pass
 	// through so that existing tests (which don't set Type) are unaffected.
@@ -244,6 +261,23 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			Expect(mock.deleteCallCount).To(Equal(1))
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-orphan"))
+		})
+
+		It("never deletes an untagged (ClickOps) dashboard, even when orphaned (Issue 8)", func() {
+			mock.leaveHitsUntagged = true
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			expectedUIDs := map[int64]map[string]struct{}{2: {}}
+			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+				{UID: "tagged-orphan", Title: "Operator orphan", FolderUID: "folder-1", Tags: []string{managedDashboardTag}},
+				{UID: "clickops", Title: "User dashboard", FolderUID: "folder-1"}, // no tag
+			}
+
+			r.cleanupOrphanDashboards(ctx, orgs, map[int64]map[string]struct{}{2: {"folder-1": {}, "org-2-default": {}}}, expectedUIDs)
+
+			Expect(mock.deletedUIDs[2]).To(ConsistOf("tagged-orphan"))
+			Expect(mock.deletedUIDs[2]).NotTo(ContainElement("clickops"))
 		})
 
 		It("should search all dashboards even when no folders are tracked", func() {

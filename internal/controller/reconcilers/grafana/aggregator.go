@@ -148,6 +148,57 @@ func deriveUnionMirrorUID(baseUID string) string {
 	return uid
 }
 
+// deriveTenantDatasourceUID returns the UID for a tenant-scoped clone of a base
+// datasource in a tenant org. The natural form is "<baseUID>-<tenant>"; when that
+// exceeds Grafana's UID limit it is compressed deterministically with a hash
+// anchor (as deriveMirrorUID does) so long tenant names still get a valid, stable,
+// collision-resistant UID. Below the limit the natural form is returned unchanged,
+// so datasources created before this change keep their UID across an upgrade.
+func deriveTenantDatasourceUID(baseUID, tenant string) string {
+	natural := fmt.Sprintf("%s-%s", baseUID, tenant)
+	if len(natural) <= grafanaUIDMaxLen {
+		return natural
+	}
+	sum := sha256.Sum256([]byte(baseUID + ":" + tenant))
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	suffix := "-" + hash8
+	// Fill the remaining budget with the natural prefix so the UID stays
+	// human-recognizable; the hash anchor guarantees uniqueness.
+	return natural[:grafanaUIDMaxLen-len(suffix)] + suffix
+}
+
+// tenantDatasourceBaseUID recovers the base datasource UID from a datasource ref
+// found on a dashboard in a tenant org. It matches against the known base UIDs
+// (vars.Datasources) so it works whether the ref is a raw base UID, the natural
+// "<base>-<tenant>" clone, or the hash-compressed clone used for long names.
+// A raw base UID returns (base, true) with base == uidStr; a tenant-scoped clone
+// returns the underlying base (base != uidStr). Returns ("", false) if the ref is
+// not any known base datasource or a tenant clone of one.
+func tenantDatasourceBaseUID(uidStr, tenant string, known map[string]string) (string, bool) {
+	if len(known) == 0 {
+		return "", false
+	}
+	// Raw base UID (ref not yet tenant-scoped).
+	if _, ok := known[uidStr]; ok {
+		return uidStr, true
+	}
+	// Natural tenant-scoped form "<base>-<tenant>".
+	if strings.HasSuffix(uidStr, "-"+tenant) {
+		if base := strings.TrimSuffix(uidStr, "-"+tenant); base != "" {
+			if _, ok := known[base]; ok {
+				return base, true
+			}
+		}
+	}
+	// Hash-compressed form (long names): recompute for each known base.
+	for base := range known {
+		if deriveTenantDatasourceUID(base, tenant) == uidStr {
+			return base, true
+		}
+	}
+	return "", false
+}
+
 func isMirrorUID(uid string) bool { return strings.HasPrefix(uid, MirrorUIDPrefix) }
 func isMirrorSubFolderUID(uid string) bool {
 	return strings.HasPrefix(uid, MirrorUIDPrefix+"sf-")
@@ -341,14 +392,14 @@ func rewriteOneDSRefForMirror(node *ajson.Node, vars *extv1alpha1.OperatorReconc
 	if strings.HasPrefix(uidStr, MirrorUIDPrefix) {
 		return nil
 	}
-	// uidStr may be either the raw base UID or the post-changeTenant
-	// form "<base>-<tenant>"; strip the suffix so the vars.Datasources
-	// lookup keys on the base UID either way.
-	baseUID := strings.TrimSuffix(uidStr, "-"+memberTenant)
-	if vars == nil || vars.Datasources == nil {
+	if vars == nil {
 		return nil
 	}
-	if _, ok := vars.Datasources[baseUID]; !ok {
+	// uidStr may be the raw base UID or a tenant-scoped clone (natural or
+	// hash-compressed form); recover the base so the mirror UID is derived
+	// from the base UID either way.
+	baseUID, ok := tenantDatasourceBaseUID(uidStr, memberTenant, vars.Datasources)
+	if !ok {
 		return nil
 	}
 	typeStr, err := ds.MustKey("type").GetString()

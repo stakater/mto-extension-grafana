@@ -61,7 +61,14 @@ type SecretRef struct {
 	Name string `json:"name,omitempty"`
 }
 
-// Reference to the Grafana server details
+// ServerSpec references the managed Grafana instance.
+//
+// Exactly one Grafana extension CR may target a given instance. The instance's
+// orgs, datasources, and dashboards are discovered globally (they carry no
+// per-CR ownership), so two CRs pointing at the same instance would delete each
+// other's aggregated-view orgs and mirrors. When a duplicate is detected the
+// operator deterministically keeps one owner CR reconciling and blocks the rest
+// with a Blocked Ready condition + a DuplicateInstanceTarget event.
 type ServerSpec struct {
 	// Name of the Grafana instance
 	// +required
@@ -307,6 +314,30 @@ type AggregatedViewsSpec struct {
 	// content leakage via membership manipulation.
 	// +optional
 	UseMinTenantRole bool `json:"useMinTenantRole,omitempty"`
+
+	// UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
+	// aggregated-view org, so a distributed trace can be followed across the
+	// tenants in that view. Its X-Scope-OrgID is the pipe-joined set of the
+	// tenants mirrored into the view (i.e. the user's own tenants); Tempo
+	// merges those partitions on read and returns the full stitched trace.
+	//
+	// It is access-preserving by construction: an aggregated-view org only
+	// contains the user's own tenants, so the union can never reference a
+	// tenant the user is not a member of.
+	//
+	// Requires a synchronized Tempo GrafanaDatasource (type=tempo) carrying an
+	// X-Scope-OrgID header. Disabled by default.
+	// +optional
+	UnionTraceDatasource *UnionTraceDatasourceSpec `json:"unionTraceDatasource,omitempty"`
+}
+
+// UnionTraceDatasourceSpec controls the cross-tenant ("all tenants in the
+// aggregated view") Tempo datasource. See
+// AggregatedViewsSpec.UnionTraceDatasource for behavior.
+type UnionTraceDatasourceSpec struct {
+	// Enabled turns on the union Tempo datasource in each aggregated-view org.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
 }
 
 const (
@@ -385,6 +416,15 @@ type GrafanaStatus struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	AggregatedViews []AggregatedViewStatus `json:"aggregatedViews,omitempty"`
+	// StrayMirrorTenantOrgs lists tenant orgs that contain mirror-prefixed
+	// ("m-") content the operator never writes there — a sign of manual import
+	// or an older aggregator version. Reported for visibility only; the operator
+	// does not delete it. Bounded by the number of tenant orgs (usually empty).
+	//
+	// +listType=set
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	StrayMirrorTenantOrgs []string `json:"strayMirrorTenantOrgs,omitempty"`
 }
 
 // AggregatedViewPhase is the lifecycle state of a single user's aggregated

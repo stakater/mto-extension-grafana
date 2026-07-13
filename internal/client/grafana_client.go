@@ -145,23 +145,53 @@ func (c *httpClient) GetOrganization(ctx context.Context, orgId int) (*GrafanaOr
 	return &org, nil
 }
 
-// GET /api/orgs — empirically, this endpoint returns ALL orgs (up to its
-// internal default page size of 1000) without any query parameters in this
-// Grafana version. Adding `?perpage=&page=` parameters returns an empty
-// array instead of paginating, so we call it bare. If you ever cross the
-// 1000-org ceiling, logs will warn and you'll want to switch to
-// /api/orgs/search (which requires elevated permissions).
+// GetAllOrganizations returns every Grafana org, paginating GET /api/orgs with
+// explicit numeric perpage+page. /api/orgs caps a page at 1000; a single bare
+// page silently truncates on large installs, so a caller scanning for an org by
+// name (e.g. ensureAggregatedOrg) could miss it and then 409-loop trying to
+// create it. Grafana honors numeric perpage/page here (an older revision of this
+// code called the endpoint bare after observing that EMPTY params — `?perpage=&page=`,
+// i.e. perpage=0 — returned an empty array; explicit values paginate correctly).
+//
+// The de-dup + no-progress guard bounds the loop even against a hypothetical
+// Grafana build that ignored `page` and repeated the first page forever: pages
+// are merged by org id, and a full page that yields nothing new stops the loop
+// (with a warning) rather than hanging the reconcile.
 func (c *httpClient) GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganization, error) {
-	var orgs []*GrafanaOrganization
-	if err := c.Request(ctx, httpclient.GET, "/api/orgs", nil, &orgs, true); err != nil {
-		return nil, err
+	const perPage = 1000
+	var out []*GrafanaOrganization
+	seen := make(map[int]struct{})
+	for page := 1; ; page++ {
+		var batch []*GrafanaOrganization
+		path := fmt.Sprintf("/api/orgs?perpage=%d&page=%d", perPage, page)
+		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {
+			return nil, err
+		}
+		added := 0
+		for _, o := range batch {
+			if o == nil {
+				continue
+			}
+			if _, dup := seen[o.Id]; dup {
+				continue
+			}
+			seen[o.Id] = struct{}{}
+			out = append(out, o)
+			added++
+		}
+		if len(batch) < perPage {
+			return out, nil // short page → last page
+		}
+		if added == 0 {
+			// A full page with no new orgs means the server ignored `page` and
+			// repeated results. Stop rather than loop forever; the org list is
+			// truncated at perPage, so surface it instead of failing silently.
+			logf.FromContext(ctx).WithName("GetAllOrganizations").Info(
+				"WARNING: /api/orgs returned a full page with no new orgs; server may not honor page pagination — org list truncated",
+				"perPage", perPage)
+			return out, nil
+		}
 	}
-	if len(orgs) >= 1000 {
-		logf.FromContext(ctx).WithName("GrafanaClient").Info(
-			"GetAllOrganizations returned 1000 orgs — possibly truncated; orgs beyond this page won't be reconciled",
-			"count", len(orgs))
-	}
-	return orgs, nil
 }
 
 // --- SSO Settings ---
@@ -623,14 +653,34 @@ func IsHTTPStatus(err error, code int) bool {
 func (c *httpClient) GetAllUsers(ctx context.Context) ([]*GrafanaUser, error) {
 	const perPage = 1000
 	var out []*GrafanaUser
+	seen := make(map[int64]struct{})
 	for page := 1; ; page++ {
 		var batch []*GrafanaUser
 		path := fmt.Sprintf("/api/users?perpage=%d&page=%d", perPage, page)
 		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {
 			return nil, err
 		}
-		out = append(out, batch...)
+		added := 0
+		for _, u := range batch {
+			if u == nil {
+				continue
+			}
+			if _, dup := seen[u.ID]; dup {
+				continue
+			}
+			seen[u.ID] = struct{}{}
+			out = append(out, u)
+			added++
+		}
 		if len(batch) < perPage {
+			return out, nil // short page → last page
+		}
+		if added == 0 {
+			// Full page, nothing new → the server ignored `page` and repeated
+			// results. Stop rather than loop forever (see GetAllOrganizations).
+			logf.FromContext(ctx).WithName("GetAllUsers").Info(
+				"WARNING: /api/users returned a full page with no new users; server may not honor page pagination — user list truncated",
+				"perPage", perPage)
 			return out, nil
 		}
 	}

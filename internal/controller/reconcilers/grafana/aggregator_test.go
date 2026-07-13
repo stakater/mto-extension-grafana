@@ -68,6 +68,69 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 		})
 	})
 
+	Describe("deriveTenantDatasourceUID / tenantDatasourceBaseUID", func() {
+		const (
+			base     = "loki-datasource"                   // 15
+			longName = "studiestod-omstallningsstudiestod" // 33 -> natural 49 > 40
+		)
+
+		It("returns the natural <base>-<tenant> form when it fits", func() {
+			Expect(deriveTenantDatasourceUID("loki", "sos")).To(Equal("loki-sos"))
+		})
+
+		It("is a no-op at exactly 40 characters (existing UIDs unchanged on upgrade)", func() {
+			b := strings.Repeat("a", 38) // 38 + "-" + "t" = 40
+			Expect(deriveTenantDatasourceUID(b, "t")).To(Equal(b + "-t"))
+			Expect(len(deriveTenantDatasourceUID(b, "t"))).To(Equal(grafanaUIDMaxLen))
+		})
+
+		It("compresses to ≤40 chars when base+tenant overflow", func() {
+			uid := deriveTenantDatasourceUID(base, longName)
+			Expect(len(uid)).To(Equal(grafanaUIDMaxLen))
+			Expect(uid).NotTo(HaveSuffix("-" + longName))
+		})
+
+		It("is deterministic and unique per (base, tenant) via the hash anchor", func() {
+			long := strings.Repeat("z", 50)
+			Expect(deriveTenantDatasourceUID(long, "sos")).To(Equal(deriveTenantDatasourceUID(long, "sos")))
+			Expect(deriveTenantDatasourceUID(long+"A", "sos")).
+				NotTo(Equal(deriveTenantDatasourceUID(long+"B", "sos")))
+		})
+
+		It("recovers the base UID from a natural clone", func() {
+			b, ok := tenantDatasourceBaseUID("loki-sos", "sos", map[string]string{"loki": "loki"})
+			Expect(ok).To(BeTrue())
+			Expect(b).To(Equal("loki"))
+		})
+
+		It("recovers the base UID from a compressed clone (long tenant)", func() {
+			known := map[string]string{base: "loki"}
+			scoped := deriveTenantDatasourceUID(base, longName)
+			got, ok := tenantDatasourceBaseUID(scoped, longName, known)
+			Expect(ok).To(BeTrue())
+			Expect(got).To(Equal(base))
+		})
+
+		It("treats a raw (not-yet-scoped) base UID as itself", func() {
+			b, ok := tenantDatasourceBaseUID("loki", "sos", map[string]string{"loki": "loki"})
+			Expect(ok).To(BeTrue())
+			Expect(b).To(Equal("loki"), "raw base returns base == uidStr")
+		})
+
+		It("returns false for a UID that is neither a base nor a clone", func() {
+			_, ok := tenantDatasourceBaseUID("prometheus-other", "sos", map[string]string{"loki": "loki"})
+			Expect(ok).To(BeFalse())
+		})
+
+		It("round-trips: derive -> recover -> derive is stable", func() {
+			known := map[string]string{base: "loki"}
+			scoped := deriveTenantDatasourceUID(base, longName)
+			recovered, ok := tenantDatasourceBaseUID(scoped, longName, known)
+			Expect(ok).To(BeTrue())
+			Expect(deriveTenantDatasourceUID(recovered, longName)).To(Equal(scoped))
+		})
+	})
+
 	Describe("deriveMirrorFolderUID", func() {
 		It("produces deterministic ≤40-char UIDs", func() {
 			uid := deriveMirrorFolderUID("tenantA")
@@ -117,12 +180,13 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 	})
 
 	Describe("rewriteDashboardDatasourceUIDsForMirror", func() {
+		const promType = "prometheus"
 		var vars *extv1alpha1.OperatorReconcileVars
 
 		BeforeEach(func() {
 			vars = &extv1alpha1.OperatorReconcileVars{
 				Datasources: map[string]string{
-					"prom-x": "prometheus",
+					"prom-x": promType,
 					"loki-x": "loki",
 				},
 			}
@@ -258,6 +322,38 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 			uidNode, _ := ds.GetKey("uid")
 			uid, _ := uidNode.GetString()
 			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("rewrites a base datasource whose UID starts with the mirror prefix", func() {
+			// Regression: a user may legitimately name a datasource "m-prom". The
+			// rewrite must not mistake that base UID for an already-mirrored one and
+			// skip it — doing so left the panel pointing at a UID absent from the
+			// aggregate org, silently breaking the panel.
+			vars.Datasources["m-prom"] = promType
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "m-prom"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "m-prom")))
+		})
+
+		It("rewrites a tenant-scoped clone of an m--prefixed base datasource", func() {
+			vars.Datasources["m-prom"] = promType
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "m-prom-tenantA"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "m-prom")))
 		})
 	})
 

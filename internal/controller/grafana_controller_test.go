@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -31,7 +32,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
@@ -444,5 +447,102 @@ var _ = Describe("Grafana Controller", Ordered, func() {
 			})
 			Expect(result).To(BeFalse())
 		})
+	})
+})
+
+var _ = Describe("enforceInstanceOwnership", Label("controller"), func() {
+	var (
+		fakeScheme *runtime.Scheme
+		ctx        = context.Background()
+	)
+
+	BeforeEach(func() {
+		fakeScheme = runtime.NewScheme()
+		Expect(extv1alpha1.AddToScheme(fakeScheme)).To(Succeed())
+	})
+
+	newCR := func(name, srvName string) *extv1alpha1.Grafana {
+		return &extv1alpha1.Grafana{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, Generation: 1},
+			Spec: extv1alpha1.GrafanaSpec{
+				Server: extv1alpha1.ServerSpec{Namespace: "gns", Name: srvName},
+			},
+		}
+	}
+
+	findReady := func(conds []metav1.Condition) *metav1.Condition {
+		for i := range conds {
+			if conds[i].Type == string(extv1alpha1.OperatorStageReady) {
+				return &conds[i]
+			}
+		}
+		return nil
+	}
+
+	It("does not block the sole CR targeting an instance", func() {
+		only := newCR("only", "g")
+		fc := crfake.NewClientBuilder().WithScheme(fakeScheme).
+			WithObjects(only).WithStatusSubresource(only).Build()
+		r := &GrafanaReconciler{Client: fc, APIReader: fc, Scheme: fakeScheme}
+
+		_, blocked, err := r.enforceInstanceOwnership(ctx,
+			ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "only"}}, only)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(blocked).To(BeFalse())
+	})
+
+	It("blocks a duplicate CR and records a Blocked Ready condition", func() {
+		winner := newCR("a", "g") // smaller key → owner
+		dup := newCR("b", "g")    // larger key → blocked
+		fc := crfake.NewClientBuilder().WithScheme(fakeScheme).
+			WithObjects(winner, dup).WithStatusSubresource(winner, dup).Build()
+		r := &GrafanaReconciler{Client: fc, APIReader: fc, Scheme: fakeScheme}
+
+		result, blocked, err := r.enforceInstanceOwnership(ctx,
+			ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "b"}}, dup)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(blocked).To(BeTrue())
+		Expect(result.RequeueAfter).To(BeNumerically(">", time.Duration(0)))
+
+		var got extv1alpha1.Grafana
+		Expect(fc.Get(ctx, types.NamespacedName{Namespace: "ns", Name: "b"}, &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal("Blocked"))
+		ready := findReady(got.Status.Conditions)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal(string(extv1alpha1.ReasonBlocked)))
+	})
+
+	It("does not block two CRs targeting different instances", func() {
+		a := newCR("a", "g1")
+		b := newCR("b", "g2")
+		fc := crfake.NewClientBuilder().WithScheme(fakeScheme).
+			WithObjects(a, b).WithStatusSubresource(a, b).Build()
+		r := &GrafanaReconciler{Client: fc, APIReader: fc, Scheme: fakeScheme}
+
+		_, blocked, err := r.enforceInstanceOwnership(ctx,
+			ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "b"}}, b)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(blocked).To(BeFalse())
+	})
+
+	It("fails closed (returns error, does not self-elect) when the CR list fails", func() {
+		only := newCR("only", "g")
+		fc := crfake.NewClientBuilder().WithScheme(fakeScheme).
+			WithObjects(only).WithStatusSubresource(only).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*extv1alpha1.GrafanaList); ok {
+						return fmt.Errorf("apiserver unavailable")
+					}
+					return c.List(ctx, list, opts...)
+				},
+			}).Build()
+		r := &GrafanaReconciler{Client: fc, APIReader: fc, Scheme: fakeScheme}
+
+		_, blocked, err := r.enforceInstanceOwnership(ctx,
+			ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "only"}}, only)
+		Expect(err).To(HaveOccurred(), "a list failure must fail closed — the caller stops before destructive work")
+		Expect(blocked).To(BeFalse(), "must not self-elect (which would allow a concurrent dual-writer)")
 	})
 })

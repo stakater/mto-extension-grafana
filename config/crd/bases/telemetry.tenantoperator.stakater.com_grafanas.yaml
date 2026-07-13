@@ -64,6 +64,26 @@ spec:
                       manual dashboard per tenant). Hash-caches short-circuit unchanged
                       content so steady-state cost is modest.
                     type: boolean
+                  unionTraceDatasource:
+                    description: |-
+                      UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
+                      aggregated-view org, so a distributed trace can be followed across the
+                      tenants in that view. Its X-Scope-OrgID is the pipe-joined set of the
+                      tenants mirrored into the view (i.e. the user's own tenants); Tempo
+                      merges those partitions on read and returns the full stitched trace.
+
+                      It is access-preserving by construction: an aggregated-view org only
+                      contains the user's own tenants, so the union can never reference a
+                      tenant the user is not a member of.
+
+                      Requires a synchronized Tempo GrafanaDatasource (type=tempo) carrying an
+                      X-Scope-OrgID header. Disabled by default.
+                    properties:
+                      enabled:
+                        description: Enabled turns on the union Tempo datasource in
+                          each aggregated-view org.
+                        type: boolean
+                    type: object
                   useMinTenantRole:
                     description: |-
                       UseMinTenantRole controls the owner's role in their aggregated-view org.
@@ -117,7 +137,15 @@ spec:
                     type: string
                 type: object
               server:
-                description: Reference to the Grafana server details
+                description: |-
+                  ServerSpec references the managed Grafana instance.
+
+                  Exactly one Grafana extension CR may target a given instance. The instance's
+                  orgs, datasources, and dashboards are discovered globally (they carry no
+                  per-CR ownership), so two CRs pointing at the same instance would delete each
+                  other's aggregated-view orgs and mirrors. When a duplicate is detected the
+                  operator deterministically keeps one owner CR reconciling and blocks the rest
+                  with a Blocked Ready condition + a DuplicateInstanceTarget event.
                 properties:
                   name:
                     description: Name of the Grafana instance
@@ -469,6 +497,16 @@ spec:
               phase:
                 description: Phase represents the current phase of the Grafana Extension.
                 type: string
+              strayMirrorTenantOrgs:
+                description: |-
+                  StrayMirrorTenantOrgs lists tenant orgs that contain mirror-prefixed
+                  ("m-") content the operator never writes there — a sign of manual import
+                  or an older aggregator version. Reported for visibility only; the operator
+                  does not delete it. Bounded by the number of tenant orgs (usually empty).
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               tenantStatus:
                 description: TenantStatus provides detailed status information for
                   each tenant managed by the Grafana Extension.

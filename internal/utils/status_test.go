@@ -45,6 +45,24 @@ var _ = Describe("ComputeTenantStatus", func() {
 		Expect(status.Details[1].Error).To(ContainSubstring("organization status"))
 	})
 
+	It("excludes aggregate-view (Aggregated) orgs from the tenant counts", func() {
+		vars := &extv1alpha1.OperatorReconcileVars{
+			Organisations: []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 10, extv1alpha1.TenantOrgStatusActive),
+				extv1alpha1.NewTenantOrgStatus("Aggregate View — admin", 20, extv1alpha1.TenantOrgStatusAggregated),
+				extv1alpha1.NewTenantOrgStatus("Aggregate View — dev", 21, extv1alpha1.TenantOrgStatusAggregated),
+			},
+		}
+
+		status := ComputeTenantStatus(vars)
+		// Only the real tenant is counted; the two aggregate-view orgs are ignored.
+		Expect(status.TotalTenants).To(Equal(int64(1)))
+		Expect(status.Reconciled).To(Equal(int64(1)))
+		Expect(status.Failed).To(Equal(int64(0)))
+		Expect(status.Details).To(HaveLen(1))
+		Expect(status.Details[0].Tenant).To(Equal("tenant-a"))
+	})
+
 	It("marks tenant error as failed", func() {
 		vars := &extv1alpha1.OperatorReconcileVars{
 			Organisations: []*extv1alpha1.TenantOrg{
@@ -133,15 +151,9 @@ var _ = Describe("ComputeTenantStatus", func() {
 // ----- ComputeReady tests -----
 
 var _ = Describe("ComputeReady", func() {
-	// helper to build a full set of 5 conditions with the same status
+	// helper to build a full set of gating conditions with the same status
 	makeConditions := func(statuses map[extv1alpha1.OperatorStageName]metav1.ConditionStatus, reasons map[extv1alpha1.OperatorStageName]string) []metav1.Condition {
-		stages := []extv1alpha1.OperatorStageName{
-			extv1alpha1.OperatorStageOperatorConfig,
-			extv1alpha1.OperatorStageGrafanaConfig,
-			extv1alpha1.OperatorStageOrganisations,
-			extv1alpha1.OperatorStageSyncDatasources,
-			extv1alpha1.OperatorStageSyncDashboards,
-		}
+		stages := extv1alpha1.ReadinessGatingStages()
 		var conds []metav1.Condition
 		for _, s := range stages {
 			st, ok := statuses[s]
@@ -163,15 +175,9 @@ var _ = Describe("ComputeReady", func() {
 		return conds
 	}
 
-	allStages := []extv1alpha1.OperatorStageName{
-		extv1alpha1.OperatorStageOperatorConfig,
-		extv1alpha1.OperatorStageGrafanaConfig,
-		extv1alpha1.OperatorStageOrganisations,
-		extv1alpha1.OperatorStageSyncDatasources,
-		extv1alpha1.OperatorStageSyncDashboards,
-	}
+	allStages := extv1alpha1.ReadinessGatingStages()
 
-	It("returns ConditionTrue and ReasonSuccess when all 5 conditions are True", func() {
+	It("returns ConditionTrue and ReasonSuccess when all gating conditions are True", func() {
 		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
 		for _, s := range allStages {
 			statuses[s] = metav1.ConditionTrue
@@ -242,6 +248,99 @@ var _ = Describe("ComputeReady", func() {
 		status, reason, _ := ComputeReady(nil)
 		Expect(status).To(Equal(metav1.ConditionUnknown))
 		Expect(reason).To(Equal(extv1alpha1.ReasonWaitingDependencies))
+	})
+
+	It("returns ConditionFalse/Error when AggregatedViews fails though core stages are True", func() {
+		statuses := make(map[extv1alpha1.OperatorStageName]metav1.ConditionStatus)
+		for _, s := range allStages {
+			statuses[s] = metav1.ConditionTrue
+		}
+		statuses[extv1alpha1.OperatorStageAggregatedViews] = metav1.ConditionFalse
+		reasons := map[extv1alpha1.OperatorStageName]string{
+			extv1alpha1.OperatorStageAggregatedViews: string(extv1alpha1.ReasonError),
+		}
+
+		status, reason, _ := ComputeReady(makeConditions(statuses, reasons))
+		Expect(status).To(Equal(metav1.ConditionFalse))
+		Expect(reason).To(Equal(extv1alpha1.ReasonError))
+	})
+
+	It("surfaces an AggregatedViews error even when Complete has not recorded yet (early-return)", func() {
+		// The reconcile loop returns early on a stage error, so later stages
+		// (Complete) have no condition. The error must still win over "missing".
+		statuses := map[extv1alpha1.OperatorStageName]metav1.ConditionStatus{
+			extv1alpha1.OperatorStageOperatorConfig:  metav1.ConditionTrue,
+			extv1alpha1.OperatorStageGrafanaConfig:   metav1.ConditionTrue,
+			extv1alpha1.OperatorStageOrganisations:   metav1.ConditionTrue,
+			extv1alpha1.OperatorStageSyncDatasources: metav1.ConditionTrue,
+			extv1alpha1.OperatorStageSyncDashboards:  metav1.ConditionTrue,
+			extv1alpha1.OperatorStageAggregatedViews: metav1.ConditionFalse,
+			// Complete omitted → absent
+		}
+		reasons := map[extv1alpha1.OperatorStageName]string{
+			extv1alpha1.OperatorStageAggregatedViews: string(extv1alpha1.ReasonError),
+		}
+
+		status, reason, _ := ComputeReady(makeConditions(statuses, reasons))
+		Expect(status).To(Equal(metav1.ConditionFalse))
+		Expect(reason).To(Equal(extv1alpha1.ReasonError))
+	})
+})
+
+var _ = Describe("RecomputeReadyInPlace derives Status.Phase", func() {
+	allStages := extv1alpha1.ReadinessGatingStages()
+
+	condsWith := func(override extv1alpha1.OperatorStageName, st metav1.ConditionStatus, reason string) []metav1.Condition {
+		var conds []metav1.Condition
+		for _, s := range allStages {
+			c := metav1.Condition{Type: string(s), Status: metav1.ConditionTrue, Reason: "Success"}
+			if s == override {
+				c.Status = st
+				c.Reason = reason
+			}
+			conds = append(conds, c)
+		}
+		return conds
+	}
+
+	It("clears a stale Blocked phase once the CR is healthy again", func() {
+		// Regression: enforceInstanceOwnership set Phase=Blocked; after the
+		// duplicate owner is gone the normal path must flip Phase back.
+		ext := &extv1alpha1.Grafana{}
+		ext.Status.Phase = string(extv1alpha1.GrafanaPhaseBlocked)
+		ext.Status.Conditions = condsWith("", metav1.ConditionTrue, "Success") // all True
+
+		RecomputeReadyInPlace(ext)
+		Expect(ext.Status.Phase).To(Equal(string(extv1alpha1.GrafanaPhaseReady)))
+	})
+
+	It("reports Failed when a gating stage errored", func() {
+		ext := &extv1alpha1.Grafana{}
+		ext.Status.Conditions = condsWith(extv1alpha1.OperatorStageOrganisations,
+			metav1.ConditionFalse, string(extv1alpha1.ReasonError))
+
+		RecomputeReadyInPlace(ext)
+		Expect(ext.Status.Phase).To(Equal(string(extv1alpha1.GrafanaPhaseFailed)))
+	})
+
+	It("reports Progressing while a stage is still settling", func() {
+		ext := &extv1alpha1.Grafana{}
+		ext.Status.Conditions = condsWith(extv1alpha1.OperatorStageSyncDashboards,
+			metav1.ConditionUnknown, string(extv1alpha1.ReasonReconciling))
+
+		RecomputeReadyInPlace(ext)
+		Expect(ext.Status.Phase).To(Equal(string(extv1alpha1.GrafanaPhaseProgressing)))
+	})
+
+	It("reports Progressing (not Failed) for a non-error Ready=False", func() {
+		// Ready can be False with WaitingForDependencies (e.g. a stage not yet
+		// recorded); that's still settling, not a hard failure.
+		ext := &extv1alpha1.Grafana{}
+		ext.Status.Conditions = condsWith(extv1alpha1.OperatorStageComplete,
+			metav1.ConditionFalse, string(extv1alpha1.ReasonWaitingDependencies))
+
+		RecomputeReadyInPlace(ext)
+		Expect(ext.Status.Phase).To(Equal(string(extv1alpha1.GrafanaPhaseProgressing)))
 	})
 })
 

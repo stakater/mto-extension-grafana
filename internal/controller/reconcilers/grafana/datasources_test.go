@@ -18,6 +18,7 @@ package grafana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -377,15 +378,18 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(err.Error()).To(ContainSubstring("empty spec.datasource.uid"))
 		})
 
-		It("should reject UID exceeding 40 characters", func() {
+		It("should compress a UID exceeding 40 characters instead of erroring", func() {
 			org := extv1alpha1.NewTenantOrgStatus("otel-grafana-demo-2", 2, extv1alpha1.TenantOrgStatusActive)
-			longUID := "loki-datasource-clickops"
+			longUID := "loki-datasource-clickops" // 24 + "-" + 19 = 44 > 40
 			ds := newDatasource(longUID)
 			source := newSource(longUID)
 
 			err := r.changeTenant(context.TODO(), org, ds, source)
-			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("max 40"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(len(ds.UID)).To(BeNumerically("<=", 40))
+			// Must equal the shared helper so the orphan-protection set (which
+			// also calls it) protects this exact datasource.
+			Expect(ds.UID).To(Equal(deriveTenantDatasourceUID(longUID, "otel-grafana-demo-2")))
 		})
 
 		It("should accept UID within 40 characters", func() {
@@ -412,7 +416,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(len(ds.UID)).To(Equal(40))
 		})
 
-		It("should reject UID at exactly 41 characters (boundary)", func() {
+		It("should compress a UID at 41 characters (just over the boundary)", func() {
 			tenantName := "tt"
 			baseUID := strings.Repeat("a", 38) // 38 + "-" + "tt" = 41
 			org := extv1alpha1.NewTenantOrgStatus(tenantName, 2, extv1alpha1.TenantOrgStatusActive)
@@ -420,9 +424,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			source := newSource(baseUID)
 
 			err := r.changeTenant(context.TODO(), org, ds, source)
-			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("max 40"))
-			Expect(err.Error()).To(ContainSubstring("41 chars"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(len(ds.UID)).To(Equal(40))
 		})
 
 		It("should construct UID as baseUID-orgName", func() {
@@ -468,6 +471,8 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			err := r.changeTenant(context.TODO(), org, ds, source)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("tenant header not found"))
+			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(),
+				"missing header must be classified as a non-fatal config error so the stage doesn't fail/requeue")
 		})
 
 		It("should adjust Loki URL path for tenant", func() {
@@ -500,9 +505,10 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			err := r.changeTenant(context.TODO(), org, ds, source)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("my-special-ds"))
+			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(), "empty UID is a non-fatal config error")
 		})
 
-		It("should include datasource name in length error", func() {
+		It("should compress instead of failing when base+tenant exceed the limit", func() {
 			org := extv1alpha1.NewTenantOrgStatus("very-long-tenant-name", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newDatasource("also-a-long-base-uid")
 			source := &grafanav1beta1.GrafanaDatasource{
@@ -513,8 +519,9 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 
 			err := r.changeTenant(context.TODO(), org, ds, source)
-			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("my-ds-cr"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(len(ds.UID)).To(BeNumerically("<=", 40))
+			Expect(ds.UID).To(Equal(deriveTenantDatasourceUID("also-a-long-base-uid", "very-long-tenant-name")))
 		})
 
 		It("should produce distinct UID, OrgID, and header per org", func() {
@@ -897,6 +904,43 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(status).To(Equal(metav1.ConditionTrue))
 			Expect(vars.Datasources).To(HaveLen(2))
 			Expect(vars.TenantErrors).To(BeEmpty())
+		})
+
+		It("should not mark a tenant synced when a datasource is skipped as not tenant-scopable", func() {
+			// No jsonData httpHeaderName entry → changeTenant fails with
+			// ErrInvalidTenantDatasource (permanent CR misconfig, skipped).
+			ds := makeDatasourceWithDetails("prom-1", "prom-uid", "prometheus", "Prometheus", earlier)
+
+			mock := newDatasourceMockClient()
+			cachedApiClient = mock
+			defer ResetApiClientCache()
+			k8s := buildFakeClient(ds)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+
+			status, err := r.Reconcile(context.TODO(), cr, vars, scheme, ctrl.Request{})
+
+			By("the stage stays green — a retry can't fix a CR misconfig")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			By("the misconfig is recorded against the tenant")
+			Expect(vars.TenantErrors).To(HaveKey("tenant-a"))
+
+			By("the tenant is NOT marked synced — it is missing a requested datasource")
+			Expect(vars.TenantLastSync).NotTo(HaveKey("tenant-a"))
+
+			By("nothing was pushed to the tenant org")
+			Expect(mock.upsertedUIDs[2]).To(BeEmpty())
 		})
 	})
 

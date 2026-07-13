@@ -86,12 +86,12 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 		log.Error(err, "failed to list synchronized dashboards")
 		return metav1.ConditionFalse, err
 	}
-	// Bug 6: warn about dashboards in non-server namespaces with MTO annotations.
+	// warn about dashboards in non-server namespaces with MTO annotations.
 	// These are NOT managed by MTO but may be synced by the Grafana Operator independently.
 	{
 		allDashboards := &grafanav1beta1.GrafanaDashboardList{}
 		if listErr := r.client.List(ctx, allDashboards); listErr != nil {
-			log.Error(listErr, "failed to list all GrafanaDashboards for Bug 6 advisory check")
+			log.Error(listErr, "failed to list all GrafanaDashboards for the advisory check")
 		} else {
 			for i := range allDashboards.Items {
 				d := &allDashboards.Items[i]
@@ -441,7 +441,7 @@ func (r *DashboardsReconciler) ensureFolderInOrg(ctx context.Context, orgID int6
 	log := logf.FromContext(ctx).WithName("ensureFolderInOrg")
 	existing, err := r.apiClient.GetFolderInOrg(ctx, orgID, folderUID)
 	if err != nil {
-		if strings.Contains(err.Error(), "status 404") {
+		if api.IsNotFoundErr(err) {
 			if folderTitle == "" {
 				if mainFolder, mErr := r.apiClient.GetFolderInOrg(ctx, 1, folderUID); mErr == nil {
 					folderTitle = mainFolder.Title
@@ -636,7 +636,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 
 	dashWithMeta, err := r.apiClient.GetDashboardInOrg(ctx, org.OrgID64, remoteUID)
 	if err != nil {
-		if strings.Contains(err.Error(), "status 404") {
+		if api.IsNotFoundErr(err) {
 			log.Info("dashboard not found in org, will create", "orgID", org.OrgID64, "uid", remoteUID)
 			dashWithMeta = nil
 		} else {
@@ -665,7 +665,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 
 		_, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, remoteUID)
 		if err != nil {
-			if strings.Contains(err.Error(), "status 404") {
+			if api.IsNotFoundErr(err) {
 				// not found is fine; nothing to delete
 				log.Info("dashboard not found during delete; ignoring", "uid", uid, "orgID", org.OrgID64)
 			} else {
@@ -704,6 +704,15 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 			log.Error(err, "failed to delete id field", "resource", cr.Name)
 			return nil, false, err
 		}
+	}
+
+	// Tag as operator-managed so tenant-org orphan cleanup can tell this
+	// dashboard apart from user ClickOps content (which is never tagged and
+	// therefore never deleted). See cleanupOrphanDashboards.
+	if err := addManagedTag(jsonRoot); err != nil {
+		e := fmt.Errorf("tagging dashboard as operator-managed: %w", err)
+		log.Error(e, "failed to add managed tag", "resource", cr.Name)
+		return nil, false, e
 	}
 
 	newBytes, err := ajson.Marshal(jsonRoot)
@@ -827,14 +836,19 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		return nil
 	}
 
-	// Already has the tenant suffix — nothing to do
+	// Already tenant-scoped — nothing to do. Natural clones carry the
+	// "-<tenant>" suffix; the hash-compressed clone (long tenant names) is
+	// recognised by matching it back to a known base datasource.
 	if strings.HasSuffix(uidStr, "-"+orgName) {
 		return nil
 	}
+	if base, ok := tenantDatasourceBaseUID(uidStr, orgName, vars.Datasources); ok && base != uidStr {
+		return nil
+	}
 
-	// Direct match: base UID is a managed datasource — apply tenant suffix
+	// Direct match: base UID is a managed datasource — apply tenant scope.
 	if _, ok := vars.Datasources[uidStr]; ok {
-		tenantUID := fmt.Sprintf("%s-%s", uidStr, orgName)
+		tenantUID := deriveTenantDatasourceUID(uidStr, orgName)
 		return ds.SetObject(map[string]*ajson.Node{
 			"type": ajson.StringNode("", typeStr),
 			"uid":  ajson.StringNode("", tenantUID),
@@ -856,7 +870,7 @@ func (r *DashboardsReconciler) replaceDatasourceRef(ctx context.Context, node *a
 		return nil
 	}
 
-	tenantUID := fmt.Sprintf("%s-%s", candidates[0], orgName)
+	tenantUID := deriveTenantDatasourceUID(candidates[0], orgName)
 	return ds.SetObject(map[string]*ajson.Node{
 		"type": ajson.StringNode("", typeStr),
 		"uid":  ajson.StringNode("", tenantUID),
@@ -904,12 +918,21 @@ func detectDuplicateDashboards(ctx context.Context, dashboards []*grafanav1beta1
 func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, foldersByOrg map[int64]map[string]struct{}, protectedUIDs map[int64]map[string]struct{}) {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 
-	cleanupFolders := make(map[int64]map[string]struct{})
-	protectedFolders := make(map[int64]map[string]struct{})
+	// Aggregate-view orgs are owned by AggregatedViewsReconciler; skip them here
+	// (matches the sync loop and datasource cleanup). Otherwise we waste O(users ×
+	// folders) API probes and, worse, strip live tenant folder UIDs out of
+	// ManagedFolderUIDs when they're probed in the wrong (aggregate) org.
+	tenantOrgs := make([]*extv1alpha1.TenantOrg, 0, len(vars.Organisations))
 	for _, org := range vars.Organisations {
-		if org == nil || org.OrgID64 <= 0 {
+		if org == nil || org.OrgID64 <= 0 || org.Status == extv1alpha1.TenantOrgStatusAggregated {
 			continue
 		}
+		tenantOrgs = append(tenantOrgs, org)
+	}
+
+	cleanupFolders := make(map[int64]map[string]struct{})
+	protectedFolders := make(map[int64]map[string]struct{})
+	for _, org := range tenantOrgs {
 		defaultUID := fmt.Sprintf("org-%d-default", org.OrgID64)
 		cleanupFolders[org.OrgID64] = map[string]struct{}{defaultUID: {}}
 		protectedFolders[org.OrgID64] = map[string]struct{}{defaultUID: {}}
@@ -938,10 +961,7 @@ func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1al
 				break
 			}
 			if uid != "" {
-				for _, org := range vars.Organisations {
-					if org == nil || org.OrgID64 <= 0 {
-						continue
-					}
+				for _, org := range tenantOrgs {
 					cleanupFolders[org.OrgID64][uid] = struct{}{}
 					if shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
 						protectedFolders[org.OrgID64][uid] = struct{}{}
@@ -954,15 +974,78 @@ func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1al
 		skipFolderCleanup = true
 	}
 
-	r.cleanupOrphanDashboards(ctx, vars.Organisations, cleanupFolders, protectedUIDs)
+	r.cleanupOrphanDashboards(ctx, tenantOrgs, cleanupFolders, protectedUIDs)
 
 	if !skipFolderCleanup {
-		r.cleanupOrphanFolders(ctx, cr, vars.Organisations, cleanupFolders, protectedFolders)
+		r.cleanupOrphanFolders(ctx, cr, tenantOrgs, cleanupFolders, protectedFolders)
 	}
 }
 
+// managedDashboardTag marks a dashboard as operator-created. Tenant-org orphan
+// cleanup only deletes dashboards carrying this tag, so a user's ClickOps
+// dashboards — which never carry it — are never removed by the operator, in any
+// folder. The marker lives on the dashboard in Grafana (returned by
+// search), so it needs no state in the CR status and survives operator restarts.
+const managedDashboardTag = "mto-grafana-managed"
+
+// addManagedTag ensures the dashboard JSON's "tags" array contains
+// managedDashboardTag: it creates the array when absent, replaces a malformed
+// (non-array) tags value, and is a no-op when the tag is already present.
+// The existing array is rebuilt from freshly materialised nodes rather than
+// appended in place — appending to a lazily-parsed ajson array does not persist.
+func addManagedTag(root *ajson.Node) error {
+	if !root.HasKey("tags") {
+		return root.AppendObject("tags",
+			ajson.ArrayNode("", []*ajson.Node{ajson.StringNode("", managedDashboardTag)}))
+	}
+	tags, err := root.GetKey("tags")
+	if err != nil {
+		return fmt.Errorf("getting tags field: %w", err)
+	}
+	var values []*ajson.Node
+	if tags.IsArray() {
+		existing, arrErr := tags.GetArray()
+		if arrErr != nil {
+			return fmt.Errorf("reading tags array: %w", arrErr)
+		}
+		values = make([]*ajson.Node, 0, len(existing)+1)
+		for _, t := range existing {
+			s, sErr := t.GetString()
+			if sErr != nil {
+				continue // skip non-string entries (not valid Grafana tags)
+			}
+			if s == managedDashboardTag {
+				return nil // already tagged — no-op
+			}
+			values = append(values, ajson.StringNode("", s))
+		}
+	}
+	values = append(values, ajson.StringNode("", managedDashboardTag))
+	if err := tags.Delete(); err != nil {
+		return fmt.Errorf("replacing tags field: %w", err)
+	}
+	return root.AppendObject("tags", ajson.ArrayNode("", values))
+}
+
+// hasManagedTag reports whether a search hit carries the operator's managed tag,
+// i.e. whether the operator created the dashboard. Untagged hits are user
+// ClickOps content and must never be orphan-deleted.
+func hasManagedTag(hit *api.GrafanaSearchResult) bool {
+	if hit == nil {
+		return false
+	}
+	for _, t := range hit.Tags {
+		if t == managedDashboardTag {
+			return true
+		}
+	}
+	return false
+}
+
 // cleanupOrphanDashboards removes dashboards from operator-managed folders
-// that no longer correspond to any protected GrafanaDashboard CR.
+// that no longer correspond to any protected GrafanaDashboard CR. Only
+// operator-created dashboards (carrying managedDashboardTag) are eligible for
+// deletion; untagged ClickOps content is always preserved.
 func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs []*extv1alpha1.TenantOrg, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) {
 	log := logf.FromContext(ctx).WithName("cleanupOrphanDashboards")
 
@@ -988,9 +1071,14 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 			expected = map[string]struct{}{}
 		}
 
-		page := 1
+		// Enumerate ALL pages first, then delete. Deleting inside the page loop
+		// shifts the result window — each delete pulls later hits back into an
+		// already-scanned offset range — so orphans past page 1 would be skipped
+		// and linger (indefinitely under steady churn). Same delete-while-paginating
+		// trap deleteOrphanDashboardsInFolder avoids.
+		var all []*api.GrafanaSearchResult
 		limit := 1000
-		for {
+		for page := 1; ; page++ {
 			params := api.NewGrafanaSearchParams().
 				WithType(api.GrafanaSearchTypeDashboard).
 				WithFolderUIDs(folderList...).
@@ -999,27 +1087,36 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 
 			hits, err := r.apiClient.SearchInOrg(ctx, org.OrgID64, params)
 			if err != nil {
-				orgLog.Error(err, "failed to search dashboards for orphan cleanup")
+				// Stop paginating and act on the pages read so far. Missing hits
+				// simply defer to a later cycle — this sweep only ever deletes hits
+				// it actually saw, so a partial read can under-delete but never
+				// wrongly delete.
+				orgLog.Error(err, "failed to search dashboards for orphan cleanup; acting on pages read so far")
 				break
 			}
-
-			for _, hit := range hits {
-				if _, ok := expected[hit.UID]; ok {
-					continue
-				}
-				orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
-				if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {
-					orgLog.Error(err, "failed to delete orphaned dashboard", "uid", hit.UID)
-					failed++
-				} else {
-					deleted++
-				}
-			}
-
+			all = append(all, hits...)
 			if len(hits) < limit {
 				break
 			}
-			page++
+		}
+
+		for _, hit := range all {
+			if _, ok := expected[hit.UID]; ok {
+				continue
+			}
+			// Only reap operator-created dashboards. An untagged hit is user
+			// ClickOps content that merely shares a managed folder — keep it
+			// until the user deletes it themselves.
+			if !hasManagedTag(hit) {
+				continue
+			}
+			orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
+			if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {
+				orgLog.Error(err, "failed to delete orphaned dashboard", "uid", hit.UID)
+				failed++
+			} else {
+				deleted++
+			}
 		}
 	}
 
@@ -1028,9 +1125,16 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 	}
 }
 
-// deleteOrphanDashboardsInFolder removes all dashboards from an orphan folder
-// and checks for sub-folders. Returns true if the folder is safe to delete.
+// deleteOrphanDashboardsInFolder removes operator-created dashboards from an
+// orphan folder and checks for sub-folders. Returns true if the folder is safe
+// to delete. Untagged (user ClickOps) dashboards are never deleted; if any
+// remain, the folder holds user content and must be kept too — so the
+// function returns false without deleting the folder.
 func (r *DashboardsReconciler) deleteOrphanDashboardsInFolder(ctx context.Context, orgID int64, folderUID string, orgLog logr.Logger) bool {
+	// Enumerate ALL dashboards first, then act. Deleting while paginating shifts
+	// the result window, so past one page an untagged (ClickOps) dashboard could
+	// be skipped and the folder wrongly deleted with the user's content in it.
+	var all []*api.GrafanaSearchResult
 	page := 1
 	limit := 1000
 	for {
@@ -1044,19 +1148,35 @@ func (r *DashboardsReconciler) deleteOrphanDashboardsInFolder(ctx context.Contex
 			orgLog.Error(err, "failed to search dashboards in orphan folder, skipping", "folderUID", folderUID)
 			return false
 		}
-		for _, hit := range hits {
-			orgLog.Info("deleting orphaned dashboard in orphan folder",
-				"uid", hit.UID, "title", hit.Title, "folderUID", folderUID)
-			if _, delErr := r.apiClient.DeleteDashboardInOrg(ctx, orgID, hit.UID); delErr != nil {
-				orgLog.Error(delErr, "failed to delete dashboard in orphan folder, aborting folder deletion",
-					"uid", hit.UID, "folderUID", folderUID)
-				return false
-			}
-		}
+		all = append(all, hits...)
 		if len(hits) < limit {
 			break
 		}
 		page++
+	}
+
+	foundClickOps := false
+	for _, hit := range all {
+		// Never delete user ClickOps content (untagged). Its presence means the
+		// folder is not the operator's to remove.
+		if !hasManagedTag(hit) {
+			orgLog.V(1).Info("keeping untagged (ClickOps) dashboard in orphan folder; folder retained",
+				"uid", hit.UID, "title", hit.Title, "folderUID", folderUID)
+			foundClickOps = true
+			continue
+		}
+		orgLog.Info("deleting orphaned dashboard in orphan folder",
+			"uid", hit.UID, "title", hit.Title, "folderUID", folderUID)
+		if _, delErr := r.apiClient.DeleteDashboardInOrg(ctx, orgID, hit.UID); delErr != nil {
+			orgLog.Error(delErr, "failed to delete dashboard in orphan folder, aborting folder deletion",
+				"uid", hit.UID, "folderUID", folderUID)
+			return false
+		}
+	}
+
+	// A folder that still holds user ClickOps dashboards must not be deleted.
+	if foundClickOps {
+		return false
 	}
 
 	subParams := api.NewGrafanaSearchParams().
@@ -1113,7 +1233,7 @@ func (r *DashboardsReconciler) cleanupOrphanFolders(ctx context.Context, cr *ext
 			}
 
 			if _, err := r.apiClient.GetFolderInOrg(ctx, org.OrgID64, folderUID); err != nil {
-				if !strings.Contains(err.Error(), "status 404") {
+				if !api.IsNotFoundErr(err) {
 					orgLog.Error(err, "transient error checking folder, assuming still present", "folderUID", folderUID)
 					candidates[folderUID].stillPresent = true
 				}

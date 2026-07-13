@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -137,6 +138,18 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
+	// Instance-ownership guard: refuse to reconcile when another Grafana CR
+	// already targets the same Grafana instance. The instance's orgs,
+	// datasources, and dashboards are discovered globally and carry no per-CR
+	// ownership, so two CRs on one instance would delete each other's
+	// aggregated-view orgs and mirrors forever. Exactly one CR (deterministically
+	// chosen) owns the instance; the rest block here — no destructive work — with
+	// a clear condition + event. Re-evaluated every requeue so ownership passes to
+	// the next CR if the owner is removed.
+	if result, blocked, err := r.enforceInstanceOwnership(ctx, req, ext); blocked || err != nil {
+		return result, err
+	}
+
 	vars := &extv1alpha1.OperatorReconcileVars{}
 	allTenantErrors := map[string]string{}
 	stages := GetInstallationStages()
@@ -222,7 +235,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	// Compute Ready in-place before the single status update
 	utils.RecomputeReadyInPlace(ext)
 
-	// Bug 15 fix: use retry-on-conflict for the final status update.
+	// Use retry-on-conflict for the final status update.
 	// The CR's resourceVersion may have changed since we fetched it (due to
 	// OperatorConfig spec updates or external annotation patches).
 	if err := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); err != nil {
@@ -247,6 +260,53 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	// Periodic requeue ensures orphan cleanup runs even when delete events
 	// for GrafanaDatasource/GrafanaDashboard CRs are missed by the informer.
 	return ctrl.Result{RequeueAfter: resync}, nil
+}
+
+// enforceInstanceOwnership blocks this CR when another Grafana CR owns its
+// target instance. blocked=true means the caller must stop reconciling. On a
+// block it persists a Ready=False/Blocked condition, sets Phase=Blocked, and
+// emits a Warning event. A List error is returned (fail closed) so we never run
+// destructive work without knowing whether a sibling CR owns the instance.
+func (r *GrafanaReconciler) enforceInstanceOwnership(ctx context.Context, req ctrl.Request, ext *extv1alpha1.Grafana) (result ctrl.Result, blocked bool, err error) {
+	log := logf.FromContext(ctx).WithName("instanceOwnership")
+
+	// List from the API server directly (APIReader), not the informer cache: on a
+	// newly-created duplicate's very first reconcile the cache may not yet show the
+	// established sibling, which would let the newcomer wrongly self-elect and run
+	// concurrently with the real owner — the exact dual-writer window the guard
+	// exists to close. An authoritative read removes that race. (Ownership itself
+	// is stable: it goes to the oldest CR, so a younger newcomer always loses once
+	// it can see the incumbent — see designatedInstanceOwner.)
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	var all extv1alpha1.GrafanaList
+	if err := reader.List(ctx, &all); err != nil {
+		log.Error(err, "failed to list Grafana CRs for instance-ownership guard")
+		return ctrl.Result{}, false, fmt.Errorf("listing Grafana CRs for ownership guard: %w", err)
+	}
+	owner, isOwner := designatedInstanceOwner(ext, all.Items)
+	if isOwner {
+		return ctrl.Result{}, false, nil
+	}
+
+	msg := fmt.Sprintf(
+		"blocked: Grafana CR %q already manages instance %q; only one Grafana CR may target an instance (two would delete each other's aggregated-view orgs and mirrors)",
+		owner, instanceServerKey(ext))
+	log.Info("duplicate Grafana CR for instance; blocking", "owner", owner, "instance", instanceServerKey(ext))
+
+	ext.Status.Phase = string(extv1alpha1.GrafanaPhaseBlocked)
+	ext.Status.ObservedGeneration = ext.GetGeneration()
+	utils.SetCondGen(ext, extv1alpha1.OperatorStageReady, metav1.ConditionFalse, extv1alpha1.ReasonBlocked, msg)
+	if statusErr := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); statusErr != nil {
+		log.Error(statusErr, "failed to persist blocked status; will retry next reconcile")
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(ext, corev1.EventTypeWarning, "DuplicateInstanceTarget", "%s", msg)
+	}
+	// Requeue so ownership transfers to this CR if the current owner is removed.
+	return ctrl.Result{RequeueAfter: ext.Spec.GetResyncInterval()}, true, nil
 }
 
 // forgetBurstState removes any tracked burst state for a deleted CR. Called
@@ -341,6 +401,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.Phase = desired.Status.Phase
 		latest.Status.ManagedFolderUIDs = desired.Status.ManagedFolderUIDs
 		latest.Status.AggregatedViews = desired.Status.AggregatedViews
+		latest.Status.StrayMirrorTenantOrgs = desired.Status.StrayMirrorTenantOrgs
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err
@@ -542,6 +603,16 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&grafanav1beta1.GrafanaFolder{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(folderPred)).
 		// fire reconcile when an SSO secret referenced by a Grafana CR changes
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate)).
+		// Pin single-flight reconciles. The stage reconcilers are memoized
+		// singletons carrying UNSYNCHRONIZED in-memory state (dashHashCache,
+		// absentOrgSince) plus a package-global API client (cachedApiClient) reset
+		// per cycle and reassigned on each stage. Concurrent reconciles would race
+		// those maps (panic: concurrent map read/write) and route mirror writes /
+		// org deletes to the wrong Grafana instance. The whole engine assumes
+		// one-reconcile-at-a-time; make that explicit rather than leaning on the
+		// controller-runtime default. Raising this requires making that state
+		// concurrency-safe first.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Named("grafana").
 		Complete(r)
 }

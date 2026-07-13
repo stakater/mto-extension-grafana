@@ -37,7 +37,7 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 
 	// ---- Test 1: ComputeReady integration with stage conditions ----
 	Context("ComputeReady integration with stage conditions", func() {
-		It("should set Ready=True when all 5 stage conditions are True", func() {
+		It("should set Ready=True when all gating stage conditions are True", func() {
 			ext := &extv1alpha1.Grafana{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:       "test-grafana",
@@ -46,15 +46,9 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 				},
 			}
 
-			stages := []extv1alpha1.OperatorStageName{
-				extv1alpha1.OperatorStageOperatorConfig,
-				extv1alpha1.OperatorStageGrafanaConfig,
-				extv1alpha1.OperatorStageOrganisations,
-				extv1alpha1.OperatorStageSyncDatasources,
-				extv1alpha1.OperatorStageSyncDashboards,
-			}
+			stages := extv1alpha1.ReadinessGatingStages()
 
-			By("setting all 5 stage conditions to True")
+			By("setting all gating stage conditions to True")
 			for _, stage := range stages {
 				utils.SetCond(&ext.Status.Conditions, stage, metav1.ConditionTrue,
 					extv1alpha1.ReasonSuccess, fmt.Sprintf("%s: success", stage))
@@ -223,12 +217,13 @@ var _ = Describe("Reconciler Stage Pipeline Integration", Label("integration"), 
 			By("calling RecomputeReadyInPlace")
 			utils.RecomputeReadyInPlace(ext)
 
-			By("verifying Ready=Unknown (because one condition is Unknown)")
+			By("verifying Ready=False/Error — a hard stage error is surfaced ahead of an in-progress stage")
 			readyCond := utils.FindCond(ext.Status.Conditions, extv1alpha1.OperatorStageReady)
 			Expect(readyCond).NotTo(BeNil())
-			// ComputeReady checks Unknown first, so it should be Unknown
-			Expect(readyCond.Status).To(Equal(metav1.ConditionUnknown))
-			Expect(readyCond.Reason).To(Equal(string(extv1alpha1.ReasonWaitingDependencies)))
+			// ComputeReady now checks Error before Unknown/missing, so a real
+			// failure is never masked as "waiting".
+			Expect(readyCond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(readyCond.Reason).To(Equal(string(extv1alpha1.ReasonError)))
 		})
 
 		It("should report Ready=False with Error reason when no Unknown but has Error", func() {

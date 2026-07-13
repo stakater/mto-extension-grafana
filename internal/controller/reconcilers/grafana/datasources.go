@@ -27,8 +27,15 @@ import (
 
 const (
 	datasourceTypeLoki     = "loki"
+	datasourceTypeTempo    = "tempo"
 	secureJsonHeaderPrefix = "httpHeaderValue"
 )
+
+// ErrInvalidTenantDatasource marks a permanent datasource misconfiguration
+// (no X-Scope-OrgID header, empty or oversized UID). Sync treats it as
+// non-fatal — skip the datasource instead of failing the stage and requeueing,
+// since retrying cannot fix a bad CR.
+var ErrInvalidTenantDatasource = errors.New("datasource cannot be tenant-scoped")
 
 type DatasourcesReconciler struct {
 	client    client.Client
@@ -141,6 +148,20 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 
 			// Apply tenant customizations (uid suffix, header, loki url)
 			if err := r.changeTenant(ctx, org, datasource, source); err != nil {
+				// Permanent misconfig: skip this datasource (logged + recorded in
+				// status) without failing the stage, so other datasources/tenants
+				// still sync and we don't requeue on something a retry can't fix.
+				// Not appended to errs (the stage must stay green), but the org is
+				// missing a requested datasource, so it must not be marked synced
+				// below — status would otherwise claim success while the stale
+				// clone keeps serving the old config.
+				if errors.Is(err, ErrInvalidTenantDatasource) {
+					orgLog.Info("skipping datasource: not tenant-scopable; fix the GrafanaDatasource CR",
+						"resource", source.Name, "reason", err.Error())
+					vars.RecordTenantError(org.Name, err)
+					orgHadError = true
+					continue
+				}
 				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
 				vars.RecordTenantError(org.Name, err)
 				errs = append(errs, fmt.Errorf("org %s: tenant-adjust %s: %w", org.Name, source.Name, err))
@@ -206,7 +227,9 @@ func (r *DatasourcesReconciler) buildDatasourceProtectedUIDs(ctx context.Context
 			if baseUID == "" {
 				continue
 			}
-			protectedUIDs[org.OrgID64][fmt.Sprintf("%s-%s", baseUID, org.Name)] = struct{}{}
+			// Must match the pushed UID exactly (changeTenant), or a live
+			// datasource could be treated as an orphan and deleted.
+			protectedUIDs[org.OrgID64][deriveTenantDatasourceUID(baseUID, org.Name)] = struct{}{}
 		}
 	}
 	log.V(1).Info("built orphan protection set", "orgCount", len(protectedUIDs))
@@ -461,7 +484,7 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 
 func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSource) (int, error) {
 	if datasource.JsonData == nil {
-		return 0, fmt.Errorf("jsonData is nil (expected httpHeaderName<N>=X-Scope-OrgID)")
+		return 0, fmt.Errorf("jsonData is nil (expected httpHeaderName<N>=X-Scope-OrgID): %w", ErrInvalidTenantDatasource)
 	}
 	// Expect jsonData to have httpHeaderName<N>: "X-Scope-OrgID"
 	for k, v := range datasource.JsonData.MustMap() {
@@ -470,7 +493,7 @@ func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSourc
 			return strconv.Atoi(headerId)
 		}
 	}
-	return 0, fmt.Errorf("tenant header not found in jsonData (expected httpHeaderName<N>=X-Scope-OrgID)")
+	return 0, fmt.Errorf("tenant header not found in jsonData (expected httpHeaderName<N>=X-Scope-OrgID): %w", ErrInvalidTenantDatasource)
 }
 
 func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
@@ -479,18 +502,16 @@ func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alph
 	// Validate base UID before constructing tenant-scoped UID
 	baseUID := source.Spec.Datasource.UID
 	if baseUID == "" {
-		return fmt.Errorf("datasource %s has empty spec.datasource.uid; a non-empty UID is required for tenant-scoped sync", source.Name)
+		return fmt.Errorf("datasource %s has empty spec.datasource.uid; a non-empty UID is required for tenant-scoped sync: %w", source.Name, ErrInvalidTenantDatasource)
 	}
 
 	// Set OrgID (for completeness; org scoping is done via request header on the HTTP side)
 	oldUID := datasource.UID
 	datasource.OrgID = org.OrgID64
-	datasource.UID = fmt.Sprintf("%s-%s", baseUID, org.Name)
-
-	if len(datasource.UID) > grafanaUIDMaxLen {
-		return fmt.Errorf("constructed datasource UID %q is %d chars (max %d); shorten spec.datasource.uid in %s",
-			datasource.UID, len(datasource.UID), grafanaUIDMaxLen, source.Name)
-	}
+	// deriveTenantDatasourceUID keeps the natural "<base>-<tenant>" form when it
+	// fits Grafana's UID limit and hash-compresses it when it doesn't, so long
+	// tenant names still get a valid tenant-scoped datasource instead of erroring.
+	datasource.UID = deriveTenantDatasourceUID(baseUID, org.Name)
 
 	headerId, err := r.getTenantHeader(datasource)
 	if err != nil {
@@ -573,6 +594,12 @@ func (r *DatasourcesReconciler) cleanupOrphanDatasources(
 // operator-managed clone that no longer has a CR backing it. Tenant clones
 // are identified by the "-<tenant>" UID suffix and protected by the set of
 // UIDs the current sync still expects.
+//
+// Note: a clone whose UID was hash-compressed (long tenant names, see
+// deriveTenantDatasourceUID) does not carry the "-<tenant>" suffix, so it is
+// never treated as an orphan here. This is deliberate — it can never be wrongly
+// deleted; the trade-off is that such a clone is not auto-reaped when its CR is
+// removed and must be deleted by hand. Long tenant names are rare.
 func shouldDeleteOrphanDS(uid, orgName string, protected map[string]struct{}) bool {
 	if !strings.HasSuffix(uid, "-"+orgName) {
 		return false

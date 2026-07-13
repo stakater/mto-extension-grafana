@@ -30,6 +30,24 @@ const autoLogin = "true"
 const allowAssignGrafanaAdmin = "true"
 const roleAttributeStrict = "false"
 
+// secretSettingKeys names SSO settings whose values must never be written to
+// logs (clientSecret was printed in plaintext every reconcile — Grafana
+// redacts the remote value to "*********", so it never matches the desired value
+// and the override branch below fires every cycle).
+var secretSettingKeys = map[string]struct{}{
+	"clientSecret": {},
+}
+
+// redactSettingValue returns a placeholder for secret-bearing setting keys and
+// the value unchanged otherwise, so log lines can still show non-secret settings
+// for debugging without leaking credentials.
+func redactSettingValue(key, value string) string {
+	if _, secret := secretSettingKeys[key]; secret {
+		return "[REDACTED]"
+	}
+	return value
+}
+
 type GrafanaConfigReconciler struct {
 	client    client.Client
 	apiReader client.Reader
@@ -126,7 +144,7 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		log.V(1).Info("no active tenant org mappings; orgMapping will be set to empty")
 	}
 
-	// TODO(Bug 18): SsoInlineSpec carries fields (e.g. AuthUrl, TokenUrl) that
+	// TODO: SsoInlineSpec carries fields (e.g. AuthUrl, TokenUrl) that
 	// are duplicated in the settings map below. Consolidate so the spec is the
 	// single source of truth and the map is built from it.
 	var settings = map[string]string{
@@ -176,7 +194,8 @@ func (r *GrafanaConfigReconciler) ssoSettings(
 		if !ok || trimStr(val) == "" {
 			ssoSettings.Settings[k] = settingValue
 		} else if val != v && !slices.Contains(noEnforce, k) {
-			log.Info("overriding existing setting", "key", k, "old_value", val, "new_value", v)
+			log.Info("overriding existing setting", "key", k,
+				"old_value", redactSettingValue(k, val), "new_value", redactSettingValue(k, v))
 			ssoSettings.Settings[k] = settingValue
 		}
 	}
@@ -478,13 +497,16 @@ func (r *GrafanaConfigReconciler) rolePatternTemplate(
 	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
 	if err != nil {
 		log.Error(err, "failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
-		return entry.Pattern
+		// Return "" (appendMapping skips empty) rather than the raw pattern: a
+		// broken template must NOT be baked into org_mapping as a dead literal that
+		// never matches, which would silently deny the tenant's users their role.
+		return ""
 	}
 
 	builder := &strings.Builder{}
 	if err := t.Execute(builder, tmpl); err != nil {
 		log.Error(err, "failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
-		return entry.Pattern
+		return "" // see parse-error note above: skip, don't emit a dead literal
 	}
 	return builder.String()
 }

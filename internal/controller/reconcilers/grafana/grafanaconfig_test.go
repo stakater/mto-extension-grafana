@@ -657,7 +657,7 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(result).To(Equal("tenant-my-team-owners"))
 		})
 
-		It("should return raw pattern when template syntax is invalid", func() {
+		It("returns empty (skipped) on invalid template syntax — not the raw pattern", func() {
 			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
 			entry := extv1alpha1.TenantRoleMappingEntry{
 				Pattern:     "bad-{{.Missing",
@@ -665,8 +665,19 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			}
 
 			result := r.rolePatternTemplate(context.TODO(), tenant, "viewer", entry)
-			// Invalid template parse => returns raw pattern
-			Expect(result).To(Equal("bad-{{.Missing"))
+			// A parse error must NOT emit the raw pattern as a dead literal into
+			// org_mapping (it would never match → silent no-role). "" → appendMapping
+			// skips it, and the error is logged.
+			Expect(result).To(BeEmpty())
+		})
+
+		It("returns empty on a template EXECUTE error (unknown field), not the raw pattern", func() {
+			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
+			entry := extv1alpha1.TenantRoleMappingEntry{
+				Pattern:     "tenant-{{ .Nope }}-viewers",
+				GrafanaRole: extv1alpha1.GrafanaViewer,
+			}
+			Expect(r.rolePatternTemplate(context.TODO(), tenant, "viewer", entry)).To(BeEmpty())
 		})
 
 		It("should return empty string for empty pattern", func() {
@@ -1571,5 +1582,24 @@ var _ = Describe("SSO 404 error filter", Label("unit", "grafanaconfig", "error-f
 	It("should match case-insensitively", func() {
 		err := fmt.Errorf("HTTPCLIENT GET /API/V1/SSO-SETTINGS/GENERIC_OAUTH: STATUS 404")
 		Expect(isSsoEndpointNotFound(err)).To(BeTrue())
+	})
+})
+
+var _ = Describe("redactSettingValue (never log the clientSecret)", Label("unit", "grafanaconfig", "security"), func() {
+	It("redacts the clientSecret value", func() {
+		Expect(redactSettingValue("clientSecret", "super-secret-value")).To(Equal("[REDACTED]"))
+		Expect(redactSettingValue("clientSecret", "super-secret-value")).
+			NotTo(ContainSubstring("super-secret-value"))
+	})
+
+	It("leaves non-secret settings untouched for debugging", func() {
+		Expect(redactSettingValue("clientId", "my-client")).To(Equal("my-client"))
+		Expect(redactSettingValue("orgMapping", "team:1:Admin,")).To(Equal("team:1:Admin,"))
+		Expect(redactSettingValue("scopes", "openid email")).To(Equal("openid email"))
+	})
+
+	It("lists clientSecret in the redact set", func() {
+		_, ok := secretSettingKeys["clientSecret"]
+		Expect(ok).To(BeTrue(), "clientSecret must be redacted")
 	})
 })

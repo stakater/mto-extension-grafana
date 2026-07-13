@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -120,5 +121,71 @@ var _ = Describe("Grafana Client", func() {
 			Expect(orgs).To(HaveLen(2))
 			Expect(orgs[0].Name).To(Equal("Main Org."))
 		})
+	})
+})
+
+var _ = Describe("GetAllOrganizations pagination", func() {
+	It("fetches every page, not just the first 1000", func() {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var orgs []*GrafanaOrganization
+			switch r.URL.Query().Get("page") {
+			case "1":
+				orgs = make([]*GrafanaOrganization, 1000) // full page → client must fetch more
+				for i := range orgs {
+					orgs[i] = &GrafanaOrganization{Id: i + 1, Name: fmt.Sprintf("org-%d", i+1)}
+				}
+			case "2":
+				orgs = []*GrafanaOrganization{{Id: 1001, Name: "org-1001"}} // short page → stop
+			default:
+				orgs = []*GrafanaOrganization{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(orgs)
+		}))
+		defer srv.Close()
+
+		client := NewHTTPClient(srv.URL, "admin", "admin")
+		orgs, err := client.GetAllOrganizations(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(orgs).To(HaveLen(1001), "must page past the first 1000 orgs")
+		Expect(orgs[1000].Name).To(Equal("org-1001"))
+	})
+
+	It("terminates (no infinite loop) when the server ignores page and repeats the first page", func() {
+		// A full page returning the SAME 1000 orgs on every page would loop forever
+		// without the de-dup/no-progress guard.
+		full := make([]*GrafanaOrganization, 1000)
+		for i := range full {
+			full[i] = &GrafanaOrganization{Id: i + 1, Name: fmt.Sprintf("org-%d", i+1)}
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(full) // identical every request, ignores page
+		}))
+		defer srv.Close()
+
+		client := NewHTTPClient(srv.URL, "admin", "admin")
+		orgs, err := client.GetAllOrganizations(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(orgs).To(HaveLen(1000), "de-dup guard stops after the repeated page; no hang, no duplicates")
+	})
+})
+
+var _ = Describe("GetAllUsers pagination", func() {
+	It("terminates (no infinite loop) when the server ignores page and repeats the first page", func() {
+		full := make([]*GrafanaUser, 1000)
+		for i := range full {
+			full[i] = &GrafanaUser{ID: int64(i + 1), Login: fmt.Sprintf("u-%d", i+1)}
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(full) // identical every request, ignores page
+		}))
+		defer srv.Close()
+
+		client := NewHTTPClient(srv.URL, "admin", "admin")
+		users, err := client.GetAllUsers(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(users).To(HaveLen(1000), "de-dup guard stops after the repeated page; no hang, no duplicates")
 	})
 })

@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 // default-org, and pushes every tenant bundle they qualify for.
 func (r *AggregatedViewsReconciler) reconcileOneUser(
 	ctx context.Context,
+	crKey string,
 	vars *extv1alpha1.OperatorReconcileVars,
 	user *api.GrafanaUser,
 	tenantByOrgID map[int64]*extv1alpha1.TenantOrg,
@@ -43,8 +45,12 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	userTenants, tenantRoles, currentRole, currentOrgID, err := r.resolveUserTenants(ctx, user, orgName, tenantByOrgID, bundles)
 	if err != nil {
 		log.Error(err, "failed to list user orgs")
+		// Carry OrgName so org cleanup keeps this user's existing aggregate-view
+		// org despite the transient failure — a flaky GetUserOrgs must not cause
+		// the org (and its user content) to be deleted (org-level).
 		return &extv1alpha1.AggregatedViewStatus{
-			Login: user.Login, UserID: user.ID, Phase: extv1alpha1.AggregatedViewPhaseFailed, Error: err.Error(),
+			Login: user.Login, UserID: user.ID, OrgName: orgName,
+			Phase: extv1alpha1.AggregatedViewPhaseFailed, Error: err.Error(),
 		}
 	}
 	if len(userTenants) == 0 {
@@ -65,7 +71,7 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		aggregatedOrgID = id
 	}
 
-	// Containment guard (Issue 5): only ever write into an aggregate-view org.
+	// Containment guard: only ever write into an aggregate-view org.
 	// aggregatedOrgID is resolved by the "Aggregate View — <login>" name, so this
 	// should always hold — but refuse loudly if a tenant org id ever slips through
 	// rather than mirror content into (or add members to) a real tenant org.
@@ -78,14 +84,12 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		}
 	}
 
-	// Detect the "just added" transition before ensureUserMembershipDiff
-	// flips the state. Used below to set the default org exactly once per
-	// user — never on subsequent reconciles, so the user owns their org
-	// choice after the initial landing.
-	justAddedToAggregatedOrg := currentRole == ""
-
 	desiredRole := aggregatedViewRoleFor(tenantRoles, useMinTenantRole)
-	if err := r.ensureUserMembershipDiff(ctx, aggregatedOrgID, user, desiredRole, currentRole); err != nil {
+	// justAdded is true ONLY when AddUserToOrg genuinely created the membership.
+	// A 409 (the user is already a member — our currentRole read was stale)
+	// reports false, so we never reset an existing member's chosen default org.
+	justAdded, err := r.ensureUserMembershipDiff(ctx, aggregatedOrgID, user, desiredRole, currentRole)
+	if err != nil {
 		log.Error(err, "failed to ensure user membership in aggregated-view org")
 		return &extv1alpha1.AggregatedViewStatus{
 			Login: user.Login, UserID: user.ID, OrgName: orgName, OrgID: aggregatedOrgID,
@@ -93,17 +97,16 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		}
 	}
 
-	// Set the aggregated-view as default org only on the reconcile that
-	// adds the user. Never afterwards: doing so on every reconcile fights
-	// the user when they manually switch to a tenant org (a refresh would
-	// snap them back).
-	if justAddedToAggregatedOrg {
+	// Set the aggregated-view as default org only on the reconcile that actually
+	// adds the user. Never afterwards (and never on a 409): doing so fights the
+	// user when they manually switch to a tenant org (a refresh would snap back).
+	if justAdded {
 		if _, err := r.apiClient.SetUserUsingOrg(ctx, user.ID, aggregatedOrgID); err != nil {
 			log.Error(err, "failed to set default org on first add (non-fatal)")
 		}
 	}
 
-	expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, pushErrs := r.pushAllBundles(ctx, aggregatedOrgID, userTenants)
+	expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, pushErrs := r.pushAllBundles(ctx, crKey, aggregatedOrgID, userTenants)
 
 	// Cross-tenant union datasource(s): one per Tempo template, scoped to this
 	// user's tenants. Add their UIDs to the expected set *before* cleanup so the
@@ -117,13 +120,17 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	// Only prune orphans when every tenant feeding this user's expected set was
 	// read completely in phase 1. If any tenant's source read failed, the
 	// expected set may be missing still-valid mirrors, and deleting them is the
-	// aggregate-view wipe (Issue 3). Skip cleanup and degrade to PartialMirror.
+	// aggregate-view wipe. Skip cleanup and degrade to PartialMirror.
+	// Always reconcile mirror content: the self-heal (re-push of user-deleted
+	// mirrors) is safe with any input. Only orphan DELETION is gated on complete
+	// phase-1 reads — otherwise an incomplete expected set could wipe valid
+	// mirrors, and skipping the whole pass would also disable self-heal
+	// for every tenant on a single incomplete bundle.
 	inputsTrustworthy := allBundlesComplete(userTenants)
-	if inputsTrustworthy {
-		r.cleanupOrphanMirrorContent(ctx, aggregatedOrgID, expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs)
-	} else {
-		log.Info("skipping orphan mirror cleanup: incomplete phase-1 tenant reads; not trustworthy to delete")
+	if !inputsTrustworthy {
+		log.Info("incomplete phase-1 tenant reads: self-healing only, skipping orphan deletion")
 	}
+	r.cleanupOrphanMirrorContent(ctx, crKey, aggregatedOrgID, expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, inputsTrustworthy)
 
 	phase := extv1alpha1.AggregatedViewPhaseActive
 	var errMsg string
@@ -142,6 +149,10 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	for _, t := range userTenants {
 		tenantNames = append(tenantNames, t.tenant.Name)
 	}
+	// Sort for a stable status: userTenants follows GetUserOrgs order, which can
+	// vary between reconciles; the element-wise status comparison would otherwise
+	// see a "change" and churn LastSyncTime (and an etcd write) every cycle.
+	sort.Strings(tenantNames)
 
 	next := extv1alpha1.AggregatedViewStatus{
 		Login:           user.Login,
@@ -167,7 +178,7 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 // allBundlesComplete reports whether every tenant bundle feeding a user's
 // aggregated view was built from complete phase-1 source reads. When false, the
 // expected-content set may be missing still-valid mirrors, so orphan cleanup
-// must be skipped (see tenantBundle.complete / Issue 3).
+// must be skipped (see tenantBundle.complete /).
 func allBundlesComplete(userTenants []*tenantBundle) bool {
 	for _, b := range userTenants {
 		if b == nil || !b.complete {
@@ -179,7 +190,7 @@ func allBundlesComplete(userTenants []*tenantBundle) bool {
 
 // incompleteBundlesError joins the phase-1 build errors from a user's incomplete
 // tenant bundles into a status message, so a dropped dashboard/datasource shows
-// up as PartialMirror with a concrete reason instead of just a log line (Issue 4).
+// up as PartialMirror with a concrete reason instead of just a log line.
 func incompleteBundlesError(userTenants []*tenantBundle) string {
 	var errs []error
 	for _, b := range userTenants {
@@ -231,6 +242,7 @@ func (r *AggregatedViewsReconciler) resolveUserTenants(
 // PartialMirror or pass through cleanly.
 func (r *AggregatedViewsReconciler) pushAllBundles(
 	ctx context.Context,
+	crKey string,
 	aggregatedOrgID int64,
 	userTenants []*tenantBundle,
 ) (expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs map[string]struct{}, pushErrs []error) {
@@ -256,13 +268,15 @@ func (r *AggregatedViewsReconciler) pushAllBundles(
 	}
 	for _, b := range userTenants {
 		// confirmedFolders holds the mirror folders that actually exist after the
-		// folder push. A dashboard whose target folder isn't confirmed falls back
-		// to the tenant top folder (or root) so Grafana can't silently drop it at
-		// the org root (Issue 2).
-		confirmedFolders, err := r.pushBundleFolders(ctx, aggregatedOrgID, b)
+		// folder push; unresolvedFolders those whose state is unknown (read
+		// failure). A dashboard whose target folder is confirmed-absent falls
+		// back to the tenant top folder (or root) so Grafana can't silently drop
+		// it at the org root; one whose target is unresolved skips its
+		// push for the cycle instead of being relocated.
+		confirmedFolders, unresolvedFolders, err := r.pushBundleFolders(ctx, aggregatedOrgID, b)
 		if err != nil {
-			// Non-fatal: unconfirmed folders trigger dashboard fallback below,
-			// they don't block this user's DS/dashboard push.
+			// Non-fatal: unconfirmed folders trigger dashboard fallback/skip
+			// below, they don't block this user's DS/dashboard push.
 			pushErrs = append(pushErrs, err)
 		}
 		for _, ds := range b.datasources {
@@ -271,7 +285,7 @@ func (r *AggregatedViewsReconciler) pushAllBundles(
 			}
 		}
 		for _, d := range b.dashboards {
-			if err := r.pushBundleDashboard(ctx, aggregatedOrgID, d, confirmedFolders, b.topFolderUID); err != nil {
+			if err := r.pushBundleDashboard(ctx, crKey, aggregatedOrgID, d, confirmedFolders, unresolvedFolders, b.topFolderUID); err != nil {
 				pushErrs = append(pushErrs, err)
 			}
 		}
@@ -281,51 +295,69 @@ func (r *AggregatedViewsReconciler) pushAllBundles(
 
 // ensureUserMembershipDiff calls AddUserToOrg / UpdateUserRoleInOrg only when
 // the observed role differs from desired. currentRole comes from GetUserOrgs
-// ("" when the user is not yet a member of orgID).
+// ("" when the user is not yet a member of orgID). It returns added=true only
+// when AddUserToOrg genuinely created the membership — a 409 (already a member,
+// stale currentRole) returns added=false so callers don't treat it as a first
+// landing (which would reset the user's chosen default org); the actual role is
+// unknown on that path, so it is repaired unconditionally.
 func (r *AggregatedViewsReconciler) ensureUserMembershipDiff(
 	ctx context.Context,
 	orgID int64,
 	user *api.GrafanaUser,
 	desiredRole, currentRole string,
-) error {
+) (added bool, err error) {
 	loginOrEmail := user.Login
 	if loginOrEmail == "" {
 		loginOrEmail = user.Email
 	}
+	roleUnknown := false
 	if currentRole == "" {
-		if _, err := r.apiClient.AddUserToOrg(ctx, orgID, loginOrEmail, desiredRole); err != nil {
-			// 409 means the user is already a member — fall through to PATCH.
-			if !api.IsConflictErr(err) {
-				return fmt.Errorf("adding user %q to org %d: %w", loginOrEmail, orgID, err)
+		if _, addErr := r.apiClient.AddUserToOrg(ctx, orgID, loginOrEmail, desiredRole); addErr != nil {
+			if !api.IsConflictErr(addErr) {
+				return false, fmt.Errorf("adding user %q to org %d: %w", loginOrEmail, orgID, addErr)
 			}
-			currentRole = desiredRole
+			// 409: already a member (stale GetUserOrgs read) holding an unknown —
+			// possibly elevated — role. PATCH below regardless of desiredRole.
+			roleUnknown = true
 		} else {
-			return nil
+			return true, nil // genuinely added this reconcile
 		}
 	}
-	if !strings.EqualFold(currentRole, desiredRole) {
-		if _, err := r.apiClient.UpdateUserRoleInOrg(ctx, orgID, user.ID, desiredRole); err != nil {
+	if roleUnknown || !strings.EqualFold(currentRole, desiredRole) {
+		if _, updErr := r.apiClient.UpdateUserRoleInOrg(ctx, orgID, user.ID, desiredRole); updErr != nil {
 			// Propagate: stale role in the aggregated-view org is a real drift
 			// caller must see in status, not just in logs.
-			return fmt.Errorf("updating user %q role in org %d from %s to %s: %w",
-				loginOrEmail, orgID, currentRole, desiredRole, err)
+			return false, fmt.Errorf("updating user %q role in org %d to %s: %w",
+				loginOrEmail, orgID, desiredRole, updErr)
 		}
 	}
-	return nil
+	return false, nil
 }
 
-// pushBundleFolders ensures the bundle's top-level + sub-folders exist in orgID
-// and returns the set of folder UIDs confirmed present afterwards. A folder is
-// "confirmed" when its ensure call returns no error (it existed or was created);
-// dashboards targeting an unconfirmed folder fall back at push time (Issue 2).
-// Sub-folder failures are collected, not fatal — other folders still get created.
-func (r *AggregatedViewsReconciler) pushBundleFolders(ctx context.Context, orgID int64, b *tenantBundle) (map[string]struct{}, error) {
-	confirmed := map[string]struct{}{}
+// errFolderStateUnknown marks a folder whose existence could not be determined
+// this cycle (transient read failure). It most likely still exists with its
+// dashboards correctly inside, so dashboards targeting it skip their push
+// instead of falling back — relocating already-correct content is worse than
+// waiting one cycle.
+var errFolderStateUnknown = errors.New("folder state unknown")
+
+// pushBundleFolders ensures the bundle's top-level + sub-folders exist in orgID.
+// It returns the folder UIDs confirmed present afterwards (existed or created)
+// and the UIDs whose state is unknown (read failure). Dashboards targeting an
+// unknown folder skip their push; ones targeting a confirmed-absent folder fall
+// back at push time. Sub-folder failures are collected, not fatal —
+// other folders still get created.
+func (r *AggregatedViewsReconciler) pushBundleFolders(ctx context.Context, orgID int64, b *tenantBundle) (confirmed, unresolved map[string]struct{}, err error) {
+	confirmed = map[string]struct{}{}
+	unresolved = map[string]struct{}{}
 	var errs []error
 
-	existing, err := r.dbHelper.ensureFolderInOrg(ctx, orgID, b.topFolderUID, b.topFolderTitle)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("aggregated-view org %d tenant %s top folder: %w", orgID, b.tenant.Name, err))
+	existing, topErr := r.dbHelper.ensureFolderInOrg(ctx, orgID, b.topFolderUID, b.topFolderTitle)
+	if topErr != nil {
+		// Whether the read or the create failed, dashboards must not fall back
+		// to the org root over it — mark unresolved so their push is skipped.
+		unresolved[b.topFolderUID] = struct{}{}
+		errs = append(errs, fmt.Errorf("aggregated-view org %d tenant %s top folder: %w", orgID, b.tenant.Name, topErr))
 	} else {
 		confirmed[b.topFolderUID] = struct{}{}
 		if syncErr := r.dbHelper.syncFolderTitle(ctx, orgID, b.topFolderUID, b.topFolderTitle, existing); syncErr != nil {
@@ -335,21 +367,27 @@ func (r *AggregatedViewsReconciler) pushBundleFolders(ctx context.Context, orgID
 	}
 
 	for _, sf := range b.subFolders {
-		if err := r.ensureMirrorSubFolder(ctx, orgID, sf.uid, sf.title, sf.parentUID); err != nil {
+		if sfErr := r.ensureMirrorSubFolder(ctx, orgID, sf.uid, sf.title, sf.parentUID); sfErr != nil {
 			errs = append(errs, fmt.Errorf("aggregated-view org %d tenant %s sub folder %s: %w",
-				orgID, b.tenant.Name, sf.uid, err))
+				orgID, b.tenant.Name, sf.uid, sfErr))
+			if errors.Is(sfErr, errFolderStateUnknown) {
+				unresolved[sf.uid] = struct{}{}
+			}
 			continue
 		}
 		confirmed[sf.uid] = struct{}{}
 	}
-	return confirmed, errors.Join(errs...)
+	return confirmed, unresolved, errors.Join(errs...)
 }
 
 // ensureMirrorSubFolder idempotently creates a nested folder under parentUID and
 // repairs title/parent drift on an existing one (instead of blindly skipping).
 // Title repair is reliable via the folder update API; parentUid is included
-// best-effort (a flat-folders Grafana may ignore it, in which case the Issue 2
+// best-effort (a flat-folders Grafana may ignore it, in which case the
 // dashboard fallback still keeps dashboards visible under the tenant top folder).
+// A read failure returns errFolderStateUnknown; a failed drift repair is
+// non-blocking (the folder exists — demoting it to "missing" would relocate its
+// dashboards at push time).
 func (r *AggregatedViewsReconciler) ensureMirrorSubFolder(
 	ctx context.Context,
 	orgID int64,
@@ -365,13 +403,15 @@ func (r *AggregatedViewsReconciler) ensureMirrorSubFolder(
 				"overwrite": true,
 			}
 			if _, uErr := r.apiClient.UpdateFolderInOrg(ctx, orgID, folderUID, payload); uErr != nil {
-				return fmt.Errorf("repairing sub-folder %s under %s: %w", folderUID, parentUID, uErr)
+				logf.FromContext(ctx).WithName("AggregatedViews.folders").
+					Error(uErr, "sub-folder drift repair failed (non-blocking, retried next cycle)",
+						"folderUID", folderUID, "parentUID", parentUID)
 			}
 		}
 		return nil
 	}
 	if !api.IsNotFoundErr(err) {
-		return fmt.Errorf("checking sub-folder %s: %w", folderUID, err)
+		return fmt.Errorf("checking sub-folder %s: %w: %w", folderUID, errFolderStateUnknown, err)
 	}
 	payload := map[string]any{"uid": folderUID, "title": title, "parentUid": parentUID}
 	if _, err := r.apiClient.CreateFolderInOrg(ctx, orgID, payload); err != nil {
@@ -395,15 +435,48 @@ func (r *AggregatedViewsReconciler) pushBundleDatasource(
 	return nil
 }
 
+// aggregatedDashCacheKey namespaces the mirror-dashboard hash cache by CR, org,
+// and mirror UID. The stage reconciler is memoized and shared across all Grafana
+// CRs, so without the CR key two CRs that share tenant org IDs + deterministic
+// mirror UIDs would collide in the cache — one CR's push would suppress the
+// other's, so its mirror never appears.
+func aggregatedDashCacheKey(crKey string, orgID int64, mirrorUID string) string {
+	return aggregatedDashCacheOrgPrefix(crKey, orgID) + mirrorUID
+}
+
+// aggregatedDashCacheOrgPrefix is the shared prefix of every hash-cache key for
+// one (CR, aggregated org). Deleting an aggregated-view org prunes all keys with
+// this prefix so the cache doesn't leak entries as users churn (org IDs are
+// never reused, so stale entries would otherwise accumulate forever).
+func aggregatedDashCacheOrgPrefix(crKey string, orgID int64) string {
+	return fmt.Sprintf("%s:aggregated:%d:", crKey, orgID)
+}
+
+// dropDashCacheForOrg removes all hash-cache entries for one (CR, aggregated org).
+func (r *AggregatedViewsReconciler) dropDashCacheForOrg(crKey string, orgID int64) {
+	prefix := aggregatedDashCacheOrgPrefix(crKey, orgID)
+	for k := range r.dashHashCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.dashHashCache, k)
+		}
+	}
+}
+
 // pushBundleDashboard pushes a mirror dashboard, hash-skipping unchanged ones.
-// If the dashboard's target folder isn't in confirmedFolders it falls back to
-// the tenant top folder (when confirmed), else to the org root — never pushing
-// an unresolved folder UID, which Grafana would silently place at root (Issue 2).
+// If the dashboard's target folder is confirmed absent it falls back to the
+// tenant top folder (when confirmed), else to the org root — never pushing an
+// unconfirmed folder UID, which Grafana would silently place at root.
+// If the target (or fallback) folder's state is merely unknown — a transient
+// read failure — the push is skipped for the cycle: the folder most likely
+// still exists with this dashboard correctly inside, and pushing a fallback
+// UID would physically relocate it (and reload viewers' browsers) on a blip.
 func (r *AggregatedViewsReconciler) pushBundleDashboard(
 	ctx context.Context,
+	crKey string,
 	orgID int64,
 	d dashboardBundleItem,
 	confirmedFolders map[string]struct{},
+	unresolvedFolders map[string]struct{},
 	topFolderUID string,
 ) error {
 	log := logf.FromContext(ctx).WithName("AggregatedViews.push").
@@ -413,16 +486,25 @@ func (r *AggregatedViewsReconciler) pushBundleDashboard(
 	req.OrgID = orgID
 	if req.FolderUID != "" {
 		if _, ok := confirmedFolders[req.FolderUID]; !ok {
+			if _, unknown := unresolvedFolders[req.FolderUID]; unknown {
+				log.V(1).Info("mirror folder state unknown; skipping dashboard push this cycle",
+					"folderUID", req.FolderUID)
+				return nil
+			}
 			fallback := ""
 			if _, ok := confirmedFolders[topFolderUID]; ok {
 				fallback = topFolderUID
+			} else if _, unknown := unresolvedFolders[topFolderUID]; unknown {
+				log.V(1).Info("tenant top folder state unknown; skipping dashboard push this cycle",
+					"wantFolderUID", req.FolderUID, "topFolderUID", topFolderUID)
+				return nil
 			}
-			log.Info("mirror folder unconfirmed; falling back",
+			log.Info("mirror folder missing; falling back",
 				"wantFolderUID", req.FolderUID, "useFolderUID", fallback)
 			req.FolderUID = fallback
 		}
 	}
-	cacheKey := fmt.Sprintf("aggregated:%d:%s", orgID, d.mirrorUID)
+	cacheKey := aggregatedDashCacheKey(crKey, orgID, d.mirrorUID)
 	hash, hashErr := computeDashboardHash(&req)
 	if hashErr == nil && r.dashHashCache[cacheKey] == hash {
 		return nil

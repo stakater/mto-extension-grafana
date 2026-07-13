@@ -14,12 +14,28 @@ import (
 )
 
 // recomputes the aggregate Ready condition from current Status.Conditions,
-// sets it, and stamps ObservedGeneration.
+// sets it, stamps ObservedGeneration, and derives Status.Phase from it. Deriving
+// Phase here (rather than only setting "Blocked" in the ownership guard) means
+// every normal reconcile overwrites a stale phase — e.g. a CR that was blocked
+// and later regained ownership flips back out of "Blocked".
 func RecomputeReadyInPlace(ext *extv1alpha1.Grafana) {
 	s, reason, msg := ComputeReady(ext.Status.Conditions)
 	SetCond(&ext.Status.Conditions, extv1alpha1.OperatorStageReady, s, reason, msg)
 	if c := FindCond(ext.Status.Conditions, extv1alpha1.OperatorStageReady); c != nil {
 		c.ObservedGeneration = ext.GetGeneration()
+	}
+	ext.Status.Phase = string(phaseForReady(s, reason))
+}
+
+// phaseForReady maps a computed Ready condition to the coarse Status.Phase.
+func phaseForReady(s metav1.ConditionStatus, reason extv1alpha1.OperatorReason) extv1alpha1.GrafanaPhase {
+	switch {
+	case s == metav1.ConditionTrue:
+		return extv1alpha1.GrafanaPhaseReady
+	case s == metav1.ConditionFalse && reason == extv1alpha1.ReasonError:
+		return extv1alpha1.GrafanaPhaseFailed
+	default:
+		return extv1alpha1.GrafanaPhaseProgressing
 	}
 }
 
@@ -52,24 +68,49 @@ func RemoveCond(conds *[]metav1.Condition, conditionType extv1alpha1.OperatorSta
 	return meta.RemoveStatusCondition(conds, string(conditionType))
 }
 
+// ComputeReady derives the aggregate Ready condition from every readiness-gating
+// stage condition (extv1alpha1.ReadinessGatingStages). A stage in Error makes
+// Ready false even if later stages haven't recorded a condition yet (the loop
+// returns early on a stage error), so a failing feature like AggregatedViews can
+// never be masked as healthy.
 func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, extv1alpha1.OperatorReason, string) {
-	operatorConfig := FindCond(conds, extv1alpha1.OperatorStageOperatorConfig)
-	grafanaConfig := FindCond(conds, extv1alpha1.OperatorStageGrafanaConfig)
-	orgs := FindCond(conds, extv1alpha1.OperatorStageOrganisations)
-	dash := FindCond(conds, extv1alpha1.OperatorStageSyncDatasources)
-	data := FindCond(conds, extv1alpha1.OperatorStageSyncDashboards)
+	stages := extv1alpha1.ReadinessGatingStages()
+	present := make([]*metav1.Condition, 0, len(stages))
+	missing := false
+	for _, stage := range stages {
+		if c := FindCond(conds, stage); c != nil {
+			present = append(present, c)
+		} else {
+			missing = true
+		}
+	}
 
-	if operatorConfig == nil || grafanaConfig == nil || orgs == nil || dash == nil || data == nil {
+	// Any stage in error → not ready, regardless of stages that haven't run yet.
+	for _, c := range present {
+		if c.Reason == string(extv1alpha1.ReasonError) {
+			return metav1.ConditionFalse, extv1alpha1.ReasonError, "Dependency error."
+		}
+	}
+	// Stages not yet recorded → still settling.
+	if missing {
 		return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
 	}
-	if operatorConfig.Status == metav1.ConditionUnknown || grafanaConfig.Status == metav1.ConditionUnknown || orgs.Status == metav1.ConditionUnknown || dash.Status == metav1.ConditionUnknown || data.Status == metav1.ConditionUnknown {
-		return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
+	// A recorded-but-unresolved stage → still settling.
+	for _, c := range present {
+		if c.Status == metav1.ConditionUnknown {
+			return metav1.ConditionUnknown, extv1alpha1.ReasonWaitingDependencies, "Waiting for sub-conditions."
+		}
 	}
-	if operatorConfig.Status == metav1.ConditionTrue && grafanaConfig.Status == metav1.ConditionTrue && orgs.Status == metav1.ConditionTrue && dash.Status == metav1.ConditionTrue && data.Status == metav1.ConditionTrue {
+	// All gating stages present and healthy.
+	allTrue := true
+	for _, c := range present {
+		if c.Status != metav1.ConditionTrue {
+			allTrue = false
+			break
+		}
+	}
+	if allTrue {
 		return metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "All dependencies healthy."
-	}
-	if operatorConfig.Reason == string(extv1alpha1.ReasonError) || grafanaConfig.Reason == string(extv1alpha1.ReasonError) || orgs.Reason == string(extv1alpha1.ReasonError) || dash.Reason == string(extv1alpha1.ReasonError) || data.Reason == string(extv1alpha1.ReasonError) {
-		return metav1.ConditionFalse, extv1alpha1.ReasonError, "Dependency error."
 	}
 
 	return metav1.ConditionFalse, extv1alpha1.ReasonWaitingDependencies, "Dependencies not ready."
@@ -88,7 +129,7 @@ func ComputeTenantStatus(vars *extv1alpha1.OperatorReconcileVars) extv1alpha1.Te
 	for _, org := range orgs {
 		// Skip orgs that aren't tenants: pending-delete, and aggregate-view orgs
 		// (status Aggregated) which are operator-created outputs, not tenants —
-		// counting them would inflate the failed count with bogus errors (Issue 7).
+		// counting them would inflate the failed count with bogus errors.
 		if org == nil ||
 			org.Status == extv1alpha1.TenantOrgStatusDelete ||
 			org.Status == extv1alpha1.TenantOrgStatusAggregated {

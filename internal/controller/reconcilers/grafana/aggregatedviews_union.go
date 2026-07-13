@@ -19,6 +19,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 )
 
@@ -27,8 +28,21 @@ import (
 // X-Scope-OrgID header *value* left blank. Phase 2 clones it per user and fills
 // the value with that user's tenant set.
 type unionTraceTemplate struct {
+	// uid is the union datasource UID this template manages
+	// (deriveUnionMirrorUID(baseUID)). Always set — including on a protect-only
+	// template (model == nil) so orphan cleanup can still be told to keep it.
+	uid string
+	// model is the resolved base datasource. It is nil on a protect-only template:
+	// the base build failed transiently this cycle, so we can neither push nor
+	// update the union datasource, but its UID must still be protected from the
+	// orphan sweep (incomplete inputs must not drive deletion).
 	model     *api.GrafanaDataSource
 	headerKey string // secureJsonData key that holds the X-Scope-OrgID value
+	// allowedTenants is the set of tenant names this datasource is scoped to
+	// (via shouldSyncForTenant). The per-user X-Scope-OrgID header is the
+	// intersection of the user's tenants with this set, so a tenant-scoped Tempo
+	// datasource can never carry another tenant's ID (cross-tenant trace leak).
+	allowedTenants map[string]struct{}
 }
 
 // buildUnionTraceTemplates builds one template per synchronized Tempo
@@ -38,6 +52,8 @@ type unionTraceTemplate struct {
 // qualifies.
 func (r *AggregatedViewsReconciler) buildUnionTraceTemplates(
 	ctx context.Context,
+	cr *extv1alpha1.Grafana,
+	tenants []*extv1alpha1.TenantOrg,
 	datasources []*grafanav1beta1.GrafanaDatasource,
 ) []*unionTraceTemplate {
 	log := logf.FromContext(ctx).WithName("AggregatedViews.unionTemplates")
@@ -53,19 +69,51 @@ func (r *AggregatedViewsReconciler) buildUnionTraceTemplates(
 			continue
 		}
 
+		// Only tenants this datasource is actually scoped to may appear in its
+		// union header — the same shouldSyncForTenant filter the per-tenant mirror
+		// path applies. Without this, a Tempo DS scoped to one tenant would carry
+		// every tenant in X-Scope-OrgID and expose their traces (cross-tenant leak).
+		allowed := map[string]struct{}{}
+		for _, t := range tenants {
+			if t != nil && shouldSyncForTenant(cr, source.GetAnnotations(), t.Name) {
+				allowed[t.Name] = struct{}{}
+			}
+		}
+		if len(allowed) < 2 {
+			// A union needs ≥2 tenants; a datasource scoped to fewer can't form
+			// a cross-tenant union at all, so skip it.
+			log.V(1).Info("skipping union datasource: scoped to fewer than two tenants",
+				"resource", source.Name, "allowedTenants", len(allowed))
+			continue
+		}
+
+		unionUID := deriveUnionMirrorUID(baseUID)
+
 		model, err := r.dsHelper.buildDatasourceModel(ctx, source)
 		if err != nil {
-			log.Error(err, "skipping union datasource: build model failed", "resource", source.Name)
+			// Transient (e.g. a Secret-GET blip): we can neither push nor update
+			// the union datasource this cycle. Emit a protect-only template so the
+			// orphan sweep keeps the existing copy instead of deleting it from every
+			// user's org — the union analogue of the tenant-bundle Issue-3 guard.
+			log.Error(err, "union datasource build failed; protecting existing copy this cycle", "resource", source.Name)
+			out = append(out, &unionTraceTemplate{uid: unionUID, model: nil, allowedTenants: allowed})
 			continue
 		}
 
 		headerIdx, err := r.dsHelper.getTenantHeader(model)
 		if err != nil {
-			log.Error(err, "skipping union datasource: no X-Scope-OrgID header", "resource", source.Name)
+			// No X-Scope-OrgID header resolved this cycle. Symmetric with the build
+			// failure above: emit a protect-only template rather than dropping it, so
+			// a previously-created union DS (which carries the header baked in at
+			// creation) isn't orphan-deleted. A source that never had a header has no
+			// union DS to protect, making this a harmless no-op there; we still never
+			// PUSH a headerless union (pushUnionTraceDatasources skips model==nil).
+			log.Error(err, "union datasource header unresolved; protecting existing copy this cycle", "resource", source.Name)
+			out = append(out, &unionTraceTemplate{uid: unionUID, model: nil, allowedTenants: allowed})
 			continue
 		}
 
-		model.UID = deriveUnionMirrorUID(baseUID)
+		model.UID = unionUID
 		if model.Name != "" {
 			model.Name += " (all tenants)"
 		}
@@ -74,8 +122,10 @@ func (r *AggregatedViewsReconciler) buildUnionTraceTemplates(
 		}
 
 		out = append(out, &unionTraceTemplate{
-			model:     model,
-			headerKey: secureJsonHeaderPrefix + strconv.Itoa(headerIdx),
+			uid:            unionUID,
+			model:          model,
+			headerKey:      secureJsonHeaderPrefix + strconv.Itoa(headerIdx),
+			allowedTenants: allowed,
 		})
 	}
 	return out
@@ -120,13 +170,27 @@ func (r *AggregatedViewsReconciler) pushUnionTraceDatasources(
 	if len(templates) == 0 {
 		return expected, nil
 	}
-	header := unionTenantHeader(userTenants)
-	if header == "" {
-		return expected, nil
-	}
 
 	var errs []error
 	for _, t := range templates {
+		// Scope the header to tenants that are BOTH the user's and in this
+		// datasource's allowed set — never the user's full tenant list — so a
+		// tenant-scoped Tempo DS can't expose another tenant's traces.
+		header := unionTenantHeader(filterBundlesToAllowed(userTenants, t.allowedTenants))
+		if header == "" {
+			// Fewer than two in-scope tenants for this user → no cross-tenant
+			// union to build (and nothing to leak). Nothing to push or protect:
+			// this user has no union datasource for this template.
+			continue
+		}
+		if t.model == nil {
+			// Protect-only: the base build failed transiently this cycle. This user
+			// qualifies for the union DS (header != ""), so keep the existing copy
+			// (mark expected) but don't push — an incomplete input must not drive
+			// deletion, and pushing without a model is impossible.
+			expected[t.uid] = struct{}{}
+			continue
+		}
 		ds := cloneDatasourceWithHeader(t.model, t.headerKey, header)
 		// Mark expected before the push so a transient failure does not orphan
 		// an already-good copy on the next cleanup pass.
@@ -136,6 +200,22 @@ func (r *AggregatedViewsReconciler) pushUnionTraceDatasources(
 		}
 	}
 	return expected, errs
+}
+
+// filterBundlesToAllowed returns the subset of userTenants whose tenant name is
+// in allowed. Used to scope a union datasource's X-Scope-OrgID header to the
+// tenants that datasource is actually permitted to serve.
+func filterBundlesToAllowed(userTenants []*tenantBundle, allowed map[string]struct{}) []*tenantBundle {
+	out := make([]*tenantBundle, 0, len(userTenants))
+	for _, b := range userTenants {
+		if b == nil || b.tenant == nil {
+			continue
+		}
+		if _, ok := allowed[b.tenant.Name]; ok {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // cloneDatasourceWithHeader shallow-copies a datasource model and gives it a

@@ -137,7 +137,15 @@ spec:
                     type: string
                 type: object
               server:
-                description: Reference to the Grafana server details
+                description: |-
+                  ServerSpec references the managed Grafana instance.
+
+                  Exactly one Grafana extension CR may target a given instance. The instance's
+                  orgs, datasources, and dashboards are discovered globally (they carry no
+                  per-CR ownership), so two CRs pointing at the same instance would delete each
+                  other's aggregated-view orgs and mirrors. When a duplicate is detected the
+                  operator deterministically keeps one owner CR reconciling and blocks the rest
+                  with a Blocked Ready condition + a DuplicateInstanceTarget event.
                 properties:
                   name:
                     description: Name of the Grafana instance

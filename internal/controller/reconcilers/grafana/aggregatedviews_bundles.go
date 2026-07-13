@@ -21,10 +21,92 @@ import (
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
 )
 
-// buildTenantBundles runs the CPU-heavy work (Secret resolution, JSON
-// rewrites) exactly once per tenant; results are reused for every user.
+// cloneDatasourceModel returns an independent copy of a base datasource model so
+// per-tenant mutations (changeTenant sets UID/URL/OrgID and writes the
+// X-Scope-OrgID header into SecureJsonData) don't leak across tenants that share
+// the same base model. The two reference-typed fields are deep-copied:
+// SecureJsonData (the map changeTenant writes into) and JsonData (mutable
+// *simplejson.Json). All scalar and json:"-" fields (OrgID, IsPrunable, …) are
+// preserved by the struct value copy.
+func cloneDatasourceModel(src *api.GrafanaDataSource) (*api.GrafanaDataSource, error) {
+	if src == nil {
+		return nil, nil
+	}
+	dst := *src
+	if src.SecureJsonData != nil {
+		m := make(map[string]string, len(src.SecureJsonData)+1)
+		for k, v := range src.SecureJsonData {
+			m[k] = v
+		}
+		dst.SecureJsonData = m
+	}
+	if src.JsonData != nil {
+		raw, err := src.JsonData.Encode()
+		if err != nil {
+			return nil, fmt.Errorf("encoding base datasource jsonData for clone: %w", err)
+		}
+		cloned, err := simplejson.NewJson(raw)
+		if err != nil {
+			return nil, fmt.Errorf("cloning base datasource jsonData: %w", err)
+		}
+		dst.JsonData = cloned
+	}
+	return &dst, nil
+}
+
+// searchPageSize is Grafana's per-page search cap. A single-page search of a
+// larger org returns a silently truncated result, which would make the mirror
+// "expected" set incomplete and delete valid mirrors — so all aggregate-view
+// reads paginate via searchAllPagesInOrg.
+const searchPageSize = 1000
+
+// searchAllPagesInOrg returns every hit for params across all pages. On any
+// page error it returns (nil, err) so callers treat the read as failed (and,
+// in phase 1, mark the bundle incomplete) rather than acting on partial data.
+func (r *AggregatedViewsReconciler) searchAllPagesInOrg(ctx context.Context, orgID int64, params *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	var all []*api.GrafanaSearchResult
+	seen := make(map[string]struct{})
+	for page := 1; ; page++ {
+		hits, err := r.apiClient.SearchInOrg(ctx, orgID, params.WithLimit(searchPageSize).WithPage(page))
+		if err != nil {
+			return nil, err
+		}
+		added := 0
+		for _, h := range hits {
+			if h == nil {
+				continue
+			}
+			if h.UID != "" {
+				if _, dup := seen[h.UID]; dup {
+					continue // repeated hit (server ignoring page); drop the duplicate
+				}
+				seen[h.UID] = struct{}{}
+			}
+			all = append(all, h)
+			added++
+		}
+		if len(hits) < searchPageSize {
+			return all, nil // short page → last page
+		}
+		if added == 0 {
+			// Full page, nothing new → the server ignored `page` and repeated the
+			// results. Stop rather than loop forever (see GetAllOrganizations).
+			logf.FromContext(ctx).WithName("AggregatedViews.search").Info(
+				"WARNING: search returned a full page with no new hits; server may not honor page pagination — results truncated",
+				"orgID", orgID)
+			return all, nil
+		}
+	}
+}
+
+// buildTenantBundles runs the CPU-heavy work (Secret resolution, JSON rewrites)
+// once per tenant; results are reused for every user. Datasource base models are
+// tenant-independent, so they are built once per datasource and cloned per
+// tenant (see baseModelFor) rather than rebuilt — and their Secrets re-read —
+// once per tenant×datasource.
 func (r *AggregatedViewsReconciler) buildTenantBundles(
 	ctx context.Context,
 	cr *extv1alpha1.Grafana,
@@ -37,6 +119,29 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 	log := logf.FromContext(ctx).WithName("AggregatedViews.phase1")
 	out := map[string]*tenantBundle{}
 	var errs []error
+
+	// buildDatasourceModel is tenant-INDEPENDENT (it reads only the source CR and
+	// its ValuesFrom refs — one live apiserver Secret GET per ref). Build each base
+	// model ONCE and clone it per tenant, instead of rebuilding (and re-reading
+	// every Secret) once per tenant×datasource, which is O(tenants) redundant
+	// Secret GETs at scale. The cached result carries the build error too, so every
+	// tenant that would sync a failed datasource still records it (unchanged
+	// completeness semantics) without re-running the failing read.
+	type builtModel struct {
+		model *api.GrafanaDataSource
+		err   error
+	}
+	baseModels := make(map[string]builtModel, len(datasources))
+	baseModelFor := func(source *grafanav1beta1.GrafanaDatasource) builtModel {
+		key := source.Namespace + "/" + source.Name
+		if b, ok := baseModels[key]; ok {
+			return b
+		}
+		model, err := r.dsHelper.buildDatasourceModel(ctx, source)
+		b := builtModel{model: model, err: err}
+		baseModels[key] = b
+		return b
+	}
 
 	for _, tenant := range tenants {
 		bundle := &tenantBundle{
@@ -57,8 +162,8 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 		}
 		bundle.topFolderTitle = title
 
-		hits, err := r.apiClient.SearchInOrg(ctx, tenant.OrgID64,
-			api.NewGrafanaSearchParams().WithType(api.GrafanaSearchTypeFolder).WithLimit(1000))
+		hits, err := r.searchAllPagesInOrg(ctx, tenant.OrgID64,
+			api.NewGrafanaSearchParams().WithType(api.GrafanaSearchTypeFolder))
 		if err != nil {
 			e := fmt.Errorf("phase1: listing folders in tenant %s: %w", tenant.Name, err)
 			errs = append(errs, e)
@@ -73,7 +178,7 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			}
 			// A mirror-prefixed folder must never exist in a tenant org (the
 			// operator only writes mirrors into aggregate-view orgs). Record it as
-			// stray and skip — mirroring a mirror folder would be wrong (Issue 5).
+			// stray and skip — mirroring a mirror folder would be wrong.
 			if isMirrorFolderUID(hit.UID) {
 				bundle.strayMirrorUIDs = append(bundle.strayMirrorUIDs, hit.UID)
 				continue
@@ -89,9 +194,19 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), tenant.Name) {
 				continue
 			}
-			ds, buildErr := r.dsHelper.buildDatasourceModel(ctx, source)
-			if buildErr != nil {
-				e := fmt.Errorf("phase1 tenant %s build ds %s: %w", tenant.Name, source.Name, buildErr)
+			base := baseModelFor(source)
+			if base.err != nil {
+				e := fmt.Errorf("phase1 tenant %s build ds %s: %w", tenant.Name, source.Name, base.err)
+				errs = append(errs, e)
+				bundle.complete = false
+				bundle.buildErrs = append(bundle.buildErrs, e)
+				continue
+			}
+			// Clone the shared base so changeTenant's per-tenant mutations (UID,
+			// URL, X-Scope-OrgID header) don't leak into other tenants' copies.
+			ds, cloneErr := cloneDatasourceModel(base.model)
+			if cloneErr != nil {
+				e := fmt.Errorf("phase1 tenant %s clone ds %s: %w", tenant.Name, source.Name, cloneErr)
 				errs = append(errs, e)
 				bundle.complete = false
 				bundle.buildErrs = append(bundle.buildErrs, e)
@@ -148,7 +263,7 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			if len(manualErrs) > 0 {
 				// A failed manual-dashboard read means some ClickOps mirrors may
 				// be missing from the expected set — don't let cleanup delete them,
-				// and surface the reason in status (Issue 4).
+				// and surface the reason in status.
 				bundle.complete = false
 				bundle.buildErrs = append(bundle.buildErrs, manualErrs...)
 			}
@@ -173,8 +288,8 @@ func (r *AggregatedViewsReconciler) discoverManualDashboards(
 	log := logf.FromContext(ctx).WithName("AggregatedViews.phase1.manual").
 		WithValues("tenant", tenant.Name)
 
-	hits, err := r.apiClient.SearchInOrg(ctx, tenant.OrgID64,
-		api.NewGrafanaSearchParams().WithType(api.GrafanaSearchTypeDashboard).WithLimit(1000))
+	hits, err := r.searchAllPagesInOrg(ctx, tenant.OrgID64,
+		api.NewGrafanaSearchParams().WithType(api.GrafanaSearchTypeDashboard))
 	if err != nil {
 		return nil, []error{fmt.Errorf("phase1 manual-discover tenant %s: search: %w", tenant.Name, err)}
 	}
@@ -186,7 +301,7 @@ func (r *AggregatedViewsReconciler) discoverManualDashboards(
 			continue
 		}
 		// A mirror-prefixed dashboard must never be in a tenant org. Record it as
-		// stray (Issue 5) and skip — it is neither mirrored nor deleted.
+		// stray and skip — it is neither mirrored nor deleted.
 		if isMirrorUID(hit.UID) {
 			bundle.strayMirrorUIDs = append(bundle.strayMirrorUIDs, hit.UID)
 			continue
@@ -323,11 +438,16 @@ func (r *AggregatedViewsReconciler) buildDashboardBundleItem(
 
 	srcFolderUID, _, folderErr := getFolderUID(ctx, r.client, source)
 	if folderErr != nil {
-		// Non-fatal: dashboard falls back to the tenant's top folder. Log so
-		// silent folder-resolution failures don't become invisible drift.
-		logf.FromContext(ctx).WithName("AggregatedViews.phase1").
-			Error(folderErr, "resolving source dashboard folder; falling back to top folder",
-				"tenant", tenant.Name, "dashboard", source.Name)
+		// getFolderUID returns a nil error for every legitimate "no folder → use
+		// the top folder" case (no folderRef, or the GrafanaFolder CR is absent);
+		// a non-nil error is a TRANSIENT read failure. Do NOT fall back to the top
+		// folder on a transient error: that would physically relocate an existing
+		// mirror (reloading every viewer's browser) and, since the bundle would
+		// still look complete, flap it back next cycle. Return the error so the
+		// caller marks the bundle incomplete (deferring orphan cleanup) and skips
+		// this dashboard this cycle — the existing mirror stays put and correct
+		// placement resumes once the read succeeds.
+		return nil, fmt.Errorf("phase1 tenant %s resolve folder for %s: %w", tenant.Name, source.Name, folderErr)
 	}
 	targetFolderUID := bundle.topFolderUID
 	if mirrorSub, ok := bundle.sourceFolderToMirror[srcFolderUID]; ok {

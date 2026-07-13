@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/grafana/grafana-openapi-client-go/client/dashboards"
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	. "github.com/onsi/ginkgo/v2"
@@ -29,6 +30,7 @@ import (
 	"github.com/spyzhov/ajson"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
@@ -85,8 +87,8 @@ func (m *dashboardMockClient) SearchInOrg(_ context.Context, orgID int64, params
 	// multi-folder) exercise deletion of operator-created dashboards, which now
 	// must carry managedDashboardTag to be eligible. Tag any untagged fixture hit
 	// so those specs keep testing the mechanics. The "untagged ClickOps survives"
-	// contract is asserted explicitly by the dedicated spec (and the Issue 8
-	// defect specs, which use their own client).
+	// contract is asserted explicitly by the dedicated specs, which use their
+	// own client.
 	if !m.leaveHitsUntagged {
 		for _, r := range all {
 			if r != nil && !hasManagedTag(r) {
@@ -263,7 +265,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			Expect(mock.deletedUIDs[2]).To(ConsistOf("dash-orphan"))
 		})
 
-		It("never deletes an untagged (ClickOps) dashboard, even when orphaned (Issue 8)", func() {
+		It("never deletes an untagged (ClickOps) dashboard, even when orphaned", func() {
 			mock.leaveHitsUntagged = true
 			orgs := []*extv1alpha1.TenantOrg{
 				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
@@ -748,6 +750,26 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			Expect(mock.deleteFolderCallCount).To(Equal(1))
 			Expect(mock.deletedFolderUIDs[2]).To(ConsistOf("orphan-folder"))
+		})
+
+		It("keeps a managed folder on a non-404 error whose message echoes 'status 404' (typed match, not substring)", func() {
+			// Regression: the check uses api.IsNotFoundErr (typed StatusCode), so a
+			// transient 500 whose body happens to contain "status 404" must be
+			// treated as "still present" (folder + its status UID kept for retry),
+			// NOT misread as "gone" and its UID dropped — the substring bug.
+			orgs := []*extv1alpha1.TenantOrg{
+				extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+			}
+			cr.Status.ManagedFolderUIDs = []string{"m-f-x"}
+			managedFolders := map[int64]map[string]struct{}{2: {"m-f-x": {}}}
+			expectedFolders := map[int64]map[string]struct{}{2: {}}
+			mock.SetOrgError("GetFolderInOrg", 2,
+				fmt.Errorf("HttpClient GET /api/folders/m-f-x: status 500 (downstream: status 404)"))
+
+			r.cleanupOrphanFolders(ctx, cr, orgs, managedFolders, expectedFolders)
+
+			Expect(mock.deleteFolderCallCount).To(Equal(0), "a transient (non-404) error must not delete the folder")
+			Expect(cr.Status.ManagedFolderUIDs).To(ContainElement("m-f-x"), "its status UID must be kept for retry, not dropped")
 		})
 
 		It("should NOT delete folder that is in expectedFolders", func() {
@@ -1256,6 +1278,33 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			// custom-folder-uid should be protected — not deleted
 			Expect(mock.deletedFolderUIDs[2]).To(BeEmpty())
+		})
+
+		It("skips Aggregated (aggregate-view) orgs — dashboard cleanup must not touch them", func() {
+			mock := newDashboardMockClient()
+			k8s := buildK8sClient() // no eligible dashboards
+			r := &DashboardsReconciler{client: k8s, apiClient: mock, hashCache: map[string]string{}}
+
+			cr := newCR()
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("t1", 2, extv1alpha1.TenantOrgStatusActive),
+					extv1alpha1.NewTenantOrgStatus("Aggregate View — admin", 4, extv1alpha1.TenantOrgStatusAggregated),
+				},
+			}
+			protectedUIDs := map[int64]map[string]struct{}{2: {}, 4: {}}
+
+			// A tagged, unprotected dashboard in the aggregate org's default folder.
+			// Without the Aggregated skip it would be deleted here (wrong — that org
+			// is owned by AggregatedViewsReconciler); the skip must leave it alone.
+			mock.SearchByOrg[4] = []*api.GrafanaSearchResult{
+				{UID: "m-agg-dash", Type: api.GrafanaSearchTypeDashboard, FolderUID: "org-4-default"},
+			}
+
+			r.runOrphanCleanup(context.TODO(), cr, vars, map[int64]map[string]struct{}{}, protectedUIDs)
+
+			Expect(mock.deletedUIDs[4]).To(BeEmpty(), "aggregate-view org must be skipped by dashboard orphan cleanup")
+			Expect(mock.deletedFolderUIDs[4]).To(BeEmpty(), "aggregate-view org folders must be skipped")
 		})
 
 		It("should not touch unknown folders when no eligible dashboards exist", func() {
@@ -2406,8 +2455,8 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		// Typed GetDashboardByUIDNotFound error should nil dashWithMeta
 		It("should handle typed GetDashboardByUIDNotFound error and create dashboard", func() {
-			source.Spec.JSON = `{"uid":"bug8-dash","title":"Bug 8 Test","panels":[]}`
-			source.Spec.CustomUID = "bug8-dash"
+			source.Spec.JSON = `{"uid":"tag-dash","title":"Tag Test","panels":[]}`
+			source.Spec.CustomUID = "tag-dash"
 			// Inject a typed GetDashboardByUIDNotFound error (not a string-based 404)
 			mock.SetOrgError("GetDashboardInOrg", 2, dashboards.NewGetDashboardByUIDNotFound())
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
@@ -2422,9 +2471,9 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		// Non-404 errors from GetDashboardInOrg should still propagate
 		It("should propagate non-404 errors from GetDashboardInOrg", func() {
-			source.Spec.JSON = `{"uid":"bug8-err","title":"Bug 8 Error","panels":[]}`
-			source.Spec.CustomUID = "bug8-err"
-			mock.SetOrgError("GetDashboardInOrg", 2, fmt.Errorf("HttpClient GET /api/dashboards/uid/bug8-err: status 500"))
+			source.Spec.JSON = `{"uid":"tag-err","title":"Tag Error","panels":[]}`
+			source.Spec.CustomUID = "tag-err"
+			mock.SetOrgError("GetDashboardInOrg", 2, fmt.Errorf("HttpClient GET /api/dashboards/uid/tag-err: status 500"))
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 
 			req, _, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
@@ -2472,7 +2521,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		// String-based 404 through the Exists path (no CustomUID) should still build model
 		It("should handle string 404 via Exists path and create dashboard (no CustomUID)", func() {
-			source.Spec.JSON = `{"uid":"bug8-exists","title":"Bug 8 Exists Path","panels":[]}`
+			source.Spec.JSON = `{"uid":"tag-exists","title":"Exists Path","panels":[]}`
 			source.Spec.CustomUID = "" // force the Exists() call path
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{}
 			// No DashboardsByOrg entry -> GetDashboardInOrg returns string "status 404"
@@ -2487,17 +2536,20 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 		// Delete-on-conflict returns 404 (race condition) -- should still proceed
 		It("should handle 404 from DeleteDashboardInOrg during conflict resolution", func() {
-			source.Spec.JSON = `{"uid":"bug22-race","title":"Bug 22 Race","panels":[]}`
+			source.Spec.JSON = `{"uid":"race-dash","title":"Trace Race","panels":[]}`
 			// No CustomUID -> Exists() searches and finds a different UID
 			mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
-				{UID: "stale-remote-uid", Title: "Bug 22 Race", FolderUID: "folder-1"},
+				{UID: "stale-remote-uid", Title: "Trace Race", FolderUID: "folder-1"},
 			}
 			mock.DashboardsByOrg[2] = &api.GrafanaDashboard{
-				Dashboard: api.GrafanaDashboardDetail{UID: "stale-remote-uid", Title: "Bug 22 Race"},
+				Dashboard: api.GrafanaDashboardDetail{UID: "stale-remote-uid", Title: "Trace Race"},
 				Meta:      api.GrafanaDashboardMeta{FolderUID: "folder-1"},
 			}
-			// Delete returns 404 -- the dashboard was already gone (race condition)
-			mock.deleteErrorByUID["stale-remote-uid"] = fmt.Errorf("HttpClient DELETE /api/dashboards/uid/stale-remote-uid: status 404")
+			// Delete returns a TYPED 404 (like the real client) -- the dashboard was
+			// already gone (race condition); tolerated via api.IsNotFoundErr.
+			mock.deleteErrorByUID["stale-remote-uid"] = &httpclient.HTTPError{
+				Method: "DELETE", Path: "/api/dashboards/uid/stale-remote-uid", Status: 404,
+			}
 
 			req, exists, err := r.buildDashboardModel(ctx, source, vars, "folder-1", org)
 			Expect(err).NotTo(HaveOccurred(), "404 from delete during conflict resolution should be tolerated")
@@ -2712,7 +2764,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			org := extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive)
 
 			source := &grafanav1beta1.GrafanaDashboard{
-				ObjectMeta: metav1.ObjectMeta{Name: "bug22-dash", Namespace: "telemetry"},
+				ObjectMeta: metav1.ObjectMeta{Name: "conflict-dash", Namespace: "telemetry"},
 			}
 			source.Spec.JSON = `{"uid":"desired-uid","title":"Conflicting Title","panels":[]}`
 			// No CustomUID → Exists() is called. Title+folder match returns a different UID
@@ -3373,3 +3425,135 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 		})
 	})
 })
+
+var _ = Describe("deleteOrphanDashboardsInFolder — ClickOps safety", Label("reconciler"), Label("dashboards"), Label("folder-cleanup"), func() {
+	var (
+		r    *DashboardsReconciler
+		mock *dashboardMockClient
+	)
+
+	BeforeEach(func() {
+		mock = newDashboardMockClient()
+		mock.leaveHitsUntagged = true // honor the explicit per-hit tags below
+		r = &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
+	})
+
+	It("keeps untagged ClickOps content and retains the folder (not safe to delete)", func() {
+		mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+			{UID: "op-dash", Type: api.GrafanaSearchTypeDashboard, FolderUID: "m-f-x", Tags: []string{managedDashboardTag}},
+			{UID: "clickops", Type: api.GrafanaSearchTypeDashboard, FolderUID: "m-f-x"}, // untagged user dashboard
+		}
+
+		safe := r.deleteOrphanDashboardsInFolder(context.TODO(), 2, "m-f-x", logr.Discard())
+
+		Expect(safe).To(BeFalse(), "folder holding a ClickOps dashboard must not be deleted")
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("op-dash"))          // only the operator dashboard is removed
+		Expect(mock.deletedUIDs[2]).NotTo(ContainElement("clickops")) // user content preserved
+	})
+
+	It("deletes operator dashboards and reports the folder safe when no ClickOps remains", func() {
+		mock.SearchByOrg[2] = []*api.GrafanaSearchResult{
+			{UID: "op-dash", Type: api.GrafanaSearchTypeDashboard, FolderUID: "m-f-x", Tags: []string{managedDashboardTag}},
+		}
+
+		safe := r.deleteOrphanDashboardsInFolder(context.TODO(), 2, "m-f-x", logr.Discard())
+
+		Expect(safe).To(BeTrue())
+		Expect(mock.deletedUIDs[2]).To(ConsistOf("op-dash"))
+	})
+})
+
+// shiftingFolderClient simulates Grafana's real search behaviour: deleting a
+// dashboard removes it from the result set, so subsequent pages shift. Used to
+// prove deleteOrphanDashboardsInFolder enumerates before deleting.
+type shiftingFolderClient struct {
+	*utils.FullMockGrafanaClient
+	remaining []*api.GrafanaSearchResult
+	deleted   []string
+}
+
+func (m *shiftingFolderClient) SearchInOrg(_ context.Context, _ int64, params *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	p := params.ToMap()
+	if p["type"] == string(api.GrafanaSearchTypeFolder) {
+		return nil, nil // no sub-folders
+	}
+	limit, _ := strconv.Atoi(p["limit"])
+	if limit <= 0 {
+		limit = 1000
+	}
+	page, _ := strconv.Atoi(p["page"])
+	if page < 1 {
+		page = 1
+	}
+	start := (page - 1) * limit
+	if start >= len(m.remaining) {
+		return nil, nil
+	}
+	end := start + limit
+	if end > len(m.remaining) {
+		end = len(m.remaining)
+	}
+	return append([]*api.GrafanaSearchResult(nil), m.remaining[start:end]...), nil
+}
+
+func (m *shiftingFolderClient) DeleteDashboardInOrg(_ context.Context, _ int64, uid string) (*api.GrafanaDefaultResponse, error) {
+	m.deleted = append(m.deleted, uid)
+	for i, h := range m.remaining {
+		if h != nil && h.UID == uid {
+			m.remaining = append(m.remaining[:i], m.remaining[i+1:]...) // shift, like Grafana
+			break
+		}
+	}
+	return nil, nil
+}
+
+var _ = Describe("deleteOrphanDashboardsInFolder — paginate before delete (ClickOps safety at scale)", Label("reconciler"), Label("dashboards"), Label("folder-cleanup"), func() {
+	It("does not miss an untagged ClickOps dashboard past page 1 (deleting shifts results)", func() {
+		remaining := make([]*api.GrafanaSearchResult, 0, 1001)
+		for i := 0; i < 1000; i++ {
+			remaining = append(remaining, &api.GrafanaSearchResult{
+				UID: fmt.Sprintf("m-op-%d", i), Type: api.GrafanaSearchTypeDashboard,
+				Tags: []string{managedDashboardTag},
+			})
+		}
+		// The user's ClickOps dashboard is item 1001 → only visible on page 2.
+		remaining = append(remaining, &api.GrafanaSearchResult{UID: "user-clickops", Type: api.GrafanaSearchTypeDashboard})
+
+		mock := &shiftingFolderClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(), remaining: remaining}
+		r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
+
+		safe := r.deleteOrphanDashboardsInFolder(context.TODO(), 2, "m-f-x", logr.Discard())
+
+		Expect(safe).To(BeFalse(), "a ClickOps dashboard on page 2 must be seen → folder retained")
+		Expect(mock.deleted).NotTo(ContainElement("user-clickops"))
+		Expect(mock.deleted).To(HaveLen(1000), "only the operator dashboards are removed")
+	})
+})
+
+var _ = Describe("cleanupOrphanDashboards — paginate before delete (orphans past page 1 at scale)",
+	Label("reconciler"), Label("dashboards"), Label("orphan-cleanup"), func() {
+		It("reaps orphaned managed dashboards past page 1 even though deleting page 1 shifts the window", func() {
+			// 1005 orphaned (managed, none expected) dashboards in a managed folder:
+			// 5 spill onto page 2. Deleting page-1 hits during pagination shifts
+			// those 5 back into an already-scanned range, so a delete-while-paginating
+			// sweep would miss them and they'd linger.
+			remaining := make([]*api.GrafanaSearchResult, 0, 1005)
+			for i := 0; i < 1005; i++ {
+				remaining = append(remaining, &api.GrafanaSearchResult{
+					UID: fmt.Sprintf("m-op-%d", i), Type: api.GrafanaSearchTypeDashboard,
+					Tags: []string{managedDashboardTag},
+				})
+			}
+			mock := &shiftingFolderClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(), remaining: remaining}
+			r := &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}}
+
+			r.cleanupOrphanDashboards(context.TODO(),
+				[]*extv1alpha1.TenantOrg{{Name: "t", OrgID64: 2, Status: extv1alpha1.TenantOrgStatusActive}},
+				map[int64]map[string]struct{}{2: {"m-f-x": {}}},
+				map[int64]map[string]struct{}{}, // nothing expected → every managed dashboard is an orphan
+			)
+
+			Expect(mock.deleted).To(HaveLen(1005),
+				"all orphaned managed dashboards must be reaped in one pass, including those past page 1")
+		})
+	})

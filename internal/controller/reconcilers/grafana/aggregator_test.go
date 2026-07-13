@@ -68,7 +68,7 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 		})
 	})
 
-	Describe("deriveTenantDatasourceUID / tenantDatasourceBaseUID (Issue 6)", func() {
+	Describe("deriveTenantDatasourceUID / tenantDatasourceBaseUID", func() {
 		const (
 			base     = "loki-datasource"                   // 15
 			longName = "studiestod-omstallningsstudiestod" // 33 -> natural 49 > 40
@@ -180,12 +180,13 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 	})
 
 	Describe("rewriteDashboardDatasourceUIDsForMirror", func() {
+		const promType = "prometheus"
 		var vars *extv1alpha1.OperatorReconcileVars
 
 		BeforeEach(func() {
 			vars = &extv1alpha1.OperatorReconcileVars{
 				Datasources: map[string]string{
-					"prom-x": "prometheus",
+					"prom-x": promType,
 					"loki-x": "loki",
 				},
 			}
@@ -321,6 +322,38 @@ var _ = Describe("aggregator helpers", Label("unit"), Label("aggregator"), func(
 			uidNode, _ := ds.GetKey("uid")
 			uid, _ := uidNode.GetString()
 			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "prom-x")))
+		})
+
+		It("rewrites a base datasource whose UID starts with the mirror prefix", func() {
+			// Regression: a user may legitimately name a datasource "m-prom". The
+			// rewrite must not mistake that base UID for an already-mirrored one and
+			// skip it — doing so left the panel pointing at a UID absent from the
+			// aggregate org, silently breaking the panel.
+			vars.Datasources["m-prom"] = promType
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "m-prom"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "m-prom")))
+		})
+
+		It("rewrites a tenant-scoped clone of an m--prefixed base datasource", func() {
+			vars.Datasources["m-prom"] = promType
+			root := parseAndRewrite(`{
+				"panels": [
+					{"datasource": {"type": "prometheus", "uid": "m-prom-tenantA"}}
+				]
+			}`, "tenantA")
+			panel, _ := root.MustKey("panels").GetIndex(0)
+			ds, _ := panel.GetKey("datasource")
+			uidNode, _ := ds.GetKey("uid")
+			uid, _ := uidNode.GetString()
+			Expect(uid).To(Equal(deriveMirrorUID("tenantA", "m-prom")))
 		})
 	})
 

@@ -905,6 +905,43 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			Expect(vars.Datasources).To(HaveLen(2))
 			Expect(vars.TenantErrors).To(BeEmpty())
 		})
+
+		It("should not mark a tenant synced when a datasource is skipped as not tenant-scopable", func() {
+			// No jsonData httpHeaderName entry → changeTenant fails with
+			// ErrInvalidTenantDatasource (permanent CR misconfig, skipped).
+			ds := makeDatasourceWithDetails("prom-1", "prom-uid", "prometheus", "Prometheus", earlier)
+
+			mock := newDatasourceMockClient()
+			cachedApiClient = mock
+			defer ResetApiClientCache()
+			k8s := buildFakeClient(ds)
+			r := &DatasourcesReconciler{client: k8s}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					Server: extv1alpha1.ServerSpec{Namespace: namespace},
+				},
+			}
+			vars := &extv1alpha1.OperatorReconcileVars{
+				Organisations: []*extv1alpha1.TenantOrg{
+					extv1alpha1.NewTenantOrgStatus("tenant-a", 2, extv1alpha1.TenantOrgStatusActive),
+				},
+			}
+
+			status, err := r.Reconcile(context.TODO(), cr, vars, scheme, ctrl.Request{})
+
+			By("the stage stays green — a retry can't fix a CR misconfig")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(metav1.ConditionTrue))
+
+			By("the misconfig is recorded against the tenant")
+			Expect(vars.TenantErrors).To(HaveKey("tenant-a"))
+
+			By("the tenant is NOT marked synced — it is missing a requested datasource")
+			Expect(vars.TenantLastSync).NotTo(HaveKey("tenant-a"))
+
+			By("nothing was pushed to the tenant org")
+			Expect(mock.upsertedUIDs[2]).To(BeEmpty())
+		})
 	})
 
 	Context("orphan cleanup suffix matching", Label("reconciler"), Label("datasources"), Label("unit"), func() {

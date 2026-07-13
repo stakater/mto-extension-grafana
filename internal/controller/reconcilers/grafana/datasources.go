@@ -151,10 +151,15 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 				// Permanent misconfig: skip this datasource (logged + recorded in
 				// status) without failing the stage, so other datasources/tenants
 				// still sync and we don't requeue on something a retry can't fix.
+				// Not appended to errs (the stage must stay green), but the org is
+				// missing a requested datasource, so it must not be marked synced
+				// below — status would otherwise claim success while the stale
+				// clone keeps serving the old config.
 				if errors.Is(err, ErrInvalidTenantDatasource) {
 					orgLog.Info("skipping datasource: not tenant-scopable; fix the GrafanaDatasource CR",
 						"resource", source.Name, "reason", err.Error())
 					vars.RecordTenantError(org.Name, err)
+					orgHadError = true
 					continue
 				}
 				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)

@@ -10,6 +10,14 @@ import (
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 )
 
+// notFoundErr builds a TYPED 404 (like the real client's httpclient.HTTPError)
+// so callers' api.IsNotFoundErr / errors.As(StatusCode()) checks work against the
+// mock. Its Error() text is identical to the raw fmt.Errorf strings these mocks
+// used to return, so substring-asserting tests are unaffected.
+func notFoundErr(method, path string) error {
+	return &httpclient.HTTPError{Method: method, Path: path, Status: 404}
+}
+
 // CallRecord tracks a single method invocation on the mock client.
 type CallRecord struct {
 	Method string
@@ -201,7 +209,7 @@ func (m *FullMockGrafanaClient) GetOrganization(_ context.Context, orgId int) (*
 			return org, nil
 		}
 	}
-	return nil, fmt.Errorf("HttpClient GET /api/orgs/%d: status 404", orgId)
+	return nil, notFoundErr("GET", fmt.Sprintf("/api/orgs/%d", orgId))
 }
 
 // --- SSO Settings ---
@@ -278,7 +286,7 @@ func (m *FullMockGrafanaClient) GetDatasource(_ context.Context, uid string) (*a
 	if err := m.getError("GetDatasource", 0); err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("HttpClient GET /api/datasources/uid/%s: status 404", uid)
+	return nil, notFoundErr("GET", "/api/datasources/uid/"+uid)
 }
 
 func (m *FullMockGrafanaClient) GetAllDatasources(_ context.Context) ([]*api.GrafanaDataSource, error) {
@@ -358,7 +366,7 @@ func (m *FullMockGrafanaClient) GetDashboard(_ context.Context, uid string) (*ap
 	if err := m.getError("GetDashboard", 0); err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("HttpClient GET /api/dashboards/uid/%s: status 404", uid)
+	return nil, notFoundErr("GET", "/api/dashboards/uid/"+uid)
 }
 
 func (m *FullMockGrafanaClient) GetDashboardInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDashboard, error) {
@@ -369,7 +377,7 @@ func (m *FullMockGrafanaClient) GetDashboardInOrg(_ context.Context, orgID int64
 	if dash, ok := m.DashboardsByOrg[orgID]; ok {
 		return dash, nil
 	}
-	return nil, fmt.Errorf("HttpClient GET /api/dashboards/uid/%s: status 404", uid)
+	return nil, notFoundErr("GET", "/api/dashboards/uid/"+uid)
 }
 
 func (m *FullMockGrafanaClient) GetDashboardFullInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDashboardFull, error) {
@@ -379,7 +387,7 @@ func (m *FullMockGrafanaClient) GetDashboardFullInOrg(_ context.Context, orgID i
 	}
 	// Tests that need a real payload should preload it via a custom mock —
 	// the default returns 404 since no Grafana exists behind this mock.
-	return nil, fmt.Errorf("HttpClient GET /api/dashboards/uid/%s: status 404", uid)
+	return nil, notFoundErr("GET", "/api/dashboards/uid/"+uid)
 }
 
 func (m *FullMockGrafanaClient) GetAllDashboardsInOrg(_ context.Context, orgID int64, query string) ([]*api.GrafanaSearchResult, error) {
@@ -485,7 +493,7 @@ func (m *FullMockGrafanaClient) UpdateFolderInOrg(_ context.Context, orgID int64
 			return f, nil
 		}
 	}
-	return nil, fmt.Errorf("HttpClient PUT /api/folders/%s: status 404", uid)
+	return nil, notFoundErr("PUT", "/api/folders/"+uid)
 }
 
 func (m *FullMockGrafanaClient) GetFolderInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaFolder, error) {
@@ -498,7 +506,7 @@ func (m *FullMockGrafanaClient) GetFolderInOrg(_ context.Context, orgID int64, u
 			return f, nil
 		}
 	}
-	return nil, fmt.Errorf("HttpClient GET /api/folders/%s: status 404", uid)
+	return nil, notFoundErr("GET", "/api/folders/"+uid)
 }
 
 func (m *FullMockGrafanaClient) GetAllFolders(_ context.Context) ([]*api.GrafanaFolderReference, error) {

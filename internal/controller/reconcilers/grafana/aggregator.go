@@ -389,15 +389,20 @@ func rewriteOneDSRefForMirror(node *ajson.Node, vars *extv1alpha1.OperatorReconc
 	if err != nil {
 		return nil
 	}
-	if strings.HasPrefix(uidStr, MirrorUIDPrefix) {
-		return nil
-	}
 	if vars == nil {
 		return nil
 	}
+	// Resolve against the known base datasources FIRST, before any prefix
+	// heuristic. A ref that resolves to a base datasource must be rewritten to its
+	// mirror UID even when the base UID itself starts with MirrorUIDPrefix —
+	// nothing stops a user from naming a datasource "m-prometheus", and skipping
+	// it would leave the panel pointing at a UID that doesn't exist in the
+	// aggregate org. Resolving first is authoritative and keeps the rewrite
+	// idempotent: an already-mirrored UID (m-<tenant>-<hash>-<base> or
+	// m-u-<hash>-<base>) is not a known base and matches no tenant-clone form, so
+	// it resolves to (,false) and is left alone.
 	// uidStr may be the raw base UID or a tenant-scoped clone (natural or
-	// hash-compressed form); recover the base so the mirror UID is derived
-	// from the base UID either way.
+	// hash-compressed form); tenantDatasourceBaseUID recovers the base either way.
 	baseUID, ok := tenantDatasourceBaseUID(uidStr, memberTenant, vars.Datasources)
 	if !ok {
 		return nil

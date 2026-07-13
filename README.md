@@ -408,6 +408,8 @@ Set `useMinTenantRole: true` to grant the owner the **minimum** of their tenant 
 **Mirror self-heal.** Mirror **datasources** are re-asserted on every reconcile, so any manual edit or deletion is corrected within one cycle (~10s) — the operator's model is the source of truth. Mirror **dashboards** are hash-cached to avoid reloading users' browsers; a deleted one is detected (expected UID absent) and re-pushed on the next reconcile.
 
 Lifecycle: removing a user from a tenant prunes that tenant's content from their view; losing all tenant memberships deletes the org. Per-user state is in `status.aggregatedViews`.
+
+For the full user/admin guide (config, GitOps vs ClickOps, permissions, troubleshooting), see [docs/aggregated-views.md](docs/aggregated-views.md); for the per-branch engineering reference, see [docs/aggregated-views-behavior.md](docs/aggregated-views-behavior.md).
 <!-- vale on -->
 
 ---
@@ -427,6 +429,8 @@ The extension is configured via `Grafana` CR (`grafanas.telemetry.tenantoperator
 | `spec.deletionPolicy` | enum | `Delete` | `Delete` or `Orphan` |
 | `spec.scaffolding.mode` | enum | `OnAnnotation` | `OnAnnotation`, `Always`, `Never`, `OnLabel` |
 | `spec.sso.mode` | enum | `secret` | `secret`, `inline`, or `disabled` |
+
+> **One CR per instance.** Exactly one `Grafana` CR may target a given Grafana instance (`spec.server.name`/`spec.server.namespace`). The instance's orgs, datasources, and dashboards are discovered globally and carry no per-CR ownership, so two CRs on the same instance would delete each other's aggregated-view orgs and mirrors. If a duplicate is created, the operator keeps the **longest-established** CR reconciling (earliest `metadata.creationTimestamp`; ties break on `<namespace>/<name>`) and blocks the newcomer with a `Blocked` Ready condition and a `DuplicateInstanceTarget` event — so an accidental duplicate can never seize the instance from the CR already managing it.
 
 #### SSO IDP configuration (`spec.sso.idp`)
 

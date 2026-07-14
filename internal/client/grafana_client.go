@@ -149,9 +149,15 @@ func (c *httpClient) GetOrganization(ctx context.Context, orgId int) (*GrafanaOr
 // explicit numeric perpage+page. /api/orgs caps a page at 1000; a single bare
 // page silently truncates on large installs, so a caller scanning for an org by
 // name (e.g. ensureAggregatedOrg) could miss it and then 409-loop trying to
-// create it. Grafana honors numeric perpage/page here (an older revision of this
-// code called the endpoint bare after observing that EMPTY params — `?perpage=&page=`,
-// i.e. perpage=0 — returned an empty array; explicit values paginate correctly).
+// create it.
+//
+// IMPORTANT: /api/orgs `page` is 0-indexed on Grafana 12.x — page 1 is the
+// *second* page, so starting at page 1 returns nothing on any install with
+// ≤perPage orgs (empirically confirmed on 12.3.0: `?perpage=1000&page=1` → []).
+// Start at page 0. This is also robust across versions: a 1-indexed server that
+// clamps page<1 to the first page still returns the first page for page 0.
+// NOTE: /api/users is 1-indexed instead — do NOT copy this start value into
+// GetAllUsers (it starts at page 1 and is correct as-is).
 //
 // The de-dup + no-progress guard bounds the loop even against a hypothetical
 // Grafana build that ignored `page` and repeated the first page forever: pages
@@ -161,7 +167,7 @@ func (c *httpClient) GetAllOrganizations(ctx context.Context) ([]*GrafanaOrganiz
 	const perPage = 1000
 	var out []*GrafanaOrganization
 	seen := make(map[int]struct{})
-	for page := 1; ; page++ {
+	for page := 0; ; page++ {
 		var batch []*GrafanaOrganization
 		path := fmt.Sprintf("/api/orgs?perpage=%d&page=%d", perPage, page)
 		if err := c.Request(ctx, httpclient.GET, path, nil, &batch, true); err != nil {

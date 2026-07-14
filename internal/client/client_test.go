@@ -126,15 +126,18 @@ var _ = Describe("Grafana Client", func() {
 
 var _ = Describe("GetAllOrganizations pagination", func() {
 	It("fetches every page, not just the first 1000", func() {
+		// /api/orgs `page` is 0-indexed on Grafana 12.x: page 0 is the first
+		// page. GetAllOrganizations must start at page 0 — starting at page 1
+		// would skip the first (and, for ≤1000 orgs, only) page entirely.
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var orgs []*GrafanaOrganization
 			switch r.URL.Query().Get("page") {
-			case "1":
-				orgs = make([]*GrafanaOrganization, 1000) // full page → client must fetch more
+			case "0":
+				orgs = make([]*GrafanaOrganization, 1000) // full first page → client must fetch more
 				for i := range orgs {
 					orgs[i] = &GrafanaOrganization{Id: i + 1, Name: fmt.Sprintf("org-%d", i+1)}
 				}
-			case "2":
+			case "1":
 				orgs = []*GrafanaOrganization{{Id: 1001, Name: "org-1001"}} // short page → stop
 			default:
 				orgs = []*GrafanaOrganization{}

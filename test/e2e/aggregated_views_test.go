@@ -245,7 +245,10 @@ var _ = Describe("AggregatedViews — per-user mirror org lifecycle", Ordered, L
 				// "current" org.
 				_, _, _ = doRaw("POST", "/api/users/1/using/1", nil)
 				resp, body, derr := doRaw("DELETE", fmt.Sprintf("/api/orgs/%d", o.Id), nil)
-				if derr != nil || resp.StatusCode >= 300 {
+				if derr != nil {
+					// resp is nil on a transport error — do not touch it.
+					By(fmt.Sprintf("warning: could not delete %q: %v", o.Name, derr))
+				} else if resp.StatusCode >= 300 {
 					By(fmt.Sprintf("warning: could not delete %q (%d): %s", o.Name, resp.StatusCode, string(body)))
 				}
 			}

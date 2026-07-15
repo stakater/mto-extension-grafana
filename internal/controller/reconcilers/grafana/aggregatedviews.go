@@ -8,13 +8,15 @@ You may obtain a copy of the License at
     http://www.apache.org/licenses/LICENSE-2.0
 */
 
-// Package grafana — AggregatedViewsReconciler is split across four files
+// Package grafana — AggregatedViewsReconciler is split across six files
 // to keep each under the 500-line guideline:
 //
-//	aggregatedviews.go          — types, constructor, top-level Reconcile
-//	aggregatedviews_bundles.go  — phase 1: per-tenant bundle building
-//	aggregatedviews_push.go     — phase 2: per-user org/membership/push
-//	aggregatedviews_cleanup.go  — orphan content + orphan org cleanup
+//	aggregatedviews.go             — types, constructor, top-level Reconcile
+//	aggregatedviews_bundles.go     — phase 1: per-tenant bundle building
+//	aggregatedviews_shared_refs.go — shared-dashboard types + datasource ref taxonomy
+//	aggregatedviews_shared.go      — shared-dashboard discovery, qualification, push
+//	aggregatedviews_push.go        — phase 2: per-user org/membership/push
+//	aggregatedviews_cleanup.go     — orphan content + orphan org cleanup
 package grafana
 
 import (
@@ -25,6 +27,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -79,6 +82,36 @@ type AggregatedViewsReconciler struct {
 
 	// nowFn is the clock (time.Now in production; overridable in tests).
 	nowFn func() time.Time
+
+	// recorder emits Kubernetes events against the Grafana CR (nil-safe).
+	recorder record.EventRecorder
+
+	// sharedProtectionActive remembers, PER CR (the stage reconciler is
+	// memoized and shared across all Grafana CRs, so an un-keyed latch would be
+	// clobbered by alternating reconciles), whether the previous reconcile
+	// deferred shared-copy (m-s-) deletion — so the SharedDashboardsProtected
+	// warning event fires once per transition instead of every cycle.
+	// In-memory: a restart re-emitting once is harmless.
+	sharedProtectionActive map[string]bool
+
+	// sharedOrphanSince records, per "<crKey>/<orgID>/<uid>", the wall-clock
+	// time an m-s- shared copy FIRST became an orphan (absent from its
+	// recipient's expected set). A copy is deleted only after being
+	// continuously orphaned for orgAbsenceGrace — start-of-absence semantics,
+	// exactly like absentOrgSince — so ANY transient cause (author org missing
+	// from a paginated listing, owner missing from the user listing, an org
+	// rename) self-corrects within the grace instead of mass-wiping copies.
+	// Fail-safe across restarts by construction: an empty map means timers
+	// restart, which only ever DELAYS a deletion, never causes a premature one.
+	sharedOrphanSince map[string]time.Time
+
+	// zeroTenantSince records, per "<crKey>/<login>", when a user was FIRST
+	// observed with zero tenant memberships while still owning an aggregate
+	// org. Their mirror content (live tenant credentials included) is purged
+	// only after the state persists for orgAbsenceGrace — a tenant org
+	// transiently missing from the org listing must not wipe and rebuild a
+	// sole-tenant user's entire view in one cycle.
+	zeroTenantSince map[string]time.Time
 }
 
 // defaultOrgAbsenceGrace is how long an aggregate-view org's owner may be absent
@@ -102,10 +135,14 @@ func NewAggregatedViewsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.O
 			apiReader: deps.APIReader,
 			hashCache: map[string]string{},
 		},
-		dashHashCache:   map[string]string{},
-		absentOrgSince:  map[string]time.Time{},
-		orgAbsenceGrace: defaultOrgAbsenceGrace,
-		nowFn:           time.Now,
+		dashHashCache:          map[string]string{},
+		absentOrgSince:         map[string]time.Time{},
+		orgAbsenceGrace:        defaultOrgAbsenceGrace,
+		nowFn:                  time.Now,
+		recorder:               deps.Recorder,
+		sharedProtectionActive: map[string]bool{},
+		sharedOrphanSince:      map[string]time.Time{},
+		zeroTenantSince:        map[string]time.Time{},
 	}
 }
 
@@ -268,15 +305,20 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 	}
 	log.Info("discovered Grafana users", "count", len(users))
 
+	// crKey namespaces the shared reconciler's per-CR state (mirror hash cache,
+	// shared-protection latch, author-absence timers), so two Grafana CRs with
+	// overlapping tenant org IDs don't collide (see aggregatedDashCacheKey).
+	crKey := cr.Namespace + "/" + cr.Name
+
+	// Discovery pre-pass for user-authored (ClickOps) dashboards in aggregate
+	// views: runs over every existing aggregate-view org BEFORE any per-user
+	// push, so all authors are known to all recipients this cycle.
+	sharedBundles, sharedComplete := r.runSharedDiscovery(ctx, crKey, cr, vars, users, tenantByOrgID, bundles, unionTemplates)
+
 	prevByLogin := make(map[string]extv1alpha1.AggregatedViewStatus, len(cr.Status.AggregatedViews))
 	for _, prev := range cr.Status.AggregatedViews {
 		prevByLogin[prev.Login] = prev
 	}
-
-	// crKey namespaces the shared reconciler's mirror hash cache per CR, so two
-	// Grafana CRs with overlapping tenant org IDs don't collide (see
-	// aggregatedDashCacheKey).
-	crKey := cr.Namespace + "/" + cr.Name
 
 	statuses := make([]extv1alpha1.AggregatedViewStatus, 0, len(users))
 	preserveOrgNames := map[string]struct{}{}
@@ -292,7 +334,12 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 			preserveOrgNames[AggregatedViewOrgName(u.Login)] = struct{}{}
 			continue
 		}
-		st := r.reconcileOneUser(ctx, crKey, vars, u, tenantByOrgID, bundles, unionTemplates, prevByLogin[u.Login], pv.UseMinTenantRole)
+		st := r.reconcileOneUser(ctx, crKey, vars, u, tenantByOrgID, bundles, unionTemplates, prevByLogin[u.Login], pv.UseMinTenantRole,
+			sharedReconcileInput{
+				enabled:  pv.ShareUserDashboards,
+				bundles:  sharedBundles,
+				complete: sharedComplete,
+			})
 		if st != nil {
 			statuses = append(statuses, *st)
 		}

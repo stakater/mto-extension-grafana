@@ -24,6 +24,16 @@ import (
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 )
 
+// sharedReconcileInput carries the shared-dashboard discovery results into the
+// per-user reconcile. bundles is keyed by author login; complete is false when
+// any author org was not fully read this cycle (activates m-s- deletion
+// protection); enabled mirrors spec.aggregatedViews.shareUserDashboards.
+type sharedReconcileInput struct {
+	enabled  bool
+	bundles  map[string]*sharedBundle
+	complete bool
+}
+
 // reconcileOneUser ensures one user's aggregated-view org, membership,
 // default-org, and pushes every tenant bundle they qualify for.
 func (r *AggregatedViewsReconciler) reconcileOneUser(
@@ -36,6 +46,7 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	unionTemplates []*unionTraceTemplate,
 	prev extv1alpha1.AggregatedViewStatus,
 	useMinTenantRole bool,
+	shared sharedReconcileInput,
 ) *extv1alpha1.AggregatedViewStatus {
 	log := logf.FromContext(ctx).WithName("AggregatedViews").
 		WithValues("login", user.Login, "userID", user.ID)
@@ -54,9 +65,16 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		}
 	}
 	if len(userTenants) == 0 {
+		if currentOrgID != 0 {
+			r.purgeZeroTenantOrg(ctx, crKey, user.Login, currentOrgID, tenantByOrgID, shared)
+		} else {
+			delete(r.zeroTenantSince, zeroTenantKey(crKey, user.Login))
+		}
 		log.V(1).Info("user has no tenant org memberships; skipping aggregated view")
 		return nil
 	}
+	// The user has tenants again — any zero-tenant observation was transient.
+	delete(r.zeroTenantSince, zeroTenantKey(crKey, user.Login))
 
 	aggregatedOrgID := currentOrgID
 	if aggregatedOrgID == 0 {
@@ -108,6 +126,11 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 
 	expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, pushErrs := r.pushAllBundles(ctx, crKey, aggregatedOrgID, userTenants)
 
+	// DashboardCount keeps its tenant-mirror-only meaning: capture it BEFORE
+	// shared-copy UIDs merge into the expected set, so enabling
+	// shareUserDashboards never redefines an existing status field.
+	tenantDashboardCount := len(expectedDashUIDs)
+
 	// Cross-tenant union datasource(s): one per Tempo template, scoped to this
 	// user's tenants. Add their UIDs to the expected set *before* cleanup so the
 	// existing m--prefix orphan sweep keeps them.
@@ -116,6 +139,14 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		expectedDSUIDs[uid] = struct{}{}
 	}
 	pushErrs = append(pushErrs, unionErrs...)
+
+	sharedReceived := 0
+	if shared.enabled {
+		var sharedErrs []error
+		sharedReceived, sharedErrs = r.pushSharedDashboards(ctx, crKey, aggregatedOrgID, user.Login,
+			userTenants, shared.bundles, unionTemplates, expectedDashUIDs, expectedFolderUIDs)
+		pushErrs = append(pushErrs, sharedErrs...)
+	}
 
 	// Only prune orphans when every tenant feeding this user's expected set was
 	// read completely in phase 1. If any tenant's source read failed, the
@@ -130,7 +161,12 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	if !inputsTrustworthy {
 		log.Info("incomplete phase-1 tenant reads: self-healing only, skipping orphan deletion")
 	}
-	r.cleanupOrphanMirrorContent(ctx, crKey, aggregatedOrgID, expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, inputsTrustworthy)
+	// protectShared defers deletion of the m-s- class only: an unreadable author
+	// org must not wipe that author's copies from every recipient's view. Only
+	// meaningful while the feature is on — with the flag off, m-s- orphans are
+	// reaped by design (rollback semantics).
+	protectShared := shared.enabled && !shared.complete
+	r.cleanupOrphanMirrorContent(ctx, crKey, aggregatedOrgID, expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, inputsTrustworthy, protectShared)
 
 	phase := extv1alpha1.AggregatedViewPhaseActive
 	var errMsg string
@@ -142,6 +178,12 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		phase = extv1alpha1.AggregatedViewPhasePartialMirror
 		if errMsg == "" {
 			errMsg = incompleteBundlesError(userTenants)
+		}
+	}
+	if protectShared {
+		phase = extv1alpha1.AggregatedViewPhasePartialMirror
+		if errMsg == "" {
+			errMsg = incompleteSharedError(shared.bundles)
 		}
 	}
 
@@ -161,9 +203,16 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		OrgID:           aggregatedOrgID,
 		Tenants:         tenantNames,
 		Phase:           phase,
-		DashboardCount:  len(expectedDashUIDs),
+		DashboardCount:  tenantDashboardCount,
 		DatasourceCount: len(expectedDSUIDs),
 		Error:           errMsg,
+	}
+	if shared.enabled {
+		next.SharedDashboardCount = sharedReceived
+		if authored := shared.bundles[user.Login]; authored != nil {
+			next.SharedAuthoredCount = len(authored.items)
+			next.SharedWithheld = sharedWithheldForStatus(authored.withheld)
+		}
 	}
 	// Reuse the prior LastSyncTime when nothing else changed — avoids
 	// status-subresource churn (and an etcd write) every reconcile cycle.
@@ -202,6 +251,50 @@ func incompleteBundlesError(userTenants []*tenantBundle) string {
 		return "incomplete tenant source reads; skipped orphan cleanup to protect existing mirrors"
 	}
 	return "incomplete tenant source reads (cleanup skipped): " + errors.Join(errs...).Error()
+}
+
+// zeroTenantKey namespaces the zero-tenant debounce timers per CR and login.
+func zeroTenantKey(crKey, login string) string {
+	return crKey + "/" + login
+}
+
+// purgeZeroTenantOrg removes mirror content from the aggregate-view org of a
+// user with no tenant memberships, once the state has persisted for
+// orgAbsenceGrace: mirror datasources carry live tenant-scoped credentials and
+// must not outlive access, while a transient org-listing blip must equally not
+// wipe and rebuild a sole-tenant user's view in one cycle. User content
+// survives via the content/folder guards.
+func (r *AggregatedViewsReconciler) purgeZeroTenantOrg(
+	ctx context.Context,
+	crKey, login string,
+	orgID int64,
+	tenantByOrgID map[int64]*extv1alpha1.TenantOrg,
+	shared sharedReconcileInput,
+) {
+	log := logf.FromContext(ctx).WithName("AggregatedViews").WithValues("login", login, "orgID", orgID)
+	if _, isTenant := tenantByOrgID[orgID]; isTenant {
+		log.Error(nil, "refusing zero-tenant purge: resolved org is a tenant org")
+		return
+	}
+	if r.zeroTenantSince == nil {
+		r.zeroTenantSince = map[string]time.Time{}
+	}
+	key := zeroTenantKey(crKey, login)
+	now := r.now()
+	since, seen := r.zeroTenantSince[key]
+	if !seen {
+		since = now
+		r.zeroTenantSince[key] = since
+	}
+	if absent := now.Sub(since); absent < r.orgAbsenceGrace {
+		log.Info("user has no tenant memberships; deferring mirror purge for the absence grace",
+			"absentFor", absent.String(), "grace", r.orgAbsenceGrace.String())
+		return
+	}
+	log.Info("user has had no tenant memberships beyond the grace; purging mirror content from their aggregated view")
+	r.cleanupOrphanMirrorContent(ctx, crKey, orgID,
+		map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{},
+		true, shared.enabled && !shared.complete)
 }
 
 // resolveUserTenants lists the user's memberships and resolves them against
@@ -452,12 +545,20 @@ func aggregatedDashCacheOrgPrefix(crKey string, orgID int64) string {
 	return fmt.Sprintf("%s:aggregated:%d:", crKey, orgID)
 }
 
-// dropDashCacheForOrg removes all hash-cache entries for one (CR, aggregated org).
+// dropDashCacheForOrg removes all hash-cache entries — and m-s- orphan-absence
+// timers — for one (CR, aggregated org), so a reaped org's bookkeeping doesn't
+// leak forever (org IDs are never reused).
 func (r *AggregatedViewsReconciler) dropDashCacheForOrg(crKey string, orgID int64) {
 	prefix := aggregatedDashCacheOrgPrefix(crKey, orgID)
 	for k := range r.dashHashCache {
 		if strings.HasPrefix(k, prefix) {
 			delete(r.dashHashCache, k)
+		}
+	}
+	orphanPrefix := fmt.Sprintf("%s/%d/", crKey, orgID)
+	for k := range r.sharedOrphanSince {
+		if strings.HasPrefix(k, orphanPrefix) {
+			delete(r.sharedOrphanSince, k)
 		}
 	}
 }

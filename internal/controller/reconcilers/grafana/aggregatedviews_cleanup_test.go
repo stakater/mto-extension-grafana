@@ -78,6 +78,12 @@ var _ = Describe("cleanupOrphanMirrorContent — orphan deletion path", Label("u
 				{UID: "m-sf-child", Type: api.GrafanaSearchTypeFolder}, // sub-folder (m-sf-)
 			},
 		}
+		// Seed folder parentage: the subtree-model cleanup resolves the real
+		// tree (child depth > parent depth drives child-before-parent order).
+		mock.FoldersByOrg[orgID] = []*api.GrafanaFolder{
+			{UID: "m-f-top"},
+			{UID: "m-sf-child", ParentUID: "m-f-top"},
+		}
 		r := &AggregatedViewsReconciler{
 			apiClient: mock,
 			dashHashCache: map[string]string{
@@ -91,6 +97,7 @@ var _ = Describe("cleanupOrphanMirrorContent — orphan deletion path", Label("u
 			map[string]struct{}{"m-dash-keep": {}}, // expected dashboards
 			map[string]struct{}{},                  // no expected folders → both are orphans
 			true,                                   // deleteOrphans
+			false,                                  // protectShared off
 		)
 
 		Expect(mock.deletedDash).To(ConsistOf("m-dash-orphan"), "only the unexpected mirror dashboard is deleted")

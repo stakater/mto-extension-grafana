@@ -22,6 +22,7 @@ Source: `internal/controller/reconcilers/grafana/aggregatedviews*.go`, `aggregat
   - `m-f-` — mirror top folder.
   - `m-sf-` — mirror sub-folder.
   - `m-u-` — cross-tenant **union** trace datasource.
+  - `m-s-` — **shared copy** of a user-authored (ClickOps) dashboard propagated from another user's aggregate view (`SharedMirrorUIDPrefix`). Per-author container folder: `m-f-` UID with the `sharedfolder|` salt, title `Shared — <login>`.
 - **`deriveMirrorUID(tenant, baseUID)`** → `m-<tenantShort(≤8)>-<hash8>-<baseUID>`, truncated to Grafana's 40-char cap. The `hash8` (SHA-256 of `tenant:baseUID`) is the uniqueness anchor and always survives truncation.
 - **Two phases per reconcile**:
   - **Phase 1** (`buildTenantBundles`): read each tenant org **once**, build a reusable `tenantBundle` (folders, datasource models, dashboard payloads).
@@ -50,7 +51,10 @@ Two origins of content, treated very differently by the operator.
   - Mirrored into aggregate views **only if** `mirrorManualDashboards: true`; otherwise a tenant's ClickOps dashboards don't appear in aggregate views.
 
 **In aggregate-view orgs:**
-- Everything the operator writes is **mirror-prefixed** (`m-` / `m-f-` / `m-sf-` / `m-u-`) and **self-heals**: a user edit or delete of a mirror is reverted / re-pushed next cycle (the mirror is GitOps-equivalent — it tracks the source).
+- Everything the operator writes is **mirror-prefixed** (`m-` / `m-f-` / `m-sf-` / `m-u-`) and tracks the source, but the correction cadence differs by type:
+  - **Datasources**: re-asserted every reconcile (no hash cache) → a manual edit is reverted within a cycle.
+  - **Dashboards**: hash-skipped against the operator's *desired* payload → a manual edit **persists** until the source dashboard changes, the operator restarts, or the dashboard is deleted (then the next push overwrites it). This avoids reloading viewers' browsers each cycle.
+  - **Deletes** (any type): the self-heal drops the hash-cache entry for the absent expected UID → re-pushed next reconcile.
 - Orphan cleanup **only ever deletes mirror-prefixed** content (`isMirrorUID` / `isMirrorFolderUID`). So a dashboard/datasource/folder a user creates by hand **in their aggregate org** (non-mirror UID) is **never deleted** — it's their ClickOps content and persists. (Only reachable when `useMinTenantRole` grants Editor+; the default Viewer can't create.)
 - A mirror-prefixed object found **in a tenant org** (the operator never writes mirrors there) is reported as **stray** (`StrayMirrorTenantOrgs`) — never mirrored, never deleted.
 
@@ -58,7 +62,7 @@ Two origins of content, treated very differently by the operator.
 
 | | Tenant org | Aggregate-view org |
 |---|---|---|
-| GitOps / mirror (operator-owned) | drift reverted; orphan-deleted when CR gone | self-heals (edit/delete reverted) |
+| GitOps / mirror (operator-owned) | drift reverted; orphan-deleted when CR gone | datasource edits reverted each cycle; dashboard edits overwritten on next source-change/restart; deletes re-pushed |
 | ClickOps (user, no CR) | never deleted; survives restart; mirrored only if `mirrorManualDashboards` | never deleted (only mirror-prefixed content is reaped) |
 
 ---
@@ -179,6 +183,23 @@ Only when `unionTraceDatasource.enabled == true`. One template per synchronized 
 
 ---
 
+## 8a. Shared user dashboards (`shareUserDashboards`)
+
+Only when `shareUserDashboards == true`. Source: `aggregatedviews_shared.go`.
+
+- **Discovery pre-pass** (before the per-user loop): every `vars.Organisations` entry with `Status == Aggregated` and an aggregate-view name is scanned (paginated search). Every **non-mirror** dashboard is a shared candidate authored by that org's owner. Disabled users' preserved orgs are scanned too — a disablement never deletes the author's copies from recipients' views.
+- **Attribution is guarded**: the login is recovered from the (mutable) org name, so an org only counts as an author org when the name round-trips exactly (`AggregatedViewOrgName(login) == name`) AND the login exists in this cycle's user listing. A renamed or ownerless org is skipped (logged), never attributed.
+- **Ref-shape taxonomy** (per candidate, full JSON fetched and classified):
+  - Concrete per-tenant mirror ref → contributes that tenant to `referencedTenants`.
+  - Union ref (`m-u-`) → recorded; each recipient must qualify for that union DS themselves.
+  - Grafana built-ins (`grafana`, `-- Grafana --`, `-- Mixed --`, `-- Dashboard --`), `null`/omitted refs, and refs through a defined `type: datasource` template variable → allowed, contribute nothing (they resolve per-viewer; the auto-added "Annotations & Alerts" built-in would otherwise block every UI dashboard).
+  - String-form name refs, unknown UIDs, undefined `$var` refs, `libraryPanel` → **withheld** (fail closed), surfaced in the author's `sharedWithheld` status.
+  - Zero contributing refs → `referencedTenants` = the author's full tenant set (lazy `GetUserOrgs`, memoized per author).
+- **Qualification** (per recipient × item): recipient ≠ author, recipient tenants ⊇ `referencedTenants`, and every union ref materializes for the recipient (`unionTenantHeader(filterBundlesToAllowed(...)) != ""`).
+- **Copies** are ordinary mirrors: UID `m-s-<hash8>-<sourceUID>` (salt `shared|<login>:<uid>`), `mto-shared` tag, author-attributing save message, placed in the author's `Shared — <login>` folder, hash-skipped pushes, self-heal on delete, orphan-cleaned when the source (or qualification) goes away. Expected UIDs are merged **before** pushes. `DashboardCount` keeps its tenant-mirror-only meaning; copies are counted in `sharedDashboardCount`.
+- **Deletion protection is two-layered.** (1) **Per-copy orphan debounce** (`sharedOrphanSince`, start-of-absence semantics like `absentOrgSince`): an orphaned `m-s-` copy is deleted only after being continuously orphaned for `orgAbsenceGrace` (5 min). This is the restart-fail-safe blanket guard against every transient cause — author org missing from a paginated listing, owner missing from the user listing, an org rename — an operator restart resets timers, which only ever *delays* deletion. A genuinely gone author's copies reap once the grace elapses (no livelock). (2) **Read-error hold** (`protectShared`): while any author org's discovery had actual read errors (search/fetch/author-tenant), `m-s-` deletion is skipped everywhere and affected users degrade to `PartialMirror`; the orphan clock keeps its start, so a long outage doesn't extend the grace once reads recover. One Warning event `SharedDashboardsProtected` fires on the transition into the hold, latched **per CR**. Orphan mirror **folders containing any `m-s-` copy are always kept** — the container's cascade must never pre-empt the copies' own lifecycle; the folder follows one cycle after its copies are truly gone. Flag off means no discovery *by design*: copies become orphans and reap after the debounce (rollback semantics; originals untouched).
+- **Loop-free**: discovery skips all `m-` UIDs, so a copy is never re-propagated; a fork (Save As) is a new non-mirror dashboard authored by the forker and shares out under their name.
+
 ## 9. Cleanup
 
 ### 9a. Orphan mirror content within a user's org (`cleanupOrphanMirrorContent`)
@@ -189,7 +210,7 @@ Only when `unionTraceDatasource.enabled == true`. One template per synchronized 
 - When deletion runs:
   - Mirror dashboard (`m-`) not in expected → deleted + cache key dropped.
   - Mirror datasource (`m-`) not in expected → deleted.
-  - Mirror folders (`m-f-`/`m-sf-`) not in expected → **sub-folders deleted before top folders** (child-before-parent).
+  - Mirror folders (`m-f-`/`m-sf-`) not in expected → **sub-folders deleted before top folders** (child-before-parent) — but a folder holding ANY non-mirror dashboard is **kept** (folder deletion cascades; user content is inviolable — parity with the tenant-org rule), a failed content read keeps the folder, and a **kept sub-folder also protects its parent** (the parent's content check sees only direct children; deleting it would cascade through the kept child). Under shared-copy protection, folders holding `m-s-` content are kept too.
 - Any search/list read error mid-cleanup → that sub-step is skipped (partial data must not drive deletion).
 
 ### 9b. Orphan aggregate-view orgs (`cleanupOrphanAggregatedOrgs`)
@@ -199,7 +220,7 @@ Only when `unionTraceDatasource.enabled == true`. One template per synchronized 
   - First absence → record `absentOrgSince[org]`.
   - Absent for **≤ `orgAbsenceGrace` (default 5 min)** → defer (do not delete). Survives a login-storm burst of reconciles and single-snapshot `GetAllUsers` pagination misses.
   - Owner reappears → timer reset.
-  - Absent **> grace** → delete the org, drop its cache entries.
+  - Absent **> grace** → delete the org, drop its cache entries — **unless the org contains any non-mirror (user-authored) dashboard**, in which case the reap is skipped (logged; timer kept) so the operator never destroys user content, **and the org's mirror content is purged instead**: no per-user reconcile runs for a gone owner, so without the purge the kept org would strand mirror datasources with live tenant credentials indefinitely. A failed content read defers both.
 - **Delete result**:
   - **404** → treat as already-gone (idempotent; prune bookkeeping).
   - **Non-404** (e.g. Grafana 400 while admin is a member) → **non-fatal**: logged, timer kept for retry, org lingers for manual cleanup. Does **not** flap the CR to `Ready=False`.
@@ -245,7 +266,7 @@ Only when `unionTraceDatasource.enabled == true`. One template per synchronized 
 - **CR deleted** → no finalizer; orgs are left (manual cleanup). In-memory state forgotten.
 - **User added to a 2nd tenant** → gains an aggregate org + mirrors on the next reconcile (burst window catches new SSO logins within seconds).
 - **User loses a tenant** → that tenant's content pruned from their view (once inputs are complete).
-- **User loses all tenants** → org becomes a reap candidate → deleted after the grace.
+- **User loses all tenants** → after the zero-tenant state persists for `orgAbsenceGrace` (a tenant org transiently missing from the listing must not wipe and rebuild a sole-tenant user's view), the org's mirror content — mirror datasources (live tenant credentials), tenant mirrors, shared copies — is purged; the org itself becomes a reap candidate (and is never reaped while it holds the user's own dashboards).
 - **User disabled** → org preserved; not reconciled.
 - **User deleted from Grafana** → org reaped after the grace (subject to the 404/non-404 delete handling).
 - **Tenant added/removed** → bundles rebuilt; burst window shortens detection latency.

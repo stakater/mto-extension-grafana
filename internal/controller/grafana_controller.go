@@ -160,6 +160,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		reconciler := r.reconcilerForStage(stage, reconcilers.ReconcilerDeps{
 			Client:    r.Client,
 			APIReader: r.APIReader,
+			Recorder:  r.Recorder,
 		})
 		if reconciler == nil {
 			log.Info("no reconciler known for stage", "stage", stage)

@@ -14,8 +14,7 @@ The operator keeps this view in sync automatically. You don't create anything in
 
 ## Who gets an aggregated view
 
-- Any Grafana user who belongs to **2 or more tenant orgs** (once the feature is enabled).
-- Users in a single tenant do **not** get one (there'd be nothing to aggregate).
+- Any Grafana user who belongs to **at least one tenant org** (once the feature is enabled). Multi-tenant users get the full benefit; a single-tenant user's view simply mirrors that one tenant.
 - **Disabled** users keep their existing view (it's not touched while they're disabled) but it isn't updated.
 
 ---
@@ -39,6 +38,7 @@ spec:
     folderPrefix: "Tenant {{ .Tenant }} — "   # optional
     useMinTenantRole: false                    # optional
     mirrorManualDashboards: false              # optional
+    shareUserDashboards: false                 # optional
     unionTraceDatasource:                      # optional
       enabled: false
 ```
@@ -50,7 +50,8 @@ spec:
 | `enabled` | `false` | Turns the feature on. When off, **existing views are left as-is** (not deleted). |
 | `folderPrefix` | `[<tenant>] ` | Title prefix for each tenant's folder inside the view. `{{ .Tenant }}` is the tenant name. |
 | `useMinTenantRole` | `false` | Role you get in your view — see **Permissions** below. |
-| `mirrorManualDashboards` | `false` | Also mirror dashboards created by hand in the Grafana UI (not just GitOps `GrafanaDashboard` CRs). |
+| `mirrorManualDashboards` | `false` | Also mirror dashboards created by hand in a **tenant org** (not just GitOps `GrafanaDashboard` CRs). |
+| `shareUserDashboards` | `false` | Share dashboards created by hand **inside an aggregated view** with colleagues who can access the same data — see **Sharing dashboards you create in your view**. |
 | `unionTraceDatasource.enabled` | `false` | Add a cross-tenant "all tenants" trace datasource — see **Cross-tenant traces**. |
 
 > **One CR per instance.** Only one `Grafana` CR may manage a given Grafana instance. If a duplicate is created, the operator keeps the original one working and marks the duplicate `Blocked`.
@@ -82,9 +83,11 @@ Everything is named/organized per tenant so it's clear which tenant a dashboard 
 
 ## How it stays in sync
 
-- The operator is the **source of truth**. If you edit or delete something in your aggregated view, it is **restored** on the next sync (typically within ~10–30s; faster right after tenant/login changes).
-- Deleting a mirrored dashboard from your view → it comes back.
-- The view is meant for **viewing**, not editing. Make changes in the tenant org (or via GitOps); they flow into the aggregated view automatically.
+- The operator is the **source of truth**. What "restored" means depends on what you touch:
+  - **Deleted** mirror content (dashboard/datasource/folder) is **re-created** on the next sync.
+  - Mirror **datasources** are re-asserted **every** reconcile (~10–30s), so a manual edit to one is undone within a cycle.
+  - A saved edit to a mirror **dashboard** is **not** reverted immediately — it sticks until the **source** dashboard changes, the operator restarts, or the dashboard is deleted (then it's overwritten). (Dashboard pushes are skipped while the source is unchanged, to avoid reloading everyone's browser each cycle.)
+- The view is meant for **viewing**, not editing (by default your role is Viewer, so Grafana won't let you save edits anyway). Make changes in the tenant org (or via GitOps); they flow into the aggregated view automatically.
 
 ---
 
@@ -99,28 +102,41 @@ What this means for your aggregated view:
 
 - **GitOps dashboards** from your tenants are **always** mirrored into your view.
 - **ClickOps dashboards** in your tenants are mirrored **only if** the admin sets `mirrorManualDashboards: true`. Otherwise they stay in the tenant org and don't show up in your view.
-- The **mirrors** in your view are operator-owned: if you edit or delete a mirrored dashboard, it's **restored** on the next sync — so don't edit mirrors, change the source instead.
-- Anything **you** create by hand in your aggregated view (if your role allows editing) is **your** ClickOps content — the operator leaves it alone and won't delete it.
+- The **mirrors** in your view are operator-owned — don't rely on editing them: a **deleted** mirror is re-created, mirror **datasources** are re-asserted every cycle, and a saved **dashboard** edit is overwritten once the source changes (or on operator restart). Change the source instead.
+- Anything **you** create by hand in your aggregated view (if your role allows editing) is **your** ClickOps content — the operator leaves it alone and won't delete it. With `shareUserDashboards: true` it is also shared with colleagues who can access the same data — see **Sharing dashboards you create in your view**.
 
 | Content | In the tenant org | In your aggregated view |
 |---------|-------------------|-------------------------|
-| **GitOps** (as code) | managed; manual edits reverted; removed when the definition is | mirrored; edits/deletes to the mirror are restored |
+| **GitOps** (as code) | managed; manual edits reverted; removed when the definition is | mirrored; a deleted mirror is re-created, datasource edits reverted each cycle, dashboard edits overwritten when the source changes |
 | **ClickOps** (UI, by hand) | kept; never deleted by the operator | mirrored only if `mirrorManualDashboards: true`; anything you make in the view yourself is kept |
 
 ---
 
 ## When your view appears, changes, or disappears
 
-- **You gain access to a 2nd tenant** → your aggregated view is created (usually within seconds).
+- **You gain access to a tenant** → your aggregated view is created (usually within seconds) or gains that tenant's content.
 - **A tenant adds/removes dashboards** → they appear/disappear in your view on the next sync.
-- **You lose access to a tenant** → that tenant's content is removed from your view.
-- **You lose access to all-but-one tenant** → your aggregated view is removed (after a short grace period).
-- **You're disabled in Grafana** → your view is preserved but not updated; re-enabling resumes sync.
-- **You're removed from Grafana entirely** → your view is cleaned up after a grace period.
+- **You lose access to a tenant** → that tenant's content is removed from your view; dashboards shared with you that query it are removed too.
+- **You lose access to every tenant** → your view becomes removable (after a short grace period) — but it is **never deleted while it contains dashboards you created yourself**.
+- **You're disabled in Grafana** → your view is preserved but not updated; dashboards you shared stay visible to colleagues; re-enabling resumes sync.
+- **You're removed from Grafana entirely** → your view is cleaned up after a grace period, unless it contains dashboards you created (then it is kept for manual review).
 
 > A brief blip (e.g. a transient API error) will **not** wipe your view — the operator defers changes when it isn't sure, and self-corrects on the next sync.
 
 ---
+
+## Sharing dashboards you create in your view (`shareUserDashboards`)
+
+By default a dashboard you build by hand **inside your aggregated view** is visible only to you — your view is your own org. With `shareUserDashboards: true`, the operator automatically shares it:
+
+- **Who sees it:** every user whose tenant access covers **all** the tenants your dashboard queries. Someone missing even one of those tenants never receives it — sharing is access-preserving by construction, and the copy's panels always query the *viewer's own* datasources.
+- **Where it appears:** in a `Shared — <your-login>` folder in each recipient's view, tagged `mto-shared`, so managed copies are easy to tell apart from personal work.
+- **How it stays in sync:** your original is the source of truth. Your edits reach the copies within a sync cycle; deleting your original removes all copies. A recipient's edit to a copy is overwritten when your original next changes (copies are mirrors — same rules as all mirrored content). To build on a colleague's shared dashboard, use **Save As**: the fork becomes *your* dashboard and shares out under your name.
+- **What is not shared** (you'll see the reason under `sharedWithheld` in the CR status): dashboards using library panels, old-style by-name datasource references, or references to datasources the operator doesn't manage. Text-only dashboards are shared with users who have **all** of your tenants.
+- **Requirements:** `useMinTenantRole: true` (the default Viewer role can't create dashboards in the first place).
+- **Turning it off** removes all shared **copies** on the next sync; everyone's originals are untouched.
+
+> **Before enabling for the first time:** if people previously shared dashboards via export/import, ask them to delete their manual imports first — otherwise each import is treated as its importer's own dashboard and shares back out, producing near-duplicates.
 
 ## Cross-tenant traces (`unionTraceDatasource`)
 
@@ -155,5 +171,5 @@ What this means for your aggregated view:
 ## Limitations
 
 - Aggregated-view orgs are **not auto-deleted** when the feature is turned off or when the whole instance is torn down — admins remove them manually if desired (a Grafana safeguard prevents automatic deletion while the admin is still a member).
-- The aggregated view is per-user; it is **read-oriented** — changes made inside it don't propagate anywhere and are reverted.
+- The aggregated view is per-user; mirror content is **read-oriented** — edits to mirrors are reverted. Dashboards you create yourself stay put, and propagate to colleagues only with `shareUserDashboards: true`.
 - Only **one** `Grafana` CR may manage a given Grafana instance.

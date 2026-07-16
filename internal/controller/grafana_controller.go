@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -24,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -613,7 +615,18 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// one-reconcile-at-a-time; make that explicit rather than leaning on the
 		// controller-runtime default. Raising this requires making that state
 		// concurrency-safe first.
-		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
+		WithOptions(controller.Options{
+			MaxConcurrentReconciles: 1,
+			// Cap the error-retry backoff at 30s (default max is 1000s). This
+			// operator's reconcile errors are transient Grafana-API failures —
+			// most commonly while the managed Grafana restarts after an SSO
+			// change — and each outage lasts long enough for the default
+			// exponential backoff to schedule the NEXT retry 10+ minutes out.
+			// With no watch event to shortcut it, provisioning then stalls for
+			// that long after Grafana is already healthy again.
+			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](
+				5*time.Millisecond, 30*time.Second),
+		}).
 		Named("grafana").
 		Complete(r)
 }

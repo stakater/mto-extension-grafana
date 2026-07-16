@@ -327,11 +327,14 @@ var _ = Describe("AggregatedViews — per-user mirror org lifecycle", Ordered, L
 		Expect(resp.StatusCode).To(BeNumerically("<", 300),
 			"remove-from-tenant returned %d: %s", resp.StatusCode, string(body))
 
-		By("waiting for the operator to delete the aggregated-view org")
+		// The reap is deliberately debounced by the 5-minute org-absence grace
+		// (a pagination blip must not delete a live user's org), so the window
+		// must exceed the grace by a comfortable margin.
+		By("waiting for the operator to delete the aggregated-view org (after the 5m absence grace)")
 		Eventually(func() bool {
 			_, found := findOrgID(aggOrgName)
 			return found
-		}).WithTimeout(3*time.Minute).WithPolling(5*time.Second).Should(BeFalse(),
-			"org %q should be gone once user has no tenant memberships", aggOrgName)
+		}).WithTimeout(8*time.Minute).WithPolling(10*time.Second).Should(BeFalse(),
+			"org %q should be gone once user has no tenant memberships (post-grace)", aggOrgName)
 	})
 })

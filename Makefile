@@ -152,7 +152,7 @@ endif
 
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
 test-e2e: 
-	go test ./test/e2e/ $(TEST_ARGS)
+	go test ./test/e2e/ -timeout 30m $(TEST_ARGS)
 
 define rollout-controller-with-retry
 @bash -ceu '\

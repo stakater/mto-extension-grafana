@@ -27,3 +27,4 @@ go.work
 *~
 tmp/**
 tmp*
+e2e-logs/

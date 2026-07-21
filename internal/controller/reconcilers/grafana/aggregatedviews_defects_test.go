@@ -746,7 +746,7 @@ var _ = Describe("aggregated-views cleanup — search failure preserves the hash
 		}
 		expectedDash := map[string]struct{}{"m-pe-abc": {}, "m-sos-def": {}}
 
-		r.cleanupOrphanMirrorContent(context.TODO(), crKey, 4, map[string]struct{}{}, expectedDash, map[string]struct{}{}, true)
+		r.cleanupOrphanMirrorContent(context.TODO(), crKey, 4, map[string]struct{}{}, expectedDash, map[string]struct{}{}, true, false)
 
 		// Self-heal is skipped on error → no cache entries dropped → no mass re-push.
 		Expect(r.dashHashCache).To(HaveLen(2))
@@ -821,7 +821,7 @@ var _ = Describe("aggregated-views self-heal runs even when orphan deletion is s
 		expectedDash := map[string]struct{}{"m-expected": {}} // m-orphan is NOT expected
 
 		// deleteOrphans=false → untrustworthy input (an incomplete bundle).
-		r.cleanupOrphanMirrorContent(context.TODO(), crKey, 4, map[string]struct{}{}, expectedDash, map[string]struct{}{}, false)
+		r.cleanupOrphanMirrorContent(context.TODO(), crKey, 4, map[string]struct{}{}, expectedDash, map[string]struct{}{}, false, false)
 
 		// Self-heal ran: the user-deleted mirror's cache entry is dropped so it
 		// re-pushes next reconcile.

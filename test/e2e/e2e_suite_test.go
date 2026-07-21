@@ -210,6 +210,21 @@ var _ = BeforeSuite(func() {
 		WithPolling(2*time.Second).
 		Should(Succeed(), "Grafana /api/health should be reachable at 127.0.0.1:13000")
 
+	By("removing the demo extension CR so the suite's CR owns the Grafana instance")
+	// CI's deploy step applies grafana-ext-inline-demo.yaml BEFORE this suite
+	// runs. The one-CR-per-instance guard elects the OLDEST CR as the instance
+	// owner, so a pre-existing demo CR blocks grafana-sample — every spec that
+	// patches grafana-sample then has no effect (aggregated-view provisioning
+	// stalls) until some container happens to delete the demo CR mid-run
+	// (sso_secret_mode does). Own the instance deterministically from the start;
+	// containers that restore the demo CR later re-create it YOUNGER, so it
+	// stays blocked and harmless.
+	if demoPath, derr := safeRepoRelative("test/manifests/grafana-ext-inline-demo.yaml"); derr == nil {
+		delCmd := exec.Command("kubectl", "delete", "-f", demoPath, "--ignore-not-found")
+		_, err := testutils.Run(delCmd)
+		Expect(err).NotTo(HaveOccurred(), "failed to delete demo extension CR %s", demoPath)
+	}
+
 	By("applying the Grafana Extension CR")
 	extPath, err := resolveExtManifest()
 	Expect(err).NotTo(HaveOccurred(), "cannot resolve grafana extension manifest path")

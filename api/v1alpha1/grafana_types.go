@@ -315,6 +315,24 @@ type AggregatedViewsSpec struct {
 	// +optional
 	UseMinTenantRole bool `json:"useMinTenantRole,omitempty"`
 
+	// ShareUserDashboards, when true, mirrors dashboards created by hand
+	// INSIDE an aggregate-view org (ClickOps, non-mirror UID) into the
+	// aggregate-view org of every user whose tenant memberships cover all
+	// tenants the dashboard's datasources query. Sharing is access-preserving:
+	// a user never receives a dashboard that queries a tenant they don't
+	// belong to. Copies are operator-owned mirrors ("m-s-" UIDs, tagged
+	// mto-shared) placed in a per-author "Shared — <login>" folder: author
+	// edits propagate, author deletion removes the copies, and recipients'
+	// local edits are overwritten when the source changes.
+	//
+	// Disabling the flag reaps all copies on the next reconcile; authors'
+	// originals are never touched.
+	//
+	// Only meaningful alongside useMinTenantRole: true (the default Viewer
+	// role cannot create dashboards). Default false.
+	// +optional
+	ShareUserDashboards bool `json:"shareUserDashboards,omitempty"`
+
 	// UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
 	// aggregated-view org, so a distributed trace can be followed across the
 	// tenants in that view. Its X-Scope-OrgID is the pipe-joined set of the
@@ -453,7 +471,22 @@ type AggregatedViewStatus struct {
 	LastSyncTime    string              `json:"lastSyncTime,omitempty"`
 	DashboardCount  int                 `json:"dashboardCount,omitempty"`
 	DatasourceCount int                 `json:"datasourceCount,omitempty"`
-	Error           string              `json:"error,omitempty"`
+	// SharedDashboardCount is the number of shared-dashboard copies (m-s-)
+	// present in this user's aggregate view this cycle. Kept separate from
+	// DashboardCount, which retains its tenant-mirror-only meaning.
+	SharedDashboardCount int `json:"sharedDashboardCount,omitempty"`
+	// SharedAuthoredCount is the number of SHAREABLE dashboards discovered in
+	// this user's aggregate view — candidates for propagation. Whether each one
+	// actually reaches anybody depends on every colleague's own tenant access,
+	// which is evaluated per recipient; a candidate with zero qualifying
+	// recipients still counts here.
+	SharedAuthoredCount int `json:"sharedAuthoredCount,omitempty"`
+	// SharedWithheld lists (bounded to 5, sorted) this author's dashboards
+	// that were NOT propagated, as "<title-or-UID>: <reason>" — e.g. an
+	// unresolvable datasource ref or a library panel. Overflow is noted as
+	// "+N more (see logs)".
+	SharedWithheld []string `json:"sharedWithheld,omitempty"`
+	Error          string   `json:"error,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

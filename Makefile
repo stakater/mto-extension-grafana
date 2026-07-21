@@ -152,7 +152,18 @@ endif
 
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
 test-e2e: 
-	go test ./test/e2e/ $(TEST_ARGS)
+	go test ./test/e2e/ -timeout 30m $(TEST_ARGS) || { $(MAKE) e2e-diagnostics; exit 1; }
+
+.PHONY: e2e-diagnostics  # Dump operator state into ./e2e-logs (uploaded as a CI artifact on failure)
+e2e-diagnostics:
+	mkdir -p e2e-logs
+	-$(KUBECTL) -n $(OPERATOR_NS) get pods -o wide > e2e-logs/operator-pods.txt 2>&1
+	-$(KUBECTL) -n $(OPERATOR_NS) describe pods >> e2e-logs/operator-pods.txt 2>&1
+	-$(KUBECTL) -n $(OPERATOR_NS) logs deploy/$(OPERATOR_NAME)-controller-manager --tail=6000 > e2e-logs/controller.log 2>&1
+	-$(KUBECTL) -n $(OPERATOR_NS) logs deploy/$(OPERATOR_NAME)-controller-manager --previous --tail=3000 > e2e-logs/controller-previous.log 2>&1
+	-$(KUBECTL) get grafanas.telemetry.tenantoperator.stakater.com -A -o yaml > e2e-logs/grafana-crs.yaml 2>&1
+	-$(KUBECTL) get events -A --sort-by=.lastTimestamp > e2e-logs/events.txt 2>&1
+	-$(KUBECTL) get tenants -o yaml > e2e-logs/tenants.yaml 2>&1
 
 define rollout-controller-with-retry
 @bash -ceu '\

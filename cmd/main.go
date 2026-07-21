@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	mtov1beta3 "github.com/stakater-ab/tenant-operator/api/v1beta3"
@@ -59,6 +60,14 @@ func init() {
 	utilruntime.Must(grafanav1beta1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
+
+// Leader-election lease timings — 4x the controller-runtime defaults so a
+// transient API-server slowdown cannot kill the (single-replica) manager.
+var (
+	leaderLeaseDuration = 60 * time.Second
+	leaderRenewDeadline = 40 * time.Second
+	leaderRetryPeriod   = 8 * time.Second
+)
 
 func main() {
 	var metricsAddr string
@@ -136,6 +145,14 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "c8b83f41.stakater.cloud",
+		// The default lease timings (15s/10s/2s) are too tight for constrained
+		// environments: on a starved API server (2-vCPU CI runners, busy kind
+		// hosts) a missed renewal makes the manager fatally exit with "leader
+		// election lost" and restart mid-reconcile, stalling all provisioning.
+		// The operator runs single-replica, so slower failover costs nothing.
+		LeaseDuration: &leaderLeaseDuration,
+		RenewDeadline: &leaderRenewDeadline,
+		RetryPeriod:   &leaderRetryPeriod,
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
 				&corev1.Secret{}: {

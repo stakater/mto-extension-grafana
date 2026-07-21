@@ -13,6 +13,7 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -29,6 +30,9 @@ import (
 // per-tenant read failure can't wipe valid mirrors. Deletion
 // order matters: dashboards → datasources → sub-folders → top-level folders (so
 // child folders are removed before their parent).
+// protectShared additionally holds shared-copy (m-s-) deletion: while any
+// author org's discovery is incomplete, the expected set may be missing that
+// author's still-valid copies.
 func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 	ctx context.Context,
 	crKey string,
@@ -37,12 +41,14 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 	expectedDashUIDs map[string]struct{},
 	expectedFolderUIDs map[string]struct{},
 	deleteOrphans bool,
+	protectShared bool,
 ) {
 	log := logf.FromContext(ctx).WithName("AggregatedViews.orphanCleanup").
 		WithValues("aggregatedOrgID", aggregatedOrgID)
 
 	dashHits, err := r.searchAllPagesInOrg(ctx, aggregatedOrgID, api.NewGrafanaSearchParams().
 		WithType(api.GrafanaSearchTypeDashboard))
+	dashListingOK := err == nil
 	if err != nil {
 		// A partial/failed listing must not drive deletions (a missing item would
 		// look like an orphan). Skip dashboard cleanup + self-heal this pass.
@@ -55,10 +61,19 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 			}
 			foundDashUIDs[hit.UID] = struct{}{}
 			if _, ok := expectedDashUIDs[hit.UID]; ok {
+				// Present AND expected: if it was ever timed as an orphan, the
+				// absence was transient — reset the debounce.
+				if isSharedMirrorUID(hit.UID) {
+					delete(r.sharedOrphanSince, sharedOrphanKey(crKey, aggregatedOrgID, hit.UID))
+				}
 				continue
 			}
 			// Orphan mirror — delete only when the expected set is trustworthy.
 			if !deleteOrphans {
+				continue
+			}
+			if isSharedMirrorUID(hit.UID) && !r.sharedOrphanDeletable(crKey, aggregatedOrgID, hit.UID, protectShared) {
+				log.V(1).Info("shared-copy deletion deferred (orphan-absence grace)", "uid", hit.UID)
 				continue
 			}
 			log.Info("deleting orphaned mirror dashboard", "uid", hit.UID)
@@ -66,6 +81,7 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 				log.Error(err, "failed to delete orphaned mirror dashboard", "uid", hit.UID)
 			} else {
 				delete(r.dashHashCache, aggregatedDashCacheKey(crKey, aggregatedOrgID, hit.UID))
+				delete(r.sharedOrphanSince, sharedOrphanKey(crKey, aggregatedOrgID, hit.UID))
 			}
 		}
 		// Self-heal (ALWAYS, even when deletion is skipped): if a mirror we
@@ -106,13 +122,45 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 		}
 	}
 
+	if !dashListingOK {
+		// Folder keep/delete decisions are judged from the org-wide dashboard
+		// listing; without a trustworthy one, a folder full of content would
+		// look empty and its deletion would cascade. Skip folder cleanup this
+		// pass (transient; retried next cycle).
+		log.Info("skipping mirror folder cleanup: dashboard listing unavailable this pass")
+		return
+	}
+	r.cleanupOrphanMirrorFolders(ctx, aggregatedOrgID, expectedFolderUIDs, dashHits)
+}
+
+// cleanupOrphanMirrorFolders deletes orphan mirror folders. Grafana's folder
+// delete cascades through EVERYTHING beneath — nested folders included — so
+// keep/delete is decided per SUBTREE, not per folder: an orphan is deleted only
+// when nothing anywhere under it is protected. Protected content is any
+// non-mirror (user-created) folder or dashboard, any expected mirror folder,
+// and any m-s- shared copy still present — copies have their own orphan-grace
+// lifecycle in the dashboard sweep, and their container must never pre-empt it
+// via cascade; the folder simply follows one cycle after its copies are truly
+// gone. Deletion runs children-before-parents; a kept descendant keeps every
+// ancestor by construction (its content is in their subtrees too). dashHits is
+// the org-wide dashboard listing already taken this pass (its trustworthiness
+// is the caller's gate); the folder tree is resolved live, and only when
+// orphans actually exist.
+func (r *AggregatedViewsReconciler) cleanupOrphanMirrorFolders(
+	ctx context.Context,
+	aggregatedOrgID int64,
+	expectedFolderUIDs map[string]struct{},
+	dashHits []*api.GrafanaSearchResult,
+) {
+	log := logf.FromContext(ctx).WithName("AggregatedViews.orphanCleanup").
+		WithValues("aggregatedOrgID", aggregatedOrgID)
 	folderHits, err := r.searchAllPagesInOrg(ctx, aggregatedOrgID, api.NewGrafanaSearchParams().
 		WithType(api.GrafanaSearchTypeFolder))
 	if err != nil {
 		log.Error(err, "failed to search folders for orphan cleanup")
 		return
 	}
-	var orphanSubFolders, orphanTopFolders []string
+	orphans := make([]string, 0, len(folderHits))
 	for _, hit := range folderHits {
 		if hit == nil || !isMirrorFolderUID(hit.UID) {
 			continue
@@ -120,24 +168,188 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 		if _, ok := expectedFolderUIDs[hit.UID]; ok {
 			continue
 		}
-		if isMirrorSubFolderUID(hit.UID) {
-			orphanSubFolders = append(orphanSubFolders, hit.UID)
-		} else {
-			orphanTopFolders = append(orphanTopFolders, hit.UID)
+		orphans = append(orphans, hit.UID)
+	}
+	if len(orphans) == 0 {
+		return
+	}
+
+	tree, ok := r.resolveFolderTree(ctx, aggregatedOrgID, folderHits)
+	if !ok {
+		log.Info("skipping mirror folder cleanup: folder tree could not be resolved this pass")
+		return
+	}
+	keep := newFolderKeepJudge(tree, expectedFolderUIDs, dashHits)
+
+	// Children before parents: deeper orphans first. A delete failure needs no
+	// parent-protection bookkeeping — the parent's own subtree verdict already
+	// proved nothing protected lives below it, so its cascade is safe even over
+	// an undeletable child; 404 means someone else already removed it.
+	sort.Slice(orphans, func(i, j int) bool {
+		di, dj := tree.depth(orphans[i]), tree.depth(orphans[j])
+		if di != dj {
+			return di > dj
+		}
+		return orphans[i] < orphans[j] // deterministic order among siblings
+	})
+	for _, uid := range orphans {
+		if reason := keep.reasonFor(uid); reason != "" {
+			log.Info("keeping orphan mirror folder", "folderUID", uid, "reason", reason)
+			continue
+		}
+		log.Info("deleting orphaned mirror folder", "folderUID", uid)
+		if _, err := r.apiClient.DeleteFolderInOrg(ctx, aggregatedOrgID, uid); err != nil && !api.IsNotFoundErr(err) {
+			log.Error(err, "failed to delete orphaned mirror folder (retried next cycle)", "folderUID", uid)
 		}
 	}
-	for _, uid := range orphanSubFolders {
-		log.Info("deleting orphaned mirror sub-folder", "uid", uid)
-		if _, err := r.apiClient.DeleteFolderInOrg(ctx, aggregatedOrgID, uid); err != nil {
-			log.Error(err, "failed to delete orphaned mirror sub-folder", "uid", uid)
+}
+
+// folderTree is the org's folder parentage resolved for one cleanup pass.
+type folderTree struct {
+	parent   map[string]string   // folderUID → parent folderUID ("" = root)
+	children map[string][]string // parent folderUID → child folderUIDs
+}
+
+// resolveFolderTree fetches each listed folder's parent. A hard read error
+// returns ok=false — partial parentage must not drive cascading deletions. A
+// 404 (folder vanished since the listing) simply drops that folder. An empty
+// ParentUID from a successful read is a legitimate root-level folder (also the
+// only answer on flat-folder Grafana), NOT a failure.
+func (r *AggregatedViewsReconciler) resolveFolderTree(ctx context.Context, orgID int64, folderHits []*api.GrafanaSearchResult) (*folderTree, bool) {
+	t := &folderTree{parent: map[string]string{}, children: map[string][]string{}}
+	for _, hit := range folderHits {
+		if hit == nil || hit.UID == "" {
+			continue
+		}
+		folder, err := r.apiClient.GetFolderInOrg(ctx, orgID, hit.UID)
+		if err != nil {
+			if api.IsNotFoundErr(err) {
+				continue // gone since the listing — nothing to place in the tree
+			}
+			return nil, false
+		}
+		parentUID := ""
+		if folder != nil {
+			parentUID = folder.ParentUID
+		}
+		t.parent[hit.UID] = parentUID
+		t.children[parentUID] = append(t.children[parentUID], hit.UID)
+	}
+	return t, true
+}
+
+// depth returns a folder's nesting depth (root = 0), with a visited guard so a
+// corrupt parent cycle cannot loop forever.
+func (t *folderTree) depth(uid string) int {
+	d := 0
+	seen := map[string]struct{}{}
+	for uid != "" {
+		if _, cyc := seen[uid]; cyc {
+			break
+		}
+		seen[uid] = struct{}{}
+		uid = t.parent[uid]
+		d++
+	}
+	return d
+}
+
+// folderKeepJudge answers, per folder, whether anything in its SUBTREE forbids
+// deletion, memoized across the pass.
+type folderKeepJudge struct {
+	tree         *folderTree
+	expected     map[string]struct{}
+	dashByFolder map[string][]*api.GrafanaSearchResult
+	memo         map[string]string
+}
+
+func newFolderKeepJudge(tree *folderTree, expected map[string]struct{}, dashHits []*api.GrafanaSearchResult) *folderKeepJudge {
+	byFolder := map[string][]*api.GrafanaSearchResult{}
+	for _, hit := range dashHits {
+		if hit != nil && hit.UID != "" {
+			byFolder[hit.FolderUID] = append(byFolder[hit.FolderUID], hit)
 		}
 	}
-	for _, uid := range orphanTopFolders {
-		log.Info("deleting orphaned mirror top folder", "uid", uid)
-		if _, err := r.apiClient.DeleteFolderInOrg(ctx, aggregatedOrgID, uid); err != nil {
-			log.Error(err, "failed to delete orphaned mirror top folder", "uid", uid)
+	return &folderKeepJudge{tree: tree, expected: expected, dashByFolder: byFolder, memo: map[string]string{}}
+}
+
+// reasonFor returns a non-empty human-readable reason when the folder's
+// subtree contains protected content, "" when the whole subtree is deletable.
+func (j *folderKeepJudge) reasonFor(uid string) string {
+	if reason, ok := j.memo[uid]; ok {
+		return reason
+	}
+	j.memo[uid] = "" // pre-seed so a corrupt parent cycle terminates
+	reason := ""
+	for _, hit := range j.dashByFolder[uid] {
+		if !isMirrorUID(hit.UID) {
+			reason = "contains user dashboard " + hit.UID
+			break
+		}
+		if isSharedMirrorUID(hit.UID) {
+			// Shared copies have their own orphan-grace lifecycle in the
+			// dashboard sweep; the container must not pre-empt it via cascade.
+			reason = "contains shared copy " + hit.UID
+			break
 		}
 	}
+	if reason == "" {
+		for _, child := range j.tree.children[uid] {
+			if !isMirrorFolderUID(child) {
+				reason = "contains user folder " + child
+				break
+			}
+			if _, ok := j.expected[child]; ok {
+				reason = "contains expected mirror folder " + child
+				break
+			}
+			if childReason := j.reasonFor(child); childReason != "" {
+				reason = childReason
+				break
+			}
+		}
+	}
+	j.memo[uid] = reason
+	return reason
+}
+
+// sharedOrphanKey namespaces the m-s- orphan-absence timers per CR, org, and copy.
+func sharedOrphanKey(crKey string, orgID int64, uid string) string {
+	return fmt.Sprintf("%s/%d/%s", crKey, orgID, uid)
+}
+
+// sharedOrphanDeletable reports whether an orphaned m-s- shared copy has been
+// continuously orphaned for longer than orgAbsenceGrace (start-of-absence
+// semantics, like absentOrgSince) — the restart-fail-safe guard against every
+// transient cause of a copy leaving the expected set. protectShared
+// additionally holds deletion; the orphan clock keeps its start, so a long
+// outage doesn't extend the grace once reads recover.
+func (r *AggregatedViewsReconciler) sharedOrphanDeletable(crKey string, orgID int64, uid string, protectShared bool) bool {
+	if r.sharedOrphanSince == nil {
+		r.sharedOrphanSince = map[string]time.Time{}
+	}
+	key := sharedOrphanKey(crKey, orgID, uid)
+	now := r.now()
+	since, seen := r.sharedOrphanSince[key]
+	if !seen {
+		since = now
+		r.sharedOrphanSince[key] = since
+	}
+	if protectShared {
+		return false
+	}
+	return now.Sub(since) >= r.orgAbsenceGrace
+}
+
+// firstNonMirrorUID returns the first user-created (non-mirror) dashboard UID
+// among the hits, or "" when everything is operator-owned mirror content.
+func firstNonMirrorUID(hits []*api.GrafanaSearchResult) string {
+	for _, hit := range hits {
+		if hit != nil && hit.UID != "" && !isMirrorUID(hit.UID) {
+			return hit.UID
+		}
+	}
+	return ""
 }
 
 // cleanupOrphanAggregatedOrgs deletes aggregated-view orgs whose user no longer
@@ -205,6 +417,31 @@ func (r *AggregatedViewsReconciler) cleanupOrphanAggregatedOrgs(
 		if absent := now.Sub(since); absent < r.orgAbsenceGrace {
 			log.Info("aggregate-view org owner absent; deferring deletion",
 				"orgID", org.OrgID64, "name", org.Name, "absentFor", absent.String(), "grace", r.orgAbsenceGrace.String())
+			continue
+		}
+		// User-content guard: deleting an org destroys everything inside it,
+		// including dashboards its owner authored by hand — content the operator
+		// promises never to destroy (and, with shareUserDashboards, the source
+		// feeding every recipient's copy). Skip the reap while any non-mirror
+		// dashboard exists; a failed read also skips (uncertain input must not
+		// drive an org-wide deletion). The absence timer is kept so the reap
+		// resumes if the content disappears.
+		if contentHits, cErr := r.searchAllPagesInOrg(ctx, org.OrgID64, api.NewGrafanaSearchParams().
+			WithType(api.GrafanaSearchTypeDashboard)); cErr != nil {
+			log.Error(cErr, "failed to inspect reap-candidate org for user content; deferring deletion",
+				"orgID", org.OrgID64, "name", org.Name)
+			continue
+		} else if uid := firstNonMirrorUID(contentHits); uid != "" {
+			// No per-user reconcile runs for an owner gone from GetAllUsers, and
+			// this guard can keep the org forever — the mirror content must be
+			// revoked here or its datasources would strand live tenant-scoped
+			// credentials indefinitely. User content survives the purge via the
+			// content/folder guards.
+			log.Info("keeping orphaned aggregated-view org (contains user-authored content); purging its mirror content",
+				"orgID", org.OrgID64, "name", org.Name, "userDashboardUID", uid)
+			r.cleanupOrphanMirrorContent(ctx, crKey, org.OrgID64,
+				map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{},
+				true, false)
 			continue
 		}
 		log.Info("deleting orphaned aggregated-view org", "orgID", org.OrgID64, "name", org.Name,

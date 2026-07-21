@@ -79,7 +79,9 @@ func aggregatedViewStatusEqualExceptTime(a, b extv1alpha1.AggregatedViewStatus) 
 		a.OrgName != b.OrgName || a.OrgID != b.OrgID ||
 		a.Phase != b.Phase || a.Error != b.Error ||
 		a.DashboardCount != b.DashboardCount ||
-		a.DatasourceCount != b.DatasourceCount {
+		a.DatasourceCount != b.DatasourceCount ||
+		a.SharedDashboardCount != b.SharedDashboardCount ||
+		a.SharedAuthoredCount != b.SharedAuthoredCount {
 		return false
 	}
 	if len(a.Tenants) != len(b.Tenants) {
@@ -87,6 +89,14 @@ func aggregatedViewStatusEqualExceptTime(a, b extv1alpha1.AggregatedViewStatus) 
 	}
 	for i, t := range a.Tenants {
 		if t != b.Tenants[i] {
+			return false
+		}
+	}
+	if len(a.SharedWithheld) != len(b.SharedWithheld) {
+		return false
+	}
+	for i, w := range a.SharedWithheld {
+		if w != b.SharedWithheld[i] {
 			return false
 		}
 	}
@@ -146,6 +156,47 @@ func deriveUnionMirrorUID(baseUID string) string {
 		return uid[:grafanaUIDMaxLen]
 	}
 	return uid
+}
+
+// SharedMirrorUIDPrefix tags copies of user-authored (ClickOps) dashboards
+// propagated between aggregate-view orgs. It is itself MirrorUIDPrefix-prefixed
+// so isMirrorUID recognizes it and the existing orphan cleanup manages it.
+//
+// Known class ambiguity (accepted): a tenant literally named "s" produces
+// per-tenant mirror UIDs of the same shape. The distinct salt prevents actual
+// UID collisions, and every prefix-scoped check must stay deletion-EXEMPTING —
+// misclassification may only ever over-protect.
+const SharedMirrorUIDPrefix = MirrorUIDPrefix + "s-"
+
+// deriveSharedMirrorUID returns a deterministic ≤40-char UID for the copy of a
+// user-authored dashboard shared from one aggregate view into others. Form:
+// "m-s-<hash8>-<sourceUID>", truncated to fit. The salt ("shared|") is
+// distinct from the per-tenant ("<tenant>:") and union ("union|") salts, so a
+// shared-copy UID can never collide with either class.
+func deriveSharedMirrorUID(authorLogin, sourceUID string) string {
+	sum := sha256.Sum256([]byte("shared|" + authorLogin + ":" + sourceUID))
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	uid := fmt.Sprintf("%s%s-%s", SharedMirrorUIDPrefix, hash8, sourceUID)
+	if len(uid) > grafanaUIDMaxLen {
+		return uid[:grafanaUIDMaxLen]
+	}
+	return uid
+}
+
+func isSharedMirrorUID(uid string) bool { return strings.HasPrefix(uid, SharedMirrorUIDPrefix) }
+
+// deriveSharedFolderUID returns the per-author "Shared — <login>" folder UID
+// in recipients' orgs. It reuses the m-f- top-folder class (distinct salt from
+// deriveMirrorFolderUID) so the existing folder orphan cleanup — including the
+// child-before-parent ordering — manages it with zero changes.
+func deriveSharedFolderUID(authorLogin string) string {
+	sum := sha256.Sum256([]byte("sharedfolder|" + authorLogin))
+	hash := hex.EncodeToString(sum[:])
+	candidate := fmt.Sprintf("%sf-%s", MirrorUIDPrefix, hash[:32])
+	if len(candidate) > grafanaUIDMaxLen {
+		candidate = candidate[:grafanaUIDMaxLen]
+	}
+	return candidate
 }
 
 // deriveTenantDatasourceUID returns the UID for a tenant-scoped clone of a base
@@ -254,17 +305,27 @@ func renderFolderTitle(templateStr, memberTenant string) (string, error) {
 	return buf.String(), nil
 }
 
-// rewriteDashboardDatasourceUIDsForMirror walks the dashboard JSON and
-// rewrites datasource refs (object form only) for every managed baseUID
-// in vars.Datasources to its mirror UID. Covered locations:
-// panels[].datasource, panels[].targets[].datasource, nested rows under
-// panels[].panels[].*, templating.list[].datasource, annotations.list[].datasource.
-// String-form refs ("Prometheus") are left untouched.
-func rewriteDashboardDatasourceUIDsForMirror(
-	root *ajson.Node,
-	vars *extv1alpha1.OperatorReconcileVars,
-	memberTenant string,
-) error {
+// dashboardDSRefVisitor is the single traversal contract for datasource refs
+// in dashboard JSON. visitRefNode is called for every node that can carry a
+// "datasource" ref — panels (incl. nested rows), panel targets, templating
+// list items, annotation list items. visitPanel, when set, is additionally
+// called once per panel node (e.g. libraryPanel detection). visitTemplatingItem,
+// when set, REPLACES visitRefNode for templating list items — for visitors that
+// treat template variables differently from plain refs (e.g. the taxonomy
+// scanner exempts datasource-type variables).
+type dashboardDSRefVisitor struct {
+	visitRefNode        func(node *ajson.Node) error
+	visitPanel          func(panel *ajson.Node) error
+	visitTemplatingItem func(item *ajson.Node) error
+}
+
+// walkDashboardDSRefs is the ONE walker over a dashboard's datasource-ref
+// locations, shared by the mirror UID rewriter and the shared-dashboard ref
+// scanner so the two can never silently diverge on WHICH nodes are inspected.
+// What each does WITH a ref intentionally differs (rewriting needs uid+type to
+// write back; taxonomy classification needs only identity) — the decoders stay
+// separate, the traversal does not.
+func walkDashboardDSRefs(root *ajson.Node, v dashboardDSRefVisitor) error {
 	if root == nil {
 		return nil
 	}
@@ -273,60 +334,29 @@ func rewriteDashboardDatasourceUIDsForMirror(
 		if err != nil {
 			return fmt.Errorf("getting panels: %w", err)
 		}
-		if err := walkPanelsForMirror(panels, vars, memberTenant); err != nil {
+		if err := walkPanelNodes(panels, v); err != nil {
 			return err
 		}
 	}
-	if root.HasKey("templating") {
-		templating, err := root.GetKey("templating")
+	for _, key := range []string{"templating", "annotations"} {
+		items, err := listItems(root, key)
 		if err != nil {
-			return fmt.Errorf("getting templating: %w", err)
+			return err
 		}
-		if templating.HasKey("list") {
-			list, err := templating.GetKey("list")
-			if err != nil {
-				return fmt.Errorf("getting templating list: %w", err)
-			}
-			if list.Type() == ajson.Array {
-				for i := 0; i < list.Size(); i++ {
-					item, err := list.GetIndex(i)
-					if err != nil {
-						return fmt.Errorf("getting templating item %d: %w", i, err)
-					}
-					if err := rewriteOneDSRefForMirror(item, vars, memberTenant); err != nil {
-						return err
-					}
-				}
-			}
+		visit := v.visitRefNode
+		if key == "templating" && v.visitTemplatingItem != nil {
+			visit = v.visitTemplatingItem
 		}
-	}
-	if root.HasKey("annotations") {
-		annotations, err := root.GetKey("annotations")
-		if err != nil {
-			return fmt.Errorf("getting annotations: %w", err)
-		}
-		if annotations.HasKey("list") {
-			list, err := annotations.GetKey("list")
-			if err != nil {
-				return fmt.Errorf("getting annotations list: %w", err)
-			}
-			if list.Type() == ajson.Array {
-				for i := 0; i < list.Size(); i++ {
-					item, err := list.GetIndex(i)
-					if err != nil {
-						return fmt.Errorf("getting annotations item %d: %w", i, err)
-					}
-					if err := rewriteOneDSRefForMirror(item, vars, memberTenant); err != nil {
-						return err
-					}
-				}
+		for _, item := range items {
+			if err := visit(item); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
 }
 
-func walkPanelsForMirror(panels *ajson.Node, vars *extv1alpha1.OperatorReconcileVars, memberTenant string) error {
+func walkPanelNodes(panels *ajson.Node, v dashboardDSRefVisitor) error {
 	if panels.Type() != ajson.Array {
 		return nil
 	}
@@ -335,7 +365,12 @@ func walkPanelsForMirror(panels *ajson.Node, vars *extv1alpha1.OperatorReconcile
 		if err != nil {
 			return fmt.Errorf("getting panel %d: %w", i, err)
 		}
-		if err := rewriteOneDSRefForMirror(panel, vars, memberTenant); err != nil {
+		if v.visitPanel != nil {
+			if err := v.visitPanel(panel); err != nil {
+				return err
+			}
+		}
+		if err := v.visitRefNode(panel); err != nil {
 			return err
 		}
 		if panel.HasKey("targets") {
@@ -349,7 +384,7 @@ func walkPanelsForMirror(panels *ajson.Node, vars *extv1alpha1.OperatorReconcile
 					if err != nil {
 						return fmt.Errorf("getting target %d.%d: %w", i, j, err)
 					}
-					if err := rewriteOneDSRefForMirror(target, vars, memberTenant); err != nil {
+					if err := v.visitRefNode(target); err != nil {
 						return err
 					}
 				}
@@ -360,12 +395,60 @@ func walkPanelsForMirror(panels *ajson.Node, vars *extv1alpha1.OperatorReconcile
 			if err != nil {
 				return fmt.Errorf("getting nested panels in row %d: %w", i, err)
 			}
-			if err := walkPanelsForMirror(nested, vars, memberTenant); err != nil {
+			if err := walkPanelNodes(nested, v); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// listItems returns root.<key>.list as a slice of nodes, or nil when absent.
+func listItems(root *ajson.Node, key string) ([]*ajson.Node, error) {
+	if root == nil || !root.HasKey(key) {
+		return nil, nil
+	}
+	container, err := root.GetKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("getting %s: %w", key, err)
+	}
+	if !container.HasKey("list") {
+		return nil, nil
+	}
+	list, err := container.GetKey("list")
+	if err != nil {
+		return nil, fmt.Errorf("getting %s list: %w", key, err)
+	}
+	if list.Type() != ajson.Array {
+		return nil, nil
+	}
+	out := make([]*ajson.Node, 0, list.Size())
+	for i := 0; i < list.Size(); i++ {
+		item, err := list.GetIndex(i)
+		if err != nil {
+			return nil, fmt.Errorf("getting %s item %d: %w", key, i, err)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// rewriteDashboardDatasourceUIDsForMirror walks the dashboard JSON and
+// rewrites datasource refs (object form only) for every managed baseUID
+// in vars.Datasources to its mirror UID. Covered locations:
+// panels[].datasource, panels[].targets[].datasource, nested rows under
+// panels[].panels[].*, templating.list[].datasource, annotations.list[].datasource.
+// String-form refs ("Prometheus") are left untouched.
+func rewriteDashboardDatasourceUIDsForMirror(
+	root *ajson.Node,
+	vars *extv1alpha1.OperatorReconcileVars,
+	memberTenant string,
+) error {
+	return walkDashboardDSRefs(root, dashboardDSRefVisitor{
+		visitRefNode: func(node *ajson.Node) error {
+			return rewriteOneDSRefForMirror(node, vars, memberTenant)
+		},
+	})
 }
 
 // rewriteOneDSRefForMirror rewrites node.datasource.uid in place when the

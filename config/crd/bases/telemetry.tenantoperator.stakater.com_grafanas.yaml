@@ -64,6 +64,24 @@ spec:
                       manual dashboard per tenant). Hash-caches short-circuit unchanged
                       content so steady-state cost is modest.
                     type: boolean
+                  shareUserDashboards:
+                    description: |-
+                      ShareUserDashboards, when true, mirrors dashboards created by hand
+                      INSIDE an aggregate-view org (ClickOps, non-mirror UID) into the
+                      aggregate-view org of every user whose tenant memberships cover all
+                      tenants the dashboard's datasources query. Sharing is access-preserving:
+                      a user never receives a dashboard that queries a tenant they don't
+                      belong to. Copies are operator-owned mirrors ("m-s-" UIDs, tagged
+                      mto-shared) placed in a per-author "Shared — <login>" folder: author
+                      edits propagate, author deletion removes the copies, and recipients'
+                      local edits are overwritten when the source changes.
+
+                      Disabling the flag reaps all copies on the next reconcile; authors'
+                      originals are never touched.
+
+                      Only meaningful alongside useMinTenantRole: true (the default Viewer
+                      role cannot create dashboards). Default false.
+                    type: boolean
                   unionTraceDatasource:
                     description: |-
                       UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
@@ -411,6 +429,29 @@ spec:
                         AggregatedViewPhase is the lifecycle state of a single user's aggregated
                         view. Kept as a typed string so callers can't pass arbitrary literals.
                       type: string
+                    sharedAuthoredCount:
+                      description: |-
+                        SharedAuthoredCount is the number of SHAREABLE dashboards discovered in
+                        this user's aggregate view — candidates for propagation. Whether each one
+                        actually reaches anybody depends on every colleague's own tenant access,
+                        which is evaluated per recipient; a candidate with zero qualifying
+                        recipients still counts here.
+                      type: integer
+                    sharedDashboardCount:
+                      description: |-
+                        SharedDashboardCount is the number of shared-dashboard copies (m-s-)
+                        present in this user's aggregate view this cycle. Kept separate from
+                        DashboardCount, which retains its tenant-mirror-only meaning.
+                      type: integer
+                    sharedWithheld:
+                      description: |-
+                        SharedWithheld lists (bounded to 5, sorted) this author's dashboards
+                        that were NOT propagated, as "<title-or-UID>: <reason>" — e.g. an
+                        unresolvable datasource ref or a library panel. Overflow is noted as
+                        "+N more (see logs)".
+                      items:
+                        type: string
+                      type: array
                     tenants:
                       items:
                         type: string

@@ -39,4 +39,15 @@ spec:
     annotations:
       enable: "mto.grafana/disabled"
       tenant: "mto.grafana/tenant"
+
+  # Per-user aggregated views: one extra org per user mirroring all their
+  # tenants. shareUserDashboards additionally propagates dashboards a user
+  # creates by hand in their view to every colleague whose tenant access
+  # covers the data those dashboards query (requires useMinTenantRole so
+  # users can be Editors in their views).
+  aggregatedViews:
+    enabled: true
+    useMinTenantRole: true
+    shareUserDashboards: true
+
   deletionPolicy: Delete

@@ -688,7 +688,7 @@ var _ = Describe("reconcileOneUser — zero-tenant mirror purge", Label("unit"),
 			&api.GrafanaUser{ID: 2, Login: "bob"},
 			map[int64]*extv1alpha1.TenantOrg{}, // no tenant orgs → zero tenants
 			map[string]*tenantBundle{}, nil, extv1alpha1.AggregatedViewStatus{}, false,
-			sharedReconcileInput{enabled: true, complete: true})
+			sharedReconcileInput{enabled: true, complete: true}, gitOpsViewInput{})
 
 		Expect(st).To(BeNil(), "zero-tenant users still produce no status (org handled by the reap path)")
 		Expect(mock.deletedDash).To(ConsistOf(staleShared, "m-tenant-mirror"),
@@ -716,7 +716,7 @@ var _ = Describe("reconcileOneUser — zero-tenant mirror purge", Label("unit"),
 			&api.GrafanaUser{ID: 2, Login: "bob"},
 			map[int64]*extv1alpha1.TenantOrg{},
 			map[string]*tenantBundle{}, nil, extv1alpha1.AggregatedViewStatus{}, false,
-			sharedReconcileInput{enabled: true, complete: false}) // protection active
+			sharedReconcileInput{enabled: true, complete: false}, gitOpsViewInput{}) // protection active
 
 		Expect(mock.deletedDash).To(BeEmpty(), "m-s- deletion defers while author discovery is untrustworthy")
 		Expect(mock.deletedDS).To(ConsistOf("m-payment0-ds"), "datasource revocation is not gated on shared protection")
@@ -731,7 +731,7 @@ var _ = Describe("reconcileOneUser — zero-tenant mirror purge", Label("unit"),
 		st := r.reconcileOneUser(context.TODO(), "ns/cr", &extv1alpha1.OperatorReconcileVars{},
 			&api.GrafanaUser{ID: 2, Login: "bob"},
 			map[int64]*extv1alpha1.TenantOrg{}, map[string]*tenantBundle{}, nil,
-			extv1alpha1.AggregatedViewStatus{}, false, sharedReconcileInput{})
+			extv1alpha1.AggregatedViewStatus{}, false, sharedReconcileInput{}, gitOpsViewInput{})
 		Expect(st).To(BeNil())
 		Expect(mock.deletedDash).To(BeEmpty())
 		Expect(mock.deletedDS).To(BeEmpty())
@@ -963,7 +963,7 @@ var _ = Describe("zero-tenant purge grace", Label("unit"), Label("aggregator"), 
 		_ = r.reconcileOneUser(context.TODO(), "ns/cr", &extv1alpha1.OperatorReconcileVars{},
 			&api.GrafanaUser{ID: 2, Login: "bob"},
 			map[int64]*extv1alpha1.TenantOrg{}, map[string]*tenantBundle{}, nil,
-			extv1alpha1.AggregatedViewStatus{}, false, sharedReconcileInput{})
+			extv1alpha1.AggregatedViewStatus{}, false, sharedReconcileInput{}, gitOpsViewInput{})
 	}
 
 	It("defers the purge while the zero-tenant state is within the grace, purges after it persists", func() {

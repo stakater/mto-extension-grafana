@@ -125,7 +125,7 @@ func scanSharedDashboardRefs(root *ajson.Node, reverse map[string]string, knownU
 		return nil, err
 	}
 	for _, item := range templatingItems {
-		if typ, ok := stringKey(item, "type"); ok && typ == "datasource" {
+		if typ, ok := stringKey(item, "type"); ok && typ == datasourceVarType {
 			if name, ok := stringKey(item, "name"); ok && name != "" {
 				scan.dsVarNames[name] = struct{}{}
 			}
@@ -148,7 +148,7 @@ func scanSharedDashboardRefs(root *ajson.Node, reverse map[string]string, knownU
 		visitTemplatingItem: func(item *ajson.Node) error {
 			// Datasource-type variables are policy-exempt: they resolve
 			// per-viewer, so even a stray "datasource" key must not withhold.
-			if typ, ok := stringKey(item, "type"); ok && typ == "datasource" {
+			if typ, ok := stringKey(item, "type"); ok && typ == datasourceVarType {
 				return nil
 			}
 			scan.classifyNodeRef(item)

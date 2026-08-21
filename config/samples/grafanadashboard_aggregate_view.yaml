@@ -1,0 +1,97 @@
+# Aggregate-view dashboards as code.
+#
+# Requires spec.aggregatedViews.gitOpsViewDashboards: true on the Grafana CR.
+# See docs/aggregated-views.md#aggregate-view-dashboards-as-code
+#
+# Datasource refs are written as the plain BASE uid ("tempo"). The operator
+# substitutes, per reader: the cross-tenant union datasource when they have two
+# or more in-scope tenants, that tenant's own datasource when they have exactly
+# one, and delivers nothing when they have none.
+#
+# The dashboard's stable UID comes from "uid" INSIDE the json body. Older
+# grafana-operator CRDs also accept spec.customUID, but newer ones renamed it to
+# spec.uid and reject the old spelling — a uid in the body works on every
+# version, so prefer it.
+---
+# Mode 1 — cross-tenant traces, delivered to everyone who qualifies.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: all-tenant-traces
+  namespace: grafana
+  annotations:
+    mto.grafana/aggregate-view: "true"
+spec:
+  allowCrossNamespaceImport: true
+  resyncPeriod: 5m0s
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  json: |
+    {
+      "uid": "all-tenant-traces",
+      "title": "All Tenant Traces",
+      "schemaVersion": 39,
+      "refresh": "1m",
+      "time": { "from": "now-3h", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "type": "table",
+          "title": "Recent traces",
+          "gridPos": { "h": 18, "w": 24, "x": 0, "y": 0 },
+          "datasource": { "type": "tempo", "uid": "tempo" },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "tempo", "uid": "tempo" },
+              "queryType": "traceql",
+              "query": "{}",
+              "limit": 50,
+              "tableType": "traces"
+            }
+          ]
+        }
+      ]
+    }
+---
+# Mode 2 — audience-restricted, in its own folder. Only readers holding tenant
+# "alpha" receive it (in OnAnnotation scaffolding mode), and its panels resolve
+# against alpha's datasource.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: alpha-cost
+  namespace: grafana
+  annotations:
+    mto.grafana/aggregate-view: "true"
+    mto.grafana/aggregate-view-folder: "FinOps"
+    mto.grafana/tenant: "alpha"
+spec:
+  allowCrossNamespaceImport: true
+  resyncPeriod: 5m0s
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  json: |
+    {
+      "uid": "alpha-cost",
+      "title": "Alpha Cost",
+      "schemaVersion": 39,
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Container CPU",
+          "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(container_cpu_usage_seconds_total[5m]))"
+            }
+          ]
+        }
+      ]
+    }

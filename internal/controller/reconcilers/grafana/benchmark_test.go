@@ -3,7 +3,11 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
+
+	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
@@ -242,7 +246,7 @@ func BenchmarkCleanupOrphanDashboards(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		mock.deleteCount = 0
-		r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+		r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs, nil)
 	}
 }
 
@@ -316,7 +320,7 @@ func BenchmarkCleanupOrphanDashboardsWithErrors(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		mock.deleteCount = 0
-		r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs)
+		r.cleanupOrphanDashboards(ctx, orgs, foldersByOrg, expectedUIDs, nil)
 	}
 }
 
@@ -330,5 +334,91 @@ func BenchmarkParseTenantAllowList(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		parseTenantAllowList(input)
+	}
+}
+
+// BenchmarkGitOpsViewTemplateBuild measures phase 1c's per-dashboard cost: parse
+// the body, plan every datasource ref, normalize, marshal. This runs once per
+// opted-in dashboard per reconcile, at the aggregate-view cadence (10s), so a
+// regression here is paid continuously.
+func BenchmarkGitOpsViewTemplateBuild(b *testing.B) {
+	for _, panels := range []int{40, 400} {
+		b.Run(fmt.Sprintf("panels=%d", panels), func(b *testing.B) {
+			r := &AggregatedViewsReconciler{}
+			cr := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					AggregatedViews: &extv1alpha1.AggregatedViewsSpec{Enabled: true, GitOpsViewDashboards: true},
+				},
+			}
+			tenants := []*extv1alpha1.TenantOrg{
+				{Name: "alpha", OrgID64: 10, Status: extv1alpha1.TenantOrgStatusActive},
+				{Name: "beta", OrgID64: 11, Status: extv1alpha1.TenantOrgStatusActive},
+			}
+			dsAllowed := map[string]map[string]struct{}{
+				"tempo": {"alpha": {}, "beta": {}},
+			}
+			unions := map[string]*unionTraceTemplate{
+				"tempo": {uid: deriveUnionMirrorUID("tempo"), allowedTenants: map[string]struct{}{"alpha": {}, "beta": {}}},
+			}
+
+			var sb strings.Builder
+			sb.WriteString(`{"uid":"bench","title":"Bench","panels":[`)
+			for i := 0; i < panels; i++ {
+				if i > 0 {
+					sb.WriteString(",")
+				}
+				fmt.Fprintf(&sb, `{"id":%d,"title":"p%d","datasource":{"type":"tempo","uid":"tempo"},`+
+					`"targets":[{"refId":"A","datasource":{"type":"tempo","uid":"tempo"}}]}`, i, i)
+			}
+			sb.WriteString(`]}`)
+			source := &grafanav1beta1.GrafanaDashboard{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "bench",
+					Annotations: map[string]string{AggregateViewAnnotationKey: "true"},
+				},
+				Spec: grafanav1beta1.GrafanaDashboardSpec{
+					GrafanaCommonSpec:  grafanav1beta1.GrafanaCommonSpec{AllowCrossNamespaceImport: true},
+					GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{JSON: sb.String()},
+				},
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				t := r.buildGitOpsViewTemplate(context.TODO(), cr, "ns/bench", source, tenants, dsAllowed, unions)
+				if t.buildErr != nil || t.withheldReason != "" {
+					b.Fatalf("template must build: err=%v withheld=%q", t.buildErr, t.withheldReason)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkGitOpsViewRenderFanout measures the render path across many readers.
+// The point of the memo is that marshals track DISTINCT audience signatures, not
+// user count: with two signatures, 500 readers must cost two marshals.
+func BenchmarkGitOpsViewRenderFanout(b *testing.B) {
+	const readers = 500
+	body := []byte(`{"uid":"m-g-bench","panels":[{"datasource":{"type":"tempo","uid":"tempo"},` +
+		`"targets":[{"datasource":{"type":"tempo","uid":"tempo"}}]}]}`)
+	unionSig := map[string]string{"tempo": deriveUnionMirrorUID("tempo")}
+	singleSig := map[string]string{"tempo": deriveMirrorUID("beta", "tempo")}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		t := &viewDashboardTemplate{body: body}
+		for r := 0; r < readers; r++ {
+			sig := unionSig
+			if r%2 == 0 {
+				sig = singleSig
+			}
+			if _, err := t.renderRequest(sig); err != nil {
+				b.Fatalf("render failed: %v", err)
+			}
+		}
+		if len(t.renderCache) != 2 {
+			b.Fatalf("expected 2 cached renders for 500 readers, got %d", len(t.renderCache))
+		}
 	}
 }

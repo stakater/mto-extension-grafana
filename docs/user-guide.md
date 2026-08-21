@@ -52,6 +52,8 @@ Use annotations on the CR to control which tenants the datasource is synced to. 
 |------------|--------|
 | `mto.grafana/tenant: "tenant-a,tenant-b"` | Sync only to the listed tenants (comma-separated, case-insensitive) |
 | `mto.grafana/disabled: "true"` | Skip this datasource entirely, do not sync to any tenant |
+| `mto.grafana/aggregate-view: "true"` | *(dashboards only)* Push to aggregated views instead of tenant orgs — see [aggregated-views.md](aggregated-views.md#aggregate-view-dashboards-as-code) |
+| `mto.grafana/aggregate-view-folder: "FinOps"` | *(dashboards only)* Folder title for an aggregate-view dashboard; defaults to `Platform Dashboards` |
 | *(no annotation)* | Datasource is synced to **all** tenants |
 
 In `Always` mode, annotations are ignored and all datasources sync to all tenants regardless of annotations.

@@ -11,8 +11,12 @@ You may obtain a copy of the License at
 // Package grafana — AggregatedViewsReconciler is split across six files
 // to keep each under the 500-line guideline:
 //
-//	aggregatedviews.go             — types, constructor, top-level Reconcile
-//	aggregatedviews_bundles.go     — phase 1: per-tenant bundle building
+//	aggregatedviews.go               — types, constructor, top-level Reconcile
+//	aggregatedviews_bundles.go       — phase 1: per-tenant bundle building
+//	aggregatedviews_gitops.go        — phase 1c: GitOps view-dashboard templates
+//	aggregatedviews_gitops_refs.go   — view-dashboard datasource-ref planning + body normalization
+//	aggregatedviews_gitops_push.go   — per-user resolve + push of view dashboards
+//	aggregatedviews_gitops_drift.go  — reverting reader edits to view-dashboard copies
 //	aggregatedviews_shared_refs.go — shared-dashboard types + datasource ref taxonomy
 //	aggregatedviews_shared.go      — shared-dashboard discovery, qualification, push
 //	aggregatedviews_push.go        — phase 2: per-user org/membership/push
@@ -56,6 +60,11 @@ type AggregatedViewsReconciler struct {
 	// reconcile (operator stays the source of truth) and re-pushing one doesn't
 	// reload browsers.
 	dashHashCache map[string]string
+
+	// dashVersionCache records the Grafana version this operator last wrote, keyed
+	// like dashHashCache. Grafana bumps the version on every save, so a version we
+	// did not write means a reader edited the copy.
+	dashVersionCache map[string]int
 
 	// absentOrgSince records, per aggregate-view org, the wall-clock time it FIRST
 	// became a deletion candidate (its owner absent from GetAllUsers). Keyed by
@@ -105,6 +114,11 @@ type AggregatedViewsReconciler struct {
 	// restart, which only ever DELAYS a deletion, never causes a premature one.
 	sharedOrphanSince map[string]time.Time
 
+	// gitOpsViewReported latches the last problem reported per
+	// "<crKey>/<crName>/<reason>", so events fire once per transition instead of
+	// every 10s cycle. In-memory: a restart re-reports once, which is harmless.
+	gitOpsViewReported map[string]string
+
 	// zeroTenantSince records, per "<crKey>/<login>", when a user was FIRST
 	// observed with zero tenant memberships while still owning an aggregate
 	// org. Their mirror content (live tenant credentials included) is purged
@@ -136,12 +150,14 @@ func NewAggregatedViewsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.O
 			hashCache: map[string]string{},
 		},
 		dashHashCache:          map[string]string{},
+		dashVersionCache:       map[string]int{},
 		absentOrgSince:         map[string]time.Time{},
 		orgAbsenceGrace:        defaultOrgAbsenceGrace,
 		nowFn:                  time.Now,
 		recorder:               deps.Recorder,
 		sharedProtectionActive: map[string]bool{},
 		sharedOrphanSince:      map[string]time.Time{},
+		gitOpsViewReported:     map[string]string{},
 		zeroTenantSince:        map[string]time.Time{},
 	}
 }
@@ -217,6 +233,7 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		log.V(1).Info("aggregatedViews disabled; skipping (existing orgs preserved)")
 		cr.Status.AggregatedViews = nil
 		cr.Status.StrayMirrorTenantOrgs = nil // no phase-1 scan ran; don't leave a stale report
+		cr.Status.GitOpsViewDashboards = nil
 		return metav1.ConditionTrue, nil
 	}
 
@@ -245,6 +262,7 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		log.V(1).Info("no tenant orgs available; nothing to mirror")
 		cr.Status.AggregatedViews = nil
 		cr.Status.StrayMirrorTenantOrgs = nil // no tenant orgs scanned; clear any stale report
+		cr.Status.GitOpsViewDashboards = nil
 		return metav1.ConditionTrue, nil
 	}
 
@@ -297,6 +315,18 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		unionTemplates = r.buildUnionTraceTemplates(ctx, cr, tenantOrgs, datasources)
 	}
 
+	// crKey namespaces the shared reconciler's per-CR state (mirror hash cache,
+	// shared-protection latch, author-absence timers), so two Grafana CRs with
+	// overlapping tenant org IDs don't collide (see aggregatedDashCacheKey).
+	crKey := cr.Namespace + "/" + cr.Name
+
+	// Phase 1c: when enabled, prepare every GrafanaDashboard CR annotated
+	// mto.grafana/aggregate-view for push into aggregate-view orgs. Runs AFTER
+	// the union templates (ref planning needs to know which base datasources have
+	// a union counterpart) and BEFORE any per-user push, so every user sees the
+	// same set this cycle.
+	viewTemplates, viewListingOK := r.runGitOpsViewPhase(ctx, cr, crKey, tenantOrgs, datasources, dashboards, unionTemplates)
+
 	// Phase 2: per-user push.
 	users, err := r.apiClient.GetAllUsers(ctx)
 	if err != nil {
@@ -304,11 +334,6 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 		return metav1.ConditionFalse, err
 	}
 	log.Info("discovered Grafana users", "count", len(users))
-
-	// crKey namespaces the shared reconciler's per-CR state (mirror hash cache,
-	// shared-protection latch, author-absence timers), so two Grafana CRs with
-	// overlapping tenant org IDs don't collide (see aggregatedDashCacheKey).
-	crKey := cr.Namespace + "/" + cr.Name
 
 	// Discovery pre-pass for user-authored (ClickOps) dashboards in aggregate
 	// views: runs over every existing aggregate-view org BEFORE any per-user
@@ -322,6 +347,9 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 
 	statuses := make([]extv1alpha1.AggregatedViewStatus, 0, len(users))
 	preserveOrgNames := map[string]struct{}{}
+	// perDashboardReport accumulates the CR-level "who got this dashboard"
+	// counts across the per-user loop below.
+	perDashboardReport := newGitOpsViewReport(viewTemplates)
 	for _, u := range users {
 		if u == nil || u.Login == "" {
 			continue
@@ -339,6 +367,12 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 				enabled:  pv.ShareUserDashboards,
 				bundles:  sharedBundles,
 				complete: sharedComplete,
+			},
+			gitOpsViewInput{
+				enabled:    pv.GitOpsViewDashboards,
+				templates:  viewTemplates,
+				listingOK:  viewListingOK,
+				perDashRcv: perDashboardReport,
 			})
 		if st != nil {
 			statuses = append(statuses, *st)
@@ -351,6 +385,11 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 	sort.Slice(statuses, func(i, j int) bool { return statuses[i].Login < statuses[j].Login })
 
 	cr.Status.AggregatedViews = statuses
+	if pv.GitOpsViewDashboards {
+		cr.Status.GitOpsViewDashboards = perDashboardReport.statuses()
+	} else {
+		cr.Status.GitOpsViewDashboards = nil
+	}
 
 	if cleanupErrs := r.cleanupOrphanAggregatedOrgs(ctx, crKey, vars, statuses, preserveOrgNames); len(cleanupErrs) > 0 {
 		// Non-fatal: a failed orphan-org reap (e.g. Grafana returns 400 while the

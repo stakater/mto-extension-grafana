@@ -333,6 +333,37 @@ type AggregatedViewsSpec struct {
 	// +optional
 	ShareUserDashboards bool `json:"shareUserDashboards,omitempty"`
 
+	// GitOpsViewDashboards, when true, pushes GrafanaDashboard CRs annotated
+	// "mto.grafana/aggregate-view: true" into the aggregate-view org of every
+	// user who qualifies for them, instead of into tenant orgs.
+	//
+	// Use case: a dashboard that queries the cross-tenant union datasource can
+	// only exist inside an aggregate-view org — the union datasource has no
+	// counterpart in any tenant org — so today such a dashboard must be built by
+	// hand and lives only in Grafana's database. This flag makes it expressible
+	// as code.
+	//
+	// Datasource refs in the CR are written as plain BASE UIDs (e.g. "tempo").
+	// The operator resolves each one per recipient: the union datasource when the
+	// recipient has two or more in-scope tenants for it, that recipient's own
+	// tenant datasource when they have exactly one, and the dashboard is skipped
+	// for a user with none. Refs that cannot be resolved withhold the dashboard
+	// with a reason rather than shipping a broken panel.
+	//
+	// An opted-in CR is aggregate-view ONLY: it is excluded from the tenant-org
+	// push and from tenant-mirror bundles, so exactly one copy exists per view.
+	// Annotating a CR that previously synced to tenant orgs therefore REMOVES its
+	// tenant-org dashboards; a GitOpsViewDashboardScopeChanged event is emitted
+	// before that deletion.
+	//
+	// Only inline spec.json is supported. Copies are operator-owned mirrors
+	// ("m-g-" UIDs) in a folder named by "mto.grafana/aggregate-view-folder"
+	// (default "Platform Dashboards"): author edits propagate, recipients' local
+	// edits are overwritten on the next source change, and disabling the flag
+	// reaps every copy. Default false.
+	// +optional
+	GitOpsViewDashboards bool `json:"gitOpsViewDashboards,omitempty"`
+
 	// UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
 	// aggregated-view org, so a distributed trace can be followed across the
 	// tenants in that view. Its X-Scope-OrgID is the pipe-joined set of the
@@ -443,6 +474,34 @@ type GrafanaStatus struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	StrayMirrorTenantOrgs []string `json:"strayMirrorTenantOrgs,omitempty"`
+	// GitOpsViewDashboards reports, per opted-in GrafanaDashboard, how many
+	// users received a copy and how many were withheld — the "who got this
+	// dashboard?" question answered without reading operator logs. Populated
+	// only while spec.aggregatedViews.gitOpsViewDashboards is enabled.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	GitOpsViewDashboards []GitOpsViewDashboardStatus `json:"gitOpsViewDashboards,omitempty"`
+}
+
+// GitOpsViewDashboardStatus is the per-dashboard delivery report for one
+// opted-in GrafanaDashboard CR.
+type GitOpsViewDashboardStatus struct {
+	// Name is the GrafanaDashboard CR name.
+	Name string `json:"name"`
+	// MirrorUID is the deterministic "m-g-" UID its copies carry in every
+	// aggregate-view org.
+	MirrorUID string `json:"mirrorUID,omitempty"`
+	// Received is the number of users whose aggregate view holds a copy.
+	Received int `json:"received,omitempty"`
+	// Withheld is the number of users for whom the dashboard was deliberately
+	// not delivered (an unresolvable ref, or no datasource covering the tenants
+	// it needs). Users who are simply outside the dashboard's audience are not
+	// counted here.
+	Withheld int `json:"withheld,omitempty"`
+	// Error is set when the dashboard could not be prepared at all this cycle
+	// (unparseable body, non-inline source, no resolvable UID), in which case
+	// existing copies are retained rather than deleted.
+	Error string `json:"error,omitempty"`
 }
 
 // AggregatedViewPhase is the lifecycle state of a single user's aggregated
@@ -486,7 +545,23 @@ type AggregatedViewStatus struct {
 	// unresolvable datasource ref or a library panel. Overflow is noted as
 	// "+N more (see logs)".
 	SharedWithheld []string `json:"sharedWithheld,omitempty"`
-	Error          string   `json:"error,omitempty"`
+	// GitOpsViewCount is the number of GitOps-defined view dashboard copies
+	// (m-g-) present in this user's aggregate view this cycle. Kept separate
+	// from DashboardCount, which retains its tenant-mirror-only meaning.
+	GitOpsViewCount int `json:"gitOpsViewCount,omitempty"`
+	// GitOpsViewWithheld lists (bounded to 5, sorted) opted-in dashboards NOT
+	// delivered to this user, as "<title-or-name>: <reason>" — e.g. an
+	// unresolvable datasource ref, or two or more required tenants with no union
+	// datasource to cover them. Overflow is noted as "+N more (see logs)".
+	GitOpsViewWithheld []string `json:"gitOpsViewWithheld,omitempty"`
+	// GitOpsViewScopes reports the EFFECTIVE tenant set behind each delivered
+	// copy, as "<title-or-name>: <tenant>|<tenant>". It exists because narrowing
+	// is otherwise invisible: a user holding three tenants who receives a
+	// dashboard whose datasource serves two gets a correct but narrower
+	// dashboard, and nothing else would tell them the third tenant's data is
+	// absent. Bounded and summarized like GitOpsViewWithheld.
+	GitOpsViewScopes []string `json:"gitOpsViewScopes,omitempty"`
+	Error            string   `json:"error,omitempty"`
 }
 
 // Grafana is the Schema for the Grafana Extensions API.

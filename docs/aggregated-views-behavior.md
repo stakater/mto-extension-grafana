@@ -63,6 +63,7 @@ Two origins of content, treated very differently by the operator.
 | | Tenant org | Aggregate-view org |
 |---|---|---|
 | GitOps / mirror (operator-owned) | drift reverted; orphan-deleted when CR gone | datasource edits reverted each cycle; dashboard edits overwritten on next source-change/restart; deletes re-pushed |
+| GitOps aggregate-view dashboard (`mto.grafana/aggregate-view`, UID `m-g-`) | **not present** — view-only; pre-existing tenant copies are removed, with a `GitOpsViewDashboardScopeChanged` event | pushed to every qualifying user in the folder named by `mto.grafana/aggregate-view-folder` (default `Platform Dashboards`); refs resolved per user (union at ≥2 in-scope tenants, that tenant's datasource at exactly 1, not delivered at 0); orphan-cleaned when the CR, the annotation, or the flag goes away |
 | ClickOps (user, no CR) | never deleted; survives restart; mirrored only if `mirrorManualDashboards` | never deleted (only mirror-prefixed content is reaped) |
 
 ---

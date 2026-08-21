@@ -47,6 +47,7 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	prev extv1alpha1.AggregatedViewStatus,
 	useMinTenantRole bool,
 	shared sharedReconcileInput,
+	viewInput gitOpsViewInput,
 ) *extv1alpha1.AggregatedViewStatus {
 	log := logf.FromContext(ctx).WithName("AggregatedViews").
 		WithValues("login", user.Login, "userID", user.ID)
@@ -148,6 +149,16 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		pushErrs = append(pushErrs, sharedErrs...)
 	}
 
+	// GitOps-defined view dashboards: resolved per user (union when they have two
+	// or more in-scope tenants for a datasource, their own tenant's mirror when
+	// they have one) and merged into the expected sets before cleanup runs.
+	var viewResult gitOpsViewPushResult
+	if viewInput.enabled {
+		viewResult = r.pushGitOpsViewDashboards(ctx, crKey, aggregatedOrgID, user.Login,
+			userTenants, viewInput, expectedDashUIDs, expectedFolderUIDs)
+		pushErrs = append(pushErrs, viewResult.errs...)
+	}
+
 	// Only prune orphans when every tenant feeding this user's expected set was
 	// read completely in phase 1. If any tenant's source read failed, the
 	// expected set may be missing still-valid mirrors, and deleting them is the
@@ -160,6 +171,14 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	inputsTrustworthy := allBundlesComplete(userTenants)
 	if !inputsTrustworthy {
 		log.Info("incomplete phase-1 tenant reads: self-healing only, skipping orphan deletion")
+	}
+	// A failed dashboard LISTING (not an individual dashboard's build error) means
+	// the view-template set may be missing still-valid entries, so their copies
+	// would look like orphans. An individual build error needs no global freeze:
+	// that template still marks its own UID expected.
+	if viewInput.enabled && !viewInput.listingOK {
+		inputsTrustworthy = false
+		log.Info("dashboard listing unavailable for GitOps view templates: skipping orphan deletion this pass")
 	}
 	// protectShared defers deletion of the m-s- class only: an unreadable author
 	// org must not wipe that author's copies from every recipient's view. Only
@@ -206,6 +225,11 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 		DashboardCount:  tenantDashboardCount,
 		DatasourceCount: len(expectedDSUIDs),
 		Error:           errMsg,
+	}
+	if viewInput.enabled {
+		next.GitOpsViewCount = viewResult.received
+		next.GitOpsViewWithheld = gitOpsViewStatusList(viewResult.withheld)
+		next.GitOpsViewScopes = gitOpsViewStatusList(viewResult.scopes)
 	}
 	if shared.enabled {
 		next.SharedDashboardCount = sharedReceived
@@ -624,6 +648,15 @@ func (r *AggregatedViewsReconciler) pushBundleDashboard(
 	// transient failure would poison the cache and silently skip retries.
 	if hashErr == nil {
 		r.dashHashCache[cacheKey] = hash
+	}
+	// Record the version Grafana assigned. Drift detection compares against it:
+	// Grafana bumps the version on every save, so a version we did not write means
+	// somebody edited the copy in the UI.
+	if payload.Version > 0 {
+		if r.dashVersionCache == nil {
+			r.dashVersionCache = map[string]int{}
+		}
+		r.dashVersionCache[cacheKey] = payload.Version
 	}
 	log.V(1).Info("dashboard pushed")
 	return nil

@@ -235,6 +235,12 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 		// below can skip them (CR wins on UID collision).
 		crBackedBaseUIDs := map[string]struct{}{}
 		for _, source := range dashboards {
+			// Aggregate-view dashboards are view-only: mirroring one per tenant as
+			// well would show the SAME dashboard twice in every view — once as
+			// m-<tenant>- and once as m-g-. Phase 1c owns them.
+			if gitOpsViewEnabled(cr) && isAggregateViewDashboard(source.GetAnnotations()) {
+				continue
+			}
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), tenant.Name) {
 				continue
 			}

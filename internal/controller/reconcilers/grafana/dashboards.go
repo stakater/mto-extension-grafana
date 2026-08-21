@@ -12,8 +12,10 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/spyzhov/ajson"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -56,6 +58,21 @@ type DashboardsReconciler struct {
 	apiReader client.Reader
 	apiClient api.Client
 
+	// recorder emits Kubernetes events against the Grafana CR (nil-safe). Used to
+	// announce the one destructive transition this reconciler can perform without
+	// the user asking for it: removing a dashboard from tenant orgs because it was
+	// opted into aggregate views.
+	recorder record.EventRecorder
+
+	// scopeAnnounced latches the aggregate-view scope notice per "<crKey>/<crName>"
+	// so it fires once per transition, not once per reconcile.
+	scopeAnnounced map[string]struct{}
+
+	// viewScopePurged latches, per "<crKey>/<orgID>/<baseUID>", that an
+	// aggregate-view dashboard's tenant-org copy has been dealt with, so the
+	// targeted purge costs one read per transition rather than one per reconcile.
+	viewScopePurged map[string]struct{}
+
 	// hashCache stores SHA256 hashes of the last successfully pushed
 	// dashboard request, keyed by "namespace/name:orgID:dashboardUID".
 	// Persists across reconcile cycles to skip unnecessary Grafana API
@@ -66,9 +83,12 @@ type DashboardsReconciler struct {
 
 func NewDashboardsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &DashboardsReconciler{
-		client:    deps.Client,
-		apiReader: deps.APIReader,
-		hashCache: map[string]string{},
+		client:          deps.Client,
+		apiReader:       deps.APIReader,
+		recorder:        deps.Recorder,
+		hashCache:       map[string]string{},
+		scopeAnnounced:  map[string]struct{}{},
+		viewScopePurged: map[string]struct{}{},
 	}
 }
 
@@ -116,6 +136,11 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 
 	skippedCRs := detectDuplicateDashboards(ctx, dashboards, vars)
 
+	// Announced at decision time, not at deletion time: a tenant-org copy can be
+	// removed by more than one cleanup path, and hooking only one left the
+	// transition silent.
+	r.announceAggregateViewScope(ctx, cr, dashboards)
+
 	permissions := api.GrafanaPermissionRequest{
 		Items: []*api.GrafanaPermission{
 			{
@@ -134,9 +159,13 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	// Build protection set from ALL eligible CRs (regardless of sync status)
 	// so orphan cleanup won't delete tenant dashboards whose base CR exists
 	// but is temporarily unhealthy (DashboardSynchronized != True).
-	protectedUIDs, protectedErr := r.buildProtectedUIDs(ctx, cr, vars)
+	protectedUIDs, viewBoundUIDs, protectedErr := r.buildProtectedUIDs(ctx, cr, vars)
 	if protectedErr != nil {
 		log.Error(protectedErr, "skipping orphan cleanup to avoid mass deletion")
+	}
+
+	if protectedErr == nil {
+		r.purgeViewBoundTenantCopies(ctx, cr, vars, viewBoundUIDs)
 	}
 
 	foldersByOrg := make(map[int64]map[string]struct{})
@@ -184,7 +213,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 
 	mergeManagedFolderUIDs(cr, foldersByOrg)
 	if protectedErr == nil {
-		r.runOrphanCleanup(ctx, cr, vars, foldersByOrg, protectedUIDs)
+		r.runOrphanCleanup(ctx, cr, vars, foldersByOrg, protectedUIDs, viewBoundUIDs)
 	}
 
 	r.cleanupHashCache(crKey, expectedUIDs)
@@ -204,6 +233,14 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 	for _, source := range dashboards {
 		if _, skipped := skippedCRs[source.Name]; skipped {
 			log.Info("skipping duplicate dashboard", "resource", source.Name, "tenant", org.Name)
+			continue
+		}
+		if gitOpsViewEnabled(cr) && isAggregateViewDashboard(source.GetAnnotations()) {
+			// Opted into aggregate views: AggregatedViewsReconciler owns it, and it
+			// is view-ONLY. Gated on the feature flag so that with the flag off an
+			// annotated dashboard keeps behaving exactly as it does today.
+			log.V(1).Info("skipping dashboard: opted into aggregate views (view-only)",
+				"resource", source.Name, "tenant", org.Name)
 			continue
 		}
 		if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
@@ -309,6 +346,114 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 	return errs
 }
 
+// purgeViewBoundTenantCopies deletes the tenant-org copy of each aggregate-view
+// dashboard, addressed directly by UID. The orphan sweep cannot do it: that sweep
+// searches only folders still managed this cycle, so excluding the last managed
+// dashboard from an org hides its stale copy entirely.
+//
+// Deletes only dashboards carrying the operator's managed tag, so a hand-made
+// dashboard sharing the UID is never touched. Latched per (org, UID), so the cost
+// is one read per transition rather than one per reconcile.
+func (r *DashboardsReconciler) purgeViewBoundTenantCopies(
+	ctx context.Context,
+	cr *extv1alpha1.Grafana,
+	vars *extv1alpha1.OperatorReconcileVars,
+	viewBoundUIDs map[string]string,
+) {
+	if len(viewBoundUIDs) == 0 {
+		return
+	}
+	log := logf.FromContext(ctx).WithName("Dashboards.viewScopePurge")
+	if r.viewScopePurged == nil {
+		r.viewScopePurged = map[string]struct{}{}
+	}
+	crKey := cr.Namespace + "/" + cr.Name
+	for _, org := range vars.Organisations {
+		if org == nil || org.OrgID64 <= 0 || org.Status == extv1alpha1.TenantOrgStatusAggregated {
+			continue
+		}
+		for uid, crName := range viewBoundUIDs {
+			key := fmt.Sprintf("%s/%d/%s", crKey, org.OrgID64, uid)
+			if _, done := r.viewScopePurged[key]; done {
+				continue
+			}
+			existing, err := r.apiClient.GetDashboardInOrg(ctx, org.OrgID64, uid)
+			if err != nil {
+				if api.IsNotFoundErr(err) {
+					r.viewScopePurged[key] = struct{}{} // nothing there; stop looking
+					continue
+				}
+				log.Error(err, "could not check for a tenant-org copy of an aggregate-view dashboard; retrying next cycle",
+					"resource", crName, "tenant", org.Name)
+				continue
+			}
+			if existing == nil || !detailHasManagedTag(existing) {
+				log.Info("leaving a tenant-org dashboard alone: it is not operator-managed",
+					"resource", crName, "tenant", org.Name, "uid", uid)
+				r.viewScopePurged[key] = struct{}{}
+				continue
+			}
+			if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, uid); err != nil && !api.IsNotFoundErr(err) {
+				log.Error(err, "failed to remove the tenant-org copy of an aggregate-view dashboard; retrying next cycle",
+					"resource", crName, "tenant", org.Name)
+				continue
+			}
+			log.Info("removed the tenant-org copy of an aggregate-view dashboard (view-only scope)",
+				"resource", crName, "tenant", org.Name, "uid", uid)
+			r.viewScopePurged[key] = struct{}{}
+		}
+	}
+}
+
+// announceAggregateViewScope emits one latched Warning per opted-in dashboard.
+// Latched per (CR, dashboard) so it fires on the transition rather than every
+// reconcile; un-annotating clears the latch so a re-annotation re-announces.
+func (r *DashboardsReconciler) announceAggregateViewScope(ctx context.Context, cr *extv1alpha1.Grafana, dashboards []*grafanav1beta1.GrafanaDashboard) {
+	if !gitOpsViewEnabled(cr) {
+		return
+	}
+	log := logf.FromContext(ctx).WithName("Dashboards")
+	if r.scopeAnnounced == nil {
+		r.scopeAnnounced = map[string]struct{}{}
+	}
+	crKey := cr.Namespace + "/" + cr.Name
+	for _, source := range dashboards {
+		if source == nil {
+			continue
+		}
+		key := crKey + "/" + source.Name
+		if !isAggregateViewDashboard(source.GetAnnotations()) {
+			// Present and explicitly NOT opted in: forget the announcement so
+			// re-annotating announces again. Absence is NOT un-annotation — a CR that
+			// transiently drops out of the listing would re-announce on every flap.
+			delete(r.scopeAnnounced, key)
+			// Forget the purge too, so re-annotating removes the copies the tenant
+			// path has just recreated.
+			if uid := extractDashboardUID(source); uid != "" {
+				prefix := crKey + "/"
+				suffix := "/" + uid
+				for k := range r.viewScopePurged {
+					if strings.HasPrefix(k, prefix) && strings.HasSuffix(k, suffix) {
+						delete(r.viewScopePurged, k)
+					}
+				}
+			}
+			continue
+		}
+		if _, done := r.scopeAnnounced[key]; done {
+			continue
+		}
+		r.scopeAnnounced[key] = struct{}{}
+		log.Info("dashboard is aggregate-view scoped; not synced to tenant orgs, and any copy there is removed",
+			"resource", source.Name)
+		if r.recorder != nil {
+			r.recorder.Eventf(cr, corev1.EventTypeWarning, "GitOpsViewDashboardScopeChanged",
+				"dashboard %q is annotated for aggregate views (view-only): it is no longer synced to tenant orgs, and any copy already there is removed",
+				source.Name)
+		}
+	}
+}
+
 func (r *DashboardsReconciler) getSynchronizedDashboards(ctx context.Context, cr *extv1alpha1.Grafana) ([]*grafanav1beta1.GrafanaDashboard, error) {
 	log := logf.FromContext(ctx).WithName("getSynchronizedDashboards")
 	var err error
@@ -404,14 +549,19 @@ func (r *DashboardsReconciler) getEligibleDashboards(ctx context.Context, cr *ex
 // buildProtectedUIDs returns a per-org set of dashboard UIDs that must not be
 // deleted during orphan cleanup.  It considers ALL eligible CRs (regardless of
 // sync status) so that temporarily-unhealthy CRs keep their tenant dashboards.
-func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) (map[int64]map[string]struct{}, error) {
+func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) (map[int64]map[string]struct{}, map[string]string, error) {
 	log := logf.FromContext(ctx).WithName("buildProtectedUIDs")
 
 	eligibleDash, eligibleErr := r.getEligibleDashboards(ctx, cr)
 	if eligibleErr != nil {
-		return nil, fmt.Errorf("failed to list eligible dashboards for orphan protection: %w", eligibleErr)
+		return nil, nil, fmt.Errorf("failed to list eligible dashboards for orphan protection: %w", eligibleErr)
 	}
 
+	// viewBoundUIDs maps a base dashboard UID to the CR name of an aggregate-view
+	// dashboard. Those CRs are deliberately NOT protected in tenant orgs — being
+	// view-only, their tenant-org copies must go — but the removal is announced
+	// rather than silent, so a retrofit does not look like data loss.
+	viewBoundUIDs := map[string]string{}
 	protectedUIDs := make(map[int64]map[string]struct{})
 	for _, org := range vars.Organisations {
 		if org == nil || org.OrgID64 <= 0 {
@@ -419,16 +569,23 @@ func (r *DashboardsReconciler) buildProtectedUIDs(ctx context.Context, cr *extv1
 		}
 		protectedUIDs[org.OrgID64] = make(map[string]struct{})
 		for _, source := range eligibleDash {
+			uid := extractDashboardUID(source)
+			if gitOpsViewEnabled(cr) && isAggregateViewDashboard(source.GetAnnotations()) {
+				if uid != "" {
+					viewBoundUIDs[uid] = source.Name
+				}
+				continue
+			}
 			if !shouldSyncForTenant(cr, source.GetAnnotations(), org.Name) {
 				continue
 			}
-			if uid := extractDashboardUID(source); uid != "" {
+			if uid != "" {
 				protectedUIDs[org.OrgID64][uid] = struct{}{}
 			}
 		}
 	}
-	log.V(1).Info("built dashboard orphan protection set", "orgCount", len(protectedUIDs))
-	return protectedUIDs, nil
+	log.V(1).Info("built dashboard orphan protection set", "orgCount", len(protectedUIDs), "viewBound", len(viewBoundUIDs))
+	return protectedUIDs, viewBoundUIDs, nil
 }
 
 // ensureFolderInOrg checks whether the given folder exists in the Grafana org
@@ -915,7 +1072,7 @@ func detectDuplicateDashboards(ctx context.Context, dashboards []*grafanav1beta1
 
 // runOrphanCleanup builds the expected-folder set, runs dashboard orphan
 // cleanup, then runs folder orphan cleanup.
-func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, foldersByOrg map[int64]map[string]struct{}, protectedUIDs map[int64]map[string]struct{}) {
+func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, foldersByOrg map[int64]map[string]struct{}, protectedUIDs map[int64]map[string]struct{}, viewBoundUIDs map[string]string) {
 	log := logf.FromContext(ctx).WithName("Dashboards")
 
 	// Aggregate-view orgs are owned by AggregatedViewsReconciler; skip them here
@@ -974,7 +1131,7 @@ func (r *DashboardsReconciler) runOrphanCleanup(ctx context.Context, cr *extv1al
 		skipFolderCleanup = true
 	}
 
-	r.cleanupOrphanDashboards(ctx, tenantOrgs, cleanupFolders, protectedUIDs)
+	r.cleanupOrphanDashboards(ctx, tenantOrgs, cleanupFolders, protectedUIDs, viewBoundUIDs)
 
 	if !skipFolderCleanup {
 		r.cleanupOrphanFolders(ctx, cr, tenantOrgs, cleanupFolders, protectedFolders)
@@ -1030,6 +1187,21 @@ func addManagedTag(root *ajson.Node) error {
 // hasManagedTag reports whether a search hit carries the operator's managed tag,
 // i.e. whether the operator created the dashboard. Untagged hits are user
 // ClickOps content and must never be orphan-deleted.
+// detailHasManagedTag is hasManagedTag for a fetched dashboard rather than a
+// search hit. Both must agree on what "ours" means, or the purge could delete a
+// user's own dashboard.
+func detailHasManagedTag(d *api.GrafanaDashboard) bool {
+	if d == nil {
+		return false
+	}
+	for _, t := range d.Dashboard.Tags {
+		if t == managedDashboardTag {
+			return true
+		}
+	}
+	return false
+}
+
 func hasManagedTag(hit *api.GrafanaSearchResult) bool {
 	if hit == nil {
 		return false
@@ -1046,7 +1218,7 @@ func hasManagedTag(hit *api.GrafanaSearchResult) bool {
 // that no longer correspond to any protected GrafanaDashboard CR. Only
 // operator-created dashboards (carrying managedDashboardTag) are eligible for
 // deletion; untagged ClickOps content is always preserved.
-func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs []*extv1alpha1.TenantOrg, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}) {
+func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs []*extv1alpha1.TenantOrg, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}, viewBoundUIDs map[string]string) {
 	log := logf.FromContext(ctx).WithName("cleanupOrphanDashboards")
 
 	var deleted, failed int
@@ -1109,6 +1281,14 @@ func (r *DashboardsReconciler) cleanupOrphanDashboards(ctx context.Context, orgs
 			// until the user deletes it themselves.
 			if !hasManagedTag(hit) {
 				continue
+			}
+			if crName, viewBound := viewBoundUIDs[hit.UID]; viewBound {
+				// The user-facing announcement is made once per dashboard at decision
+				// time (announceAggregateViewScope); this is the audit trail for the
+				// specific org, and it must NOT re-event or the same transition is
+				// reported twice — and only for whichever cleanup path happens to run.
+				orgLog.Info("removing dashboard from tenant org: it is now an aggregate-view (view-only) dashboard",
+					"resource", crName, "uid", hit.UID)
 			}
 			orgLog.Info("deleting orphaned dashboard", "uid", hit.UID, "title", hit.Title, "folderUID", hit.FolderUID)
 			if _, err := r.apiClient.DeleteDashboardInOrg(ctx, org.OrgID64, hit.UID); err != nil {

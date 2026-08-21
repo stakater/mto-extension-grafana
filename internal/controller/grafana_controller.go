@@ -390,6 +390,26 @@ func (r *GrafanaReconciler) applyBurstWindow(
 // conditions onto it, and updates /status with retry on conflict. This avoids
 // failures when the CR's resourceVersion changes during the reconcile cycle
 // (e.g., OperatorConfig spec defaults, external annotation patches).
+// aggregateViewAnnotationsChanged reports whether either aggregate-view
+// annotation's VALUE differs between two versions of an object. Comparing values
+// rather than presence means a rewrite to the same value is correctly treated as
+// no change.
+func aggregateViewAnnotationsChanged(oldObj, newObj client.Object) bool {
+	if oldObj == nil || newObj == nil {
+		return false
+	}
+	oldAnn, newAnn := oldObj.GetAnnotations(), newObj.GetAnnotations()
+	for _, key := range []string{
+		reconcilers_grafana.AggregateViewAnnotationKey,
+		reconcilers_grafana.AggregateViewFolderAnnotationKey,
+	} {
+		if oldAnn[key] != newAnn[key] {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types.NamespacedName, desired *extv1alpha1.Grafana) error {
 	log := logf.FromContext(ctx).WithName("updateStatusWithRetry")
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -405,6 +425,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.ManagedFolderUIDs = desired.Status.ManagedFolderUIDs
 		latest.Status.AggregatedViews = desired.Status.AggregatedViews
 		latest.Status.StrayMirrorTenantOrgs = desired.Status.StrayMirrorTenantOrgs
+		latest.Status.GitOpsViewDashboards = desired.Status.GitOpsViewDashboards
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err
@@ -578,7 +599,18 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	dsPred := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return true },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+				return true
+			}
+			// Annotations do NOT bump metadata.generation, so opting a dashboard
+			// into (or out of) aggregate views is invisible to the generation
+			// check above and would only be noticed at the next resync.
+			//
+			// Deliberately narrower than predicate.AnnotationChangedPredicate: only
+			// the values of THIS feature's own annotations are compared. ArgoCD
+			// rewrites tracking and last-applied annotations on every sync, and a
+			// blanket annotation predicate would enqueue on all of that churn.
+			return aggregateViewAnnotationsChanged(e.ObjectOld, e.ObjectNew)
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}

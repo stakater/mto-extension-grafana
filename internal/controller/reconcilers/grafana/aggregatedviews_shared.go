@@ -309,13 +309,16 @@ func (r *AggregatedViewsReconciler) buildSharedItem(
 // can tell a managed copy (and its author) from their own work.
 const sharedDashboardTag = "mto-shared"
 
-// ensureSharedTag appends the mto-shared tag to the dashboard's tags array,
-// creating the array when absent. Idempotent (the tag is not duplicated), so
-// the payload — and therefore the push hash — is stable across cycles.
-func ensureSharedTag(root *ajson.Node) error {
+// ensureSharedTag marks a copy as propagated from another user's view.
+func ensureSharedTag(root *ajson.Node) error { return ensureDashboardTag(root, sharedDashboardTag) }
+
+// ensureDashboardTag appends tag to the dashboard's tags array, creating the
+// array when absent. Idempotent (the tag is not duplicated), so the payload —
+// and therefore the push hash — is stable across cycles.
+func ensureDashboardTag(root *ajson.Node, tag string) error {
 	if !root.HasKey("tags") {
 		return root.AppendObject("tags", ajson.ArrayNode("", []*ajson.Node{
-			ajson.StringNode("", sharedDashboardTag),
+			ajson.StringNode("", tag),
 		}))
 	}
 	tags, err := root.GetKey("tags")
@@ -331,12 +334,12 @@ func ensureSharedTag(root *ajson.Node) error {
 			return fmt.Errorf("getting tag %d: %w", i, err)
 		}
 		if t.Type() == ajson.String {
-			if v, err := t.GetString(); err == nil && v == sharedDashboardTag {
+			if v, err := t.GetString(); err == nil && v == tag {
 				return nil
 			}
 		}
 	}
-	return tags.AppendArray(ajson.StringNode("", sharedDashboardTag))
+	return tags.AppendArray(ajson.StringNode("", tag))
 }
 
 // sharedItemQualifies reports whether one recipient should receive one shared

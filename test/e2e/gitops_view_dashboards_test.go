@@ -265,6 +265,19 @@ var _ = Describe("GitOpsViewDashboards — aggregate-view dashboards as code",
 				_, _ = k8sCli.Delete("tenant", tenantA).Do()
 				_, _ = k8sCli.Delete("tenant", tenantB).Do()
 
+				// Wait for the orgs to actually go before handing the cluster on.
+				// Deleting a Tenant only starts the reap, and a spec that follows
+				// this one may assert on the whole instance — sso_settings_test
+				// requires orgMapping to be EMPTY once its own tenant is gone, which
+				// a lingering org here breaks.
+				By("waiting for both tenant orgs to be reaped")
+				Eventually(func(g Gomega) {
+					for _, t := range []string{tenantA, tenantB} {
+						_, ok := findOrgID(t)
+						g.Expect(ok).To(BeFalse(), "tenant org %q must be gone", t)
+					}
+				}).WithTimeout(3 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
 				By("reverting extension to base manifest")
 				applyManifest(baseExtFile)
 

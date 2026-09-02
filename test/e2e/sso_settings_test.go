@@ -808,13 +808,21 @@ var _ = Describe("SSO orgMapping cleanup on tenant deletion", Ordered, Label("e2
 		_, ssoErr := api.GetSsoSettings(ctx, "generic_oauth")
 		skipIfSSONotAvailable(ssoErr)
 
-		By("ensuring clean state: removing any leftover tenant")
-		_, _ = k8sCli.Delete("tenant", cleanupTenantName).Do()
+		// This spec asserts orgMapping is EMPTY once its own tenant is gone, so the
+		// clean-state guard has to cover every fixture tenant the suite shares —
+		// not just this one. A leftover tenant-b org from an earlier spec put its
+		// roles in orgMapping and failed the assertion.
+		By("ensuring clean state: removing any leftover fixture tenants")
+		for _, t := range []string{cleanupTenantName, "tenant-b"} {
+			_, _ = k8sCli.Delete("tenant", t).Do()
+		}
 		Eventually(func(g Gomega) {
-			ok, _, err := orgByName(ctx, cleanupTenantName)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(ok).To(BeFalse(), "org %q should not exist before test", cleanupTenantName)
-		}).WithTimeout(60 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+			for _, t := range []string{cleanupTenantName, "tenant-b"} {
+				ok, _, err := orgByName(ctx, t)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(ok).To(BeFalse(), "org %q should not exist before test", t)
+			}
+		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
 
 		By("applying inline SSO Grafana Extension")
 		applyManifest(inlineExtFile)

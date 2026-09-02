@@ -201,6 +201,16 @@ var _ = Describe("UnionTraceDatasource — cross-tenant Tempo DS in aggregated v
 				_, _ = k8sCli.Delete("tenant", tenantA).Do()
 				_, _ = k8sCli.Delete("tenant", tenantB).Do()
 
+				// Deleting a Tenant only starts the reap; a spec that follows may
+				// assert on the whole instance, so wait for the orgs to be gone.
+				By("waiting for both tenant orgs to be reaped")
+				Eventually(func(g Gomega) {
+					for _, t := range []string{tenantA, tenantB} {
+						_, ok := findOrgID(t)
+						g.Expect(ok).To(BeFalse(), "tenant org %q must be gone", t)
+					}
+				}).WithTimeout(3 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
 				By("reverting extension to base manifest")
 				applyManifest(baseExtFile)
 

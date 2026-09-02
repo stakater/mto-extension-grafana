@@ -40,6 +40,10 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, cr *extv1alpha
 		return metav1.ConditionFalse, err
 	}
 
+	// Persists the defaults applied above, but rewrites the WHOLE spec from the
+	// in-memory struct — so any bool tagged `omitempty` loses an explicit false
+	// within a second of the user setting it. GitOpsViewDashboards therefore has
+	// no omitempty; the other bools in that struct still do.
 	err = r.client.Update(ctx, cr)
 	if err != nil {
 		if apierrors.IsConflict(err) {

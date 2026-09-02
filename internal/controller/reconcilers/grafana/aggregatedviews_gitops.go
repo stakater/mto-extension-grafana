@@ -53,6 +53,55 @@ const minSafeRefreshInterval = 30 * time.Second
 // so a pathological set of dashboards can't bloat the CR status.
 const gitOpsViewWithheldStatusLimit = 5
 
+// buildRefAliases maps every UID a datasource can legitimately appear under back
+// to its BASE UID, so an author need not know which form to write: the base from
+// the GrafanaDatasource, the tenant-scoped form from a tenant org, or the
+// operator-derived mirror UID that Grafana's own "export JSON" writes.
+func buildRefAliases(baseUIDs []string, tenants []*extv1alpha1.TenantOrg) map[string]string {
+	out := make(map[string]string, len(baseUIDs)*(len(tenants)*3+2))
+	// Exact base UIDs first, and they are never overwritten below. A datasource
+	// legitimately named "tempo-a" must keep resolving to itself even though
+	// "tempo" + tenant "a" derives the same string — otherwise the winner depends
+	// on map iteration order, which is random.
+	for _, base := range baseUIDs {
+		out[base] = base
+	}
+	claimed := map[string]string{} // alias -> the single base that may own it
+	ambiguous := map[string]struct{}{}
+	claim := func(alias, base string) {
+		if alias == "" || alias == base {
+			return
+		}
+		if _, isBase := out[alias]; isBase {
+			return // an exact base UID always wins
+		}
+		if prev, seen := claimed[alias]; seen && prev != base {
+			// Two datasources derive the same alias: refuse to guess between them.
+			ambiguous[alias] = struct{}{}
+			return
+		}
+		claimed[alias] = base
+	}
+	for _, base := range baseUIDs {
+		claim(deriveUnionMirrorUID(base), base)
+		for _, t := range tenants {
+			if t == nil || t.Name == "" {
+				continue
+			}
+			claim(deriveTenantDatasourceUID(base, t.Name), base)
+			claim(base+"-"+t.Name, base)
+			claim(deriveMirrorUID(t.Name, base), base)
+		}
+	}
+	for alias, base := range claimed {
+		if _, bad := ambiguous[alias]; bad {
+			continue
+		}
+		out[alias] = base
+	}
+	return out
+}
+
 // gitOpsViewEnabled reports whether GitOps aggregate-view dashboards are turned
 // on. Every behavior change this feature makes OUTSIDE its own code path — the
 // tenant-org push exclusion, the tenant-mirror exclusion, the orphan-protection
@@ -84,6 +133,11 @@ type viewRefPlan struct {
 // aggregate-view orgs. Everything recipient-INDEPENDENT is resolved here; the
 // per-user step only picks a concrete UID per ref and renders.
 type viewDashboardTemplate struct {
+	// source is the GrafanaDashboard this came from. Kept so problems are reported
+	// as events on the object the author owns and will `kubectl describe`, not only
+	// on the Grafana CR in the operator's namespace.
+	source *grafanav1beta1.GrafanaDashboard
+
 	crName    string
 	baseUID   string
 	mirrorUID string
@@ -94,13 +148,20 @@ type viewDashboardTemplate struct {
 
 	// body is the normalized dashboard JSON: id/status stripped, legacy alert
 	// blocks removed, ownership tag applied, uid set to mirrorUID. Datasource
-	// refs are still the authored BASE UIDs — they are rewritten per resolved
-	// UID set at render time.
+	// refs are left EXACTLY as the author wrote them — base UID, tenant-scoped,
+	// mirror UID, or ${DS_…} export placeholder — and are rewritten per resolved
+	// UID set at render time. refLiterals is what makes that possible.
 	body []byte
 
 	// refPlans is keyed by base datasource UID, one entry per distinct
 	// referenced datasource.
 	refPlans map[string]*viewRefPlan
+
+	// refLiterals maps each ref as WRITTEN ("tempo-pe", "m-u-<hash>-tempo",
+	// "${DS_TEMPO}") to the base UID it normalized to. The renderer matches
+	// literals, so without this a normalized ref would resolve for the eligibility
+	// decision and then reach every reader unrewritten.
+	refLiterals map[string]string
 
 	// allowedTenants is the dashboard's own audience, from shouldSyncForTenant.
 	// A user with no tenant in this set is not an audience member and is skipped
@@ -162,12 +223,22 @@ func (r *AggregatedViewsReconciler) buildGitOpsViewTemplates(
 	// through shouldSyncForTenant. Presence in this map is also the "is this a
 	// known synchronized datasource" test the ref planner needs.
 	dsAllowed := make(map[string]map[string]struct{}, len(datasources))
+	// dsTypes lets an "export for sharing externally" dashboard be repaired: that
+	// export replaces each datasource with a ${DS_X} input carrying only a plugin
+	// type, so the type is all we have to resolve it back to a real datasource.
+	dsTypes := make(map[string]string, len(datasources))
 	for _, ds := range datasources {
 		if ds != nil && ds.Spec.Datasource != nil && ds.Spec.Datasource.UID != "" {
 			dsAllowed[ds.Spec.Datasource.UID] = allowedTenantSet(cr, ds.GetAnnotations(), tenants)
+			dsTypes[ds.Spec.Datasource.UID] = ds.Spec.Datasource.Type
 		}
 	}
 	unionByBaseUID := unionTemplatesByBaseUID(dsAllowed, unionTemplates)
+	bases := make([]string, 0, len(dsAllowed))
+	for b := range dsAllowed {
+		bases = append(bases, b)
+	}
+	refAliases := buildRefAliases(bases, tenants)
 
 	// Renderable CRs come from the synchronized listing; the eligible listing
 	// only contributes UID protection for CRs we cannot render this cycle.
@@ -194,6 +265,7 @@ func (r *AggregatedViewsReconciler) buildGitOpsViewTemplates(
 			// content the Grafana Operator has not accepted.
 			if uid := extractDashboardUID(source); uid != "" {
 				out = append(out, &viewDashboardTemplate{
+					source:    source,
 					crName:    source.Name,
 					baseUID:   uid,
 					mirrorUID: deriveGitOpsViewUID(uid),
@@ -202,7 +274,7 @@ func (r *AggregatedViewsReconciler) buildGitOpsViewTemplates(
 			}
 			continue
 		}
-		out = append(out, r.buildGitOpsViewTemplate(ctx, cr, crKey, source, tenants, dsAllowed, unionByBaseUID))
+		out = append(out, r.buildGitOpsViewTemplate(ctx, cr, crKey, source, tenants, dsAllowed, dsTypes, unionByBaseUID, refAliases))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].crName < out[j].crName })
 	log.V(1).Info("aggregate-view dashboard templates built", "count", len(out))
@@ -285,6 +357,7 @@ func (r *AggregatedViewsReconciler) runGitOpsViewPhase(
 
 	templates := r.buildGitOpsViewTemplates(ctx, cr, crKey, tenantOrgs, datasources,
 		synchronized, eligible, gitOpsViewDuplicateLosers(ctx, eligible), unionTemplates)
+	r.pruneGitOpsViewLatch(crKey, templates)
 	for _, t := range templates {
 		switch {
 		case errors.Is(t.buildErr, errDashboardNotSynchronized):
@@ -296,19 +369,20 @@ func (r *AggregatedViewsReconciler) runGitOpsViewPhase(
 		case t.buildErr != nil:
 			log.Error(t.buildErr, "aggregate-view dashboard could not be prepared; existing copies retained",
 				"resource", t.crName)
-			r.reportGitOpsViewEvent(cr, crKey, t.crName, "GitOpsViewDashboardInvalid",
-				fmt.Sprintf("dashboard %q: %v", t.crName, t.buildErr))
+			r.reportGitOpsViewEvent(cr, t, crKey, "GitOpsViewDashboardInvalid",
+				fmt.Sprintf("not delivered to aggregate views: %v", t.buildErr))
 		case t.withheldReason != "":
 			// V(1): a standing condition, re-evaluated every ~10s. The latched event
 			// below carries the signal and the CR status carries the detail; logging
 			// it at INFO every cycle buried real activity during smoke testing.
 			log.V(1).Info("aggregate-view dashboard withheld from every user",
 				"resource", t.crName, "reason", t.withheldReason)
-			r.reportGitOpsViewEvent(cr, crKey, t.crName, "GitOpsViewDashboardInvalid",
-				fmt.Sprintf("dashboard %q withheld: %s", t.crName, t.withheldReason))
+			r.reportGitOpsViewEvent(cr, t, crKey, "GitOpsViewDashboardInvalid",
+				fmt.Sprintf("not delivered to aggregate views: %s", t.withheldReason))
 		default:
 			// Healthy again: forget the last problem so a recurrence re-reports.
 			r.clearGitOpsViewEvent(crKey, t.crName, "GitOpsViewDashboardInvalid")
+			r.clearGitOpsViewEvent(crKey, t.crName, "GitOpsViewDashboardNoRecipients")
 		}
 	}
 	return templates, true
@@ -322,21 +396,86 @@ func gitOpsViewReportKey(crKey, crName, reason string) string {
 	return crKey + "/" + crName + "/" + reason
 }
 
+// pruneGitOpsViewLatch drops latched-event bookkeeping for dashboards this CR no
+// longer has, so the map cannot grow for the operator's lifetime. Runs only
+// after a SUCCESSFUL listing: the lister is authoritative, unlike Grafana's
+// search index, which lags and must never be used to forget state.
+func (r *AggregatedViewsReconciler) pruneGitOpsViewLatch(crKey string, templates []*viewDashboardTemplate) {
+	live := make(map[string]struct{}, len(templates))
+	for _, t := range templates {
+		if t != nil {
+			live[t.crName] = struct{}{}
+		}
+	}
+	prefix := crKey + "/"
+	for k := range r.gitOpsViewReported {
+		rest, ok := strings.CutPrefix(k, prefix)
+		if !ok {
+			continue
+		}
+		// crName may itself contain "/" — the reason is the final segment.
+		idx := strings.LastIndex(rest, "/")
+		if idx < 0 {
+			continue
+		}
+		if _, alive := live[rest[:idx]]; !alive {
+			delete(r.gitOpsViewReported, k)
+		}
+	}
+}
+
 // reportGitOpsViewEvent emits a Warning only when this (dashboard, reason)
 // message is new or changed. Every condition here is a standing property of a
 // dashboard, so an unlatched event would post every reconcile and drown the CR's
 // event list.
-func (r *AggregatedViewsReconciler) reportGitOpsViewEvent(cr *extv1alpha1.Grafana, crKey, crName, reason, message string) {
+func (r *AggregatedViewsReconciler) reportGitOpsViewEvent(cr *extv1alpha1.Grafana, t *viewDashboardTemplate, crKey, reason, message string) {
 	if r.gitOpsViewReported == nil {
 		r.gitOpsViewReported = map[string]string{}
 	}
-	key := gitOpsViewReportKey(crKey, crName, reason)
+	key := gitOpsViewReportKey(crKey, t.crName, reason)
 	if r.gitOpsViewReported[key] == message {
 		return
 	}
 	r.gitOpsViewReported[key] = message
-	if r.recorder != nil && cr != nil {
-		r.recorder.Event(cr, corev1.EventTypeWarning, reason, message)
+	if r.recorder == nil {
+		return
+	}
+	// The GrafanaDashboard first: that is the object whose author has to act, and
+	// the one they will describe when nothing appears. The Grafana CR gets the same
+	// message so an operator still sees every dashboard's state in one place.
+	if t.source != nil {
+		r.recorder.Event(t.source, corev1.EventTypeWarning, reason, message)
+	}
+	if cr != nil {
+		r.recorder.Event(cr, corev1.EventTypeWarning, reason,
+			fmt.Sprintf("dashboard %q: %s", t.crName, message))
+	}
+}
+
+// reportGitOpsViewRecipients warns, on the dashboard itself, when a valid
+// dashboard reached nobody. Without it the author sees no error and no dashboard,
+// which is the hardest possible state to debug.
+func (r *AggregatedViewsReconciler) reportGitOpsViewRecipients(cr *extv1alpha1.Grafana, crKey string, templates []*viewDashboardTemplate, report *gitOpsViewReport) {
+	if report == nil {
+		return
+	}
+	for _, t := range templates {
+		if t == nil || !t.deliverable() {
+			continue
+		}
+		row, ok := report.rows[t.crName]
+		if !ok || row == nil {
+			continue
+		}
+		if row.Received > 0 {
+			r.clearGitOpsViewEvent(crKey, t.crName, "GitOpsViewDashboardNoRecipients")
+			continue
+		}
+		msg := "not delivered to any aggregate view: no user's tenants cover the datasources this dashboard queries"
+		if row.Withheld > 0 {
+			msg = fmt.Sprintf("not delivered to any aggregate view: withheld for %d user(s); see status.aggregatedViews[].gitOpsViewWithheld on Grafana CR %s", row.Withheld, crKey)
+		}
+		r.reportGitOpsViewEvent(cr, t, crKey, "GitOpsViewDashboardNoRecipients", msg)
 	}
 }
 
@@ -381,17 +520,21 @@ func (r *AggregatedViewsReconciler) buildGitOpsViewTemplate(
 	source *grafanav1beta1.GrafanaDashboard,
 	tenants []*extv1alpha1.TenantOrg,
 	dsAllowed map[string]map[string]struct{},
+	dsTypes map[string]string,
 	unionByBaseUID map[string]*unionTraceTemplate,
+	refAliases map[string]string,
 ) *viewDashboardTemplate {
 	log := logf.FromContext(ctx).WithName("AggregatedViews.gitopsView").WithValues("resource", source.Name)
 
 	baseUID := extractDashboardUID(source)
 	t := &viewDashboardTemplate{
+		source:         source,
 		crName:         source.Name,
 		baseUID:        baseUID,
 		folderTitle:    gitOpsViewFolderTitle(source.GetAnnotations()),
 		allowedTenants: allowedTenantSet(cr, source.GetAnnotations(), tenants),
 		refPlans:       map[string]*viewRefPlan{},
+		refLiterals:    map[string]string{},
 	}
 	t.folderUID = deriveGitOpsViewFolderUID(t.folderTitle)
 
@@ -406,26 +549,34 @@ func (r *AggregatedViewsReconciler) buildGitOpsViewTemplate(
 	// has no inline body, so extractDashboardUID finds no uid either — reporting
 	// "no UID" there would send the author looking for the wrong problem.
 	if strings.TrimSpace(source.Spec.JSON) == "" {
-		t.buildErr = fmt.Errorf("aggregate-view dashboard %s: only an inline spec.json body is supported (gzipJson, configMapRef, url, and grafanaCom sources are not)", source.Name)
+		t.buildErr = errors.New("only an inline spec.json body is supported (gzipJson, configMapRef, url, and grafanaCom sources are not)")
 		return t
 	}
 
 	root, err := ajson.Unmarshal([]byte(source.Spec.JSON))
 	if err != nil {
-		t.buildErr = fmt.Errorf("aggregate-view dashboard %s: parsing spec.json: %w", source.Name, err)
+		t.buildErr = fmt.Errorf("parsing spec.json: %w", err)
+		return t
+	}
+	// Every mirror class is refused: deriveMirrorUID mints dashboard UIDs too, so
+	// an exported per-tenant mirror is equally a copy.
+	if looksLikeDerivedMirrorUID(baseUID) {
+		// The author exported one of our own copies and committed it. Deriving a
+		// mirror of a mirror would produce a second, confusingly-named dashboard.
+		t.buildErr = fmt.Errorf(`its uid %q is an operator-managed copy — export the dashboard you authored, or give it a uid of your own`, baseUID)
 		return t
 	}
 	if baseUID == "" {
-		t.buildErr = fmt.Errorf(`aggregate-view dashboard %s has no UID: set "uid" inside spec.json (or spec.customUID where your GrafanaDashboard CRD still has that field)`, source.Name)
+		t.buildErr = errors.New(`it has no UID: set "uid" inside spec.json (or spec.customUID where your GrafanaDashboard CRD still has that field)`)
 		return t
 	}
 	if title, ok := stringKey(root, "title"); ok {
 		t.title = title
 	}
 
-	strippedAlerts, planErr := r.planViewDashboardRefs(t, root, dsAllowed, unionByBaseUID)
+	strippedAlerts, planErr := r.planViewDashboardRefs(t, root, dsAllowed, dsTypes, unionByBaseUID, refAliases)
 	if planErr != nil {
-		t.buildErr = fmt.Errorf("aggregate-view dashboard %s: scanning datasource refs: %w", source.Name, planErr)
+		t.buildErr = fmt.Errorf("scanning datasource refs: %w", planErr)
 		return t
 	}
 	if len(strippedAlerts) > 0 {
@@ -435,23 +586,23 @@ func (r *AggregatedViewsReconciler) buildGitOpsViewTemplate(
 		// treatment. The author's source is untouched.
 		log.Info("removed legacy per-panel alert block(s) from an aggregate-view dashboard copy; migrate to unified alerting",
 			"panels", strippedAlerts)
-		r.reportGitOpsViewEvent(cr, crKey, source.Name, "GitOpsViewDashboardAlertStripped",
-			fmt.Sprintf("dashboard %q: removed legacy alert block(s) from panel(s) %s before pushing to aggregate views",
-				source.Name, strings.Join(strippedAlerts, ", ")))
+		r.reportGitOpsViewEvent(cr, t, crKey, "GitOpsViewDashboardAlertStripped",
+			fmt.Sprintf("removed legacy alert block(s) from panel(s) %s before pushing to aggregate views",
+				strings.Join(strippedAlerts, ", ")))
 	}
 	if t.withheldReason != "" {
 		return t
 	}
 
-	r.warnOnAggressiveRefresh(ctx, cr, crKey, source.Name, root)
+	r.warnOnAggressiveRefresh(ctx, cr, crKey, t, root)
 
 	if err := normalizeViewDashboardBody(root, t.mirrorUID); err != nil {
-		t.buildErr = fmt.Errorf("aggregate-view dashboard %s: normalizing body: %w", source.Name, err)
+		t.buildErr = fmt.Errorf("normalizing body: %w", err)
 		return t
 	}
 	body, err := ajson.Marshal(root)
 	if err != nil {
-		t.buildErr = fmt.Errorf("aggregate-view dashboard %s: marshaling body: %w", source.Name, err)
+		t.buildErr = fmt.Errorf("marshaling body: %w", err)
 		return t
 	}
 	t.body = body

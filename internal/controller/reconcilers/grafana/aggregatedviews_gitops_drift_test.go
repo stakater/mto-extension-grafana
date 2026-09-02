@@ -20,6 +20,7 @@ import (
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
 	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 )
 
@@ -304,5 +305,96 @@ var _ = Describe("a reader's edit is reverted on the next reconcile", Label("uni
 		reconcile()
 		Expect(mock.pushes).To(Equal(2))
 		Expect(mock.stored[uid]).To(Equal("Traces"))
+	})
+})
+
+// grafanaLikeClient reproduces the quirk behind a live re-push loop: on an
+// OVERWRITE, Grafana's save response reports the PREVIOUS version while the
+// stored version increments. Verified against a real Grafana.
+type grafanaLikeClient struct {
+	*utils.FullMockGrafanaClient
+	stored map[string]int // uid -> stored version
+	writes int
+}
+
+func (m *grafanaLikeClient) CreateUpdateDashboardInOrg(_ context.Context, _ int64, req *api.GrafanaDashboardRequest) (*api.GrafanaDashboardResponse, error) {
+	m.writes++
+	uid, _ := req.Dashboard.Get("uid").String()
+	prev := m.stored[uid]
+	m.stored[uid] = prev + 1
+	reported := prev // the lag: what Grafana actually returns on an overwrite
+	if prev == 0 {
+		reported = 1 // a first save does report its own version
+	}
+	return &api.GrafanaDashboardResponse{Status: grafanaSuccessResponse, Version: reported}, nil
+}
+
+func (m *grafanaLikeClient) GetDashboardFullInOrg(_ context.Context, _ int64, uid string) (*api.GrafanaDashboardFull, error) {
+	v, ok := m.stored[uid]
+	if !ok {
+		return &api.GrafanaDashboardFull{}, nil
+	}
+	return &api.GrafanaDashboardFull{
+		Dashboard: []byte(fmt.Sprintf(`{"uid":%q,"title":"Traces","version":%d}`, uid, v)),
+	}, nil
+}
+
+var _ = Describe("a settled view copy is not re-pushed every reconcile", Label("unit"), Label("aggregator"), func() {
+	const crKey = "ns/cr"
+	const orgID = int64(90)
+
+	It("stays quiet across many cycles even though the save response lags", func() {
+		uid := deriveGitOpsViewUID("traces")
+		// The copy already exists — an operator restart against a warm Grafana.
+		// Only an overwrite lags, so the loop needs this.
+		mock := &grafanaLikeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
+			stored: map[string]int{uid: 40}}
+		r := &AggregatedViewsReconciler{
+			apiClient:        mock,
+			dashHashCache:    map[string]string{},
+			dashVersionCache: map[string]int{},
+		}
+		body, err := simplejson.NewJson([]byte(`{"uid":"` + uid + `","title":"Traces"}`))
+		Expect(err).NotTo(HaveOccurred())
+		item := dashboardBundleItem{sourceCRName: "traces", mirrorUID: uid,
+			req: &api.GrafanaDashboardRequest{Dashboard: body, Overwrite: true}}
+
+		// Ten reconciles: push (hash-suppressed after the first) then the drift check.
+		for i := 0; i < 10; i++ {
+			Expect(r.pushBundleDashboard(context.TODO(), crKey, orgID, item,
+				map[string]struct{}{}, map[string]struct{}{}, "")).To(Succeed())
+			r.revertGitOpsViewDrift(context.TODO(), crKey, orgID, uid)
+		}
+
+		Expect(mock.writes).To(Equal(1),
+			"the copy is written once and then left alone; a write per cycle reloads every reader's browser")
+		Expect(mock.stored[uid]).To(Equal(41), "the stored version must stop climbing")
+	})
+
+	It("still reverts a copy a reader really did edit", func() {
+		uid := deriveGitOpsViewUID("traces")
+		mock := &grafanaLikeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
+			stored: map[string]int{uid: 40}}
+		r := &AggregatedViewsReconciler{
+			apiClient:        mock,
+			dashHashCache:    map[string]string{},
+			dashVersionCache: map[string]int{},
+		}
+		body, err := simplejson.NewJson([]byte(`{"uid":"` + uid + `","title":"Traces"}`))
+		Expect(err).NotTo(HaveOccurred())
+		item := dashboardBundleItem{sourceCRName: "traces", mirrorUID: uid,
+			req: &api.GrafanaDashboardRequest{Dashboard: body, Overwrite: true}}
+
+		Expect(r.pushBundleDashboard(context.TODO(), crKey, orgID, item,
+			map[string]struct{}{}, map[string]struct{}{}, "")).To(Succeed())
+		mock.stored[uid] = 99 // a reader saves over it in the UI
+
+		r.revertGitOpsViewDrift(context.TODO(), crKey, orgID, uid)
+		Expect(r.dashHashCache).NotTo(HaveKey(aggregatedDashCacheKey(crKey, orgID, uid)),
+			"a real edit must drop the cached hash so the source is re-asserted")
+
+		Expect(r.pushBundleDashboard(context.TODO(), crKey, orgID, item,
+			map[string]struct{}{}, map[string]struct{}{}, "")).To(Succeed())
+		Expect(mock.writes).To(Equal(2), "the reverting push must actually happen")
 	})
 })

@@ -649,14 +649,20 @@ func (r *AggregatedViewsReconciler) pushBundleDashboard(
 	if hashErr == nil {
 		r.dashHashCache[cacheKey] = hash
 	}
-	// Record the version Grafana assigned. Drift detection compares against it:
-	// Grafana bumps the version on every save, so a version we did not write means
-	// somebody edited the copy in the UI.
-	if payload.Version > 0 {
+	// Read the stored version back rather than trusting payload.Version: on an
+	// overwrite Grafana's response reports the PREVIOUS version, which would leave
+	// the drift baseline one behind and re-push this copy every reconcile forever.
+	// Only the m-g- class has a drift check, so only it pays for the read. A failed
+	// read stores no baseline, which defers drift detection instead of faking it.
+	if isGitOpsViewUID(d.mirrorUID) {
 		if r.dashVersionCache == nil {
 			r.dashVersionCache = map[string]int{}
 		}
-		r.dashVersionCache[cacheKey] = payload.Version
+		if stored := r.storedDashboardVersion(ctx, orgID, d.mirrorUID); stored > 0 {
+			r.dashVersionCache[cacheKey] = stored
+		} else {
+			delete(r.dashVersionCache, cacheKey)
+		}
 	}
 	log.V(1).Info("dashboard pushed")
 	return nil

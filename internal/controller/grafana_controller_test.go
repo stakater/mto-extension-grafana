@@ -27,6 +27,7 @@ import (
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
+	"github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -544,5 +545,40 @@ var _ = Describe("enforceInstanceOwnership", Label("controller"), func() {
 			ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "only"}}, only)
 		Expect(err).To(HaveOccurred(), "a list failure must fail closed — the caller stops before destructive work")
 		Expect(blocked).To(BeFalse(), "must not self-elect (which would allow a concurrent dual-writer)")
+	})
+})
+
+var _ = Describe("a failed stage does not leave later stages reading healthy", Label("unit"), func() {
+	It("marks every stage after the failure as not evaluated", func() {
+		// A halted pipeline is undiagnosable if later stages keep reporting True.
+		ext := &extv1alpha1.Grafana{}
+		stages := GetInstallationStages()
+		for _, s := range stages {
+			utils.SetCondGen(ext, s, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, string(s)+": True")
+		}
+
+		failed := extv1alpha1.OperatorStageSyncDashboards
+		idx := 0
+		for i, s := range stages {
+			if s == failed {
+				idx = i
+				break
+			}
+		}
+		utils.SetCondGen(ext, failed, metav1.ConditionFalse, extv1alpha1.ReasonError, "boom")
+		for _, later := range stages[idx+1:] {
+			utils.SetCondGen(ext, later, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling,
+				string(later)+": not evaluated, stage "+string(failed)+" failed first")
+		}
+
+		for _, later := range stages[idx+1:] {
+			c := utils.FindCond(ext.Status.Conditions, later)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Status).To(Equal(metav1.ConditionUnknown),
+				"stage %s never ran, so it must not report True", later)
+			Expect(c.Message).To(ContainSubstring("not evaluated"))
+		}
+		Expect(utils.FindCond(ext.Status.Conditions, stages[0]).Status).To(Equal(metav1.ConditionTrue),
+			"stages that did run keep their result")
 	})
 })

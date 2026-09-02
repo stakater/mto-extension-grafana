@@ -8,6 +8,8 @@ import (
 	"strings"
 	"text/template"
 
+	"regexp"
+
 	"github.com/spyzhov/ajson"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
@@ -309,6 +311,21 @@ func tenantDatasourceBaseUID(uidStr, tenant string, known map[string]string) (st
 }
 
 func isMirrorUID(uid string) bool { return strings.HasPrefix(uid, MirrorUIDPrefix) }
+
+// derivedMirrorUIDPattern matches the shape every derive*UID function produces:
+// "m-", a class-or-tenant segment, then the 8-hex hash anchor. That hash always
+// sits within the first 19 bytes, so truncation can never remove it.
+var derivedMirrorUIDPattern = regexp.MustCompile(`^m-.+-[0-9a-f]{8}(?:-|$)`)
+
+// looksLikeDerivedMirrorUID reports whether uid has the structure of any UID this
+// operator derives. Prefer it over isMirrorUID when REFUSING input: the bare
+// "m-" prefix also matches a dashboard a user named "m-my-metrics".
+//
+// Do NOT use it to scope deletion — cleanup must stay prefix-based, where
+// misclassification may only ever over-protect.
+func looksLikeDerivedMirrorUID(uid string) bool {
+	return isMirrorFolderUID(uid) || derivedMirrorUIDPattern.MatchString(uid)
+}
 func isMirrorSubFolderUID(uid string) bool {
 	return strings.HasPrefix(uid, MirrorUIDPrefix+"sf-")
 }

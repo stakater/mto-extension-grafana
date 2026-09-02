@@ -362,7 +362,7 @@ type AggregatedViewsSpec struct {
 	// edits are overwritten on the next source change, and disabling the flag
 	// reaps every copy. Default false.
 	// +optional
-	GitOpsViewDashboards bool `json:"gitOpsViewDashboards,omitempty"`
+	GitOpsViewDashboards bool `json:"gitOpsViewDashboards"` // no omitempty: see OperatorConfigReconciler.Reconcile
 
 	// UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
 	// aggregated-view org, so a distributed trace can be followed across the

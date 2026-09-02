@@ -382,10 +382,14 @@ func BenchmarkGitOpsViewTemplateBuild(b *testing.B) {
 				},
 			}
 
+			// Built once per phase in production, so it must not be measured
+			// per iteration.
+			aliases := buildRefAliases(dsBaseUIDs(dsAllowed), tenants)
+
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				t := r.buildGitOpsViewTemplate(context.TODO(), cr, "ns/bench", source, tenants, dsAllowed, unions)
+				t := r.buildGitOpsViewTemplate(context.TODO(), cr, "ns/bench", source, tenants, dsAllowed, nil, unions, aliases)
 				if t.buildErr != nil || t.withheldReason != "" {
 					b.Fatalf("template must build: err=%v withheld=%q", t.buildErr, t.withheldReason)
 				}
@@ -421,4 +425,14 @@ func BenchmarkGitOpsViewRenderFanout(b *testing.B) {
 			b.Fatalf("expected 2 cached renders for 500 readers, got %d", len(t.renderCache))
 		}
 	}
+}
+
+// dsBaseUIDs lists the datasource UIDs in an allow-map, so a benchmark builds
+// the same alias table size the reconciler would.
+func dsBaseUIDs(dsAllowed map[string]map[string]struct{}) []string {
+	out := make([]string, 0, len(dsAllowed))
+	for uid := range dsAllowed {
+		out = append(out, uid)
+	}
+	return out
 }

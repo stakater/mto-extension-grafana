@@ -69,9 +69,27 @@ type DashboardsReconciler struct {
 	scopeAnnounced map[string]struct{}
 
 	// viewScopePurged latches, per "<crKey>/<orgID>/<baseUID>", that an
-	// aggregate-view dashboard's tenant-org copy has been dealt with, so the
-	// targeted purge costs one read per transition rather than one per reconcile.
+	// aggregate-view dashboard's tenant-org copy has been RESOLVED — deleted, or
+	// found to belong to someone else. Absence is deliberately not latched: it is
+	// read from the search index, which can lag behind a write, and the retrofit
+	// case is exactly when a copy exists but may not be indexed yet.
 	viewScopePurged map[string]struct{}
+
+	// contentProblemSeen holds the dashboards that hit a content problem this pass.
+	// Recovery is decided from it once per pass, not on a per-org success: a
+	// tenant-dependent content error would otherwise let one org's success clear
+	// the latch another org's failure just set, re-firing the event every cycle.
+	contentProblemSeen map[string]struct{}
+
+	// contentProblemReported latches the last DashboardNotSynced message per
+	// "<namespace>/<name>". Without it a permanently broken dashboard posts an
+	// identical event every reconcile (~10s) for as long as it stands.
+	contentProblemReported map[string]string
+
+	// viewScopeChecked throttles the per-org listing that backs the purge, so not
+	// latching on absence costs one search per tenant org per interval rather than
+	// one per reconcile.
+	viewScopeChecked map[string]time.Time
 
 	// hashCache stores SHA256 hashes of the last successfully pushed
 	// dashboard request, keyed by "namespace/name:orgID:dashboardUID".
@@ -83,12 +101,14 @@ type DashboardsReconciler struct {
 
 func NewDashboardsReconciler(deps reconcilers.ReconcilerDeps) reconcilers.OperatorReconciler {
 	return &DashboardsReconciler{
-		client:          deps.Client,
-		apiReader:       deps.APIReader,
-		recorder:        deps.Recorder,
-		hashCache:       map[string]string{},
-		scopeAnnounced:  map[string]struct{}{},
-		viewScopePurged: map[string]struct{}{},
+		client:                 deps.Client,
+		apiReader:              deps.APIReader,
+		recorder:               deps.Recorder,
+		hashCache:              map[string]string{},
+		scopeAnnounced:         map[string]struct{}{},
+		viewScopePurged:        map[string]struct{}{},
+		viewScopeChecked:       map[string]time.Time{},
+		contentProblemReported: map[string]string{},
 	}
 }
 
@@ -135,6 +155,8 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	}
 
 	skippedCRs := detectDuplicateDashboards(ctx, dashboards, vars)
+	r.pruneContentProblems(dashboards)
+	r.contentProblemSeen = map[string]struct{}{}
 
 	// Announced at decision time, not at deletion time: a tenant-org copy can be
 	// removed by more than one cleanup path, and hooking only one left the
@@ -173,6 +195,7 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 	crKey := fmt.Sprintf("%s/%s", cr.Namespace, cr.Name)
 
 	var errs []error
+	apiErrCount := 0
 	var succeededOrgs int
 	for _, org := range vars.Organisations {
 		if org == nil {
@@ -194,13 +217,19 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 			expectedUIDs[org.OrgID64] = make(map[string]struct{})
 		}
 
-		orgErrs := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, skippedCRs, foldersByOrg, expectedUIDs, crKey)
-		errs = append(errs, orgErrs...)
-		if len(orgErrs) == 0 {
+		res := r.reconcileOrgDashboards(ctx, cr, vars, org, dashboards, skippedCRs, foldersByOrg, expectedUIDs, crKey)
+		errs = append(errs, res.errs()...)
+		apiErrCount += len(res.apiErrs)
+		// Strict, so tenant status keeps its existing meaning.
+		if len(res.contentErrs) == 0 && len(res.apiErrs) == 0 {
 			vars.MarkTenantSynced(org.Name, time.Now())
+		}
+		// Weaker claim than synced: enough to rule out a systemic outage.
+		if res.progressed {
 			succeededOrgs++
 		}
 	}
+	r.clearRecoveredContentProblems()
 
 	// Apply permissions per org, per folder
 	for orgID, set := range foldersByOrg {
@@ -218,15 +247,110 @@ func (r *DashboardsReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.Gr
 
 	r.cleanupHashCache(crKey, expectedUIDs)
 
-	if len(errs) > 0 && succeededOrgs == 0 {
+	// Only Grafana/cluster failures fail the stage, and only when nothing worked
+	// anywhere. Failing on a broken dashboard definition would abort the reconcile
+	// and skip every later stage for every tenant.
+	if apiErrCount > 0 && succeededOrgs == 0 {
 		return metav1.ConditionFalse, errors.Join(errs...)
+	}
+	if len(errs) > 0 {
+		logf.FromContext(ctx).WithName("Dashboards").Info(
+			"some dashboards could not be synced; continuing with the remaining stages",
+			"problems", len(errs), "firstProblem", errs[0].Error())
 	}
 	return metav1.ConditionTrue, nil
 }
 
-func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, skippedCRs map[string]struct{}, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}, crKey string) []error {
+// dashboardContentError marks a failure caused by the dashboard's own definition
+// rather than by Grafana. Only positively-identified content failures are
+// wrapped; anything unwrapped counts as an API failure, since mistaking an
+// outage for a content problem would report the stage healthy and drop backoff.
+type dashboardContentError struct{ err error }
+
+func (e dashboardContentError) Error() string { return e.err.Error() }
+func (e dashboardContentError) Unwrap() error { return e.err }
+
+func contentErr(format string, args ...any) error {
+	return dashboardContentError{err: fmt.Errorf(format, args...)}
+}
+
+func isDashboardContentError(err error) bool {
+	var c dashboardContentError
+	return errors.As(err, &c)
+}
+
+// reportDashboardContentProblem tells the author on their own GrafanaDashboard —
+// the object they will `kubectl describe` — that this operator could not use it.
+func (r *DashboardsReconciler) reportDashboardContentProblem(source *grafanav1beta1.GrafanaDashboard, err error) {
+	if source == nil || err == nil {
+		return
+	}
+	if r.contentProblemReported == nil {
+		r.contentProblemReported = map[string]string{}
+	}
+	key := source.Namespace + "/" + source.Name
+	if r.contentProblemSeen != nil {
+		r.contentProblemSeen[key] = struct{}{}
+	}
+	msg := fmt.Sprintf("not synced to tenant orgs: %v", err)
+	if r.contentProblemReported[key] == msg {
+		return
+	}
+	r.contentProblemReported[key] = msg
+	if r.recorder == nil {
+		return
+	}
+	r.recorder.Event(source, corev1.EventTypeWarning, "DashboardNotSynced", msg)
+}
+
+// pruneContentProblems drops latched problems for dashboards the listing no
+// longer contains, so the map cannot grow for the operator's lifetime. Safe
+// against a flap: the lister is authoritative.
+func (r *DashboardsReconciler) pruneContentProblems(dashboards []*grafanav1beta1.GrafanaDashboard) {
+	if len(r.contentProblemReported) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(dashboards))
+	for _, d := range dashboards {
+		if d != nil {
+			live[d.Namespace+"/"+d.Name] = struct{}{}
+		}
+	}
+	for key := range r.contentProblemReported {
+		if _, ok := live[key]; !ok {
+			delete(r.contentProblemReported, key)
+		}
+	}
+}
+
+// clearRecoveredContentProblems forgets the latched problem of every dashboard
+// that hit none this pass, so a recurrence is reported again.
+func (r *DashboardsReconciler) clearRecoveredContentProblems() {
+	for key := range r.contentProblemReported {
+		if _, stillBroken := r.contentProblemSeen[key]; !stillBroken {
+			delete(r.contentProblemReported, key)
+		}
+	}
+}
+
+// orgDashboardResult splits failures that need opposite handling: a contentErr is
+// the dashboard definition's own fault, an apiErr means Grafana misbehaved and
+// the stage should back off. progressed means at least one dashboard landed —
+// evidence Grafana is healthy, so another dashboard's failure is its own.
+type orgDashboardResult struct {
+	progressed  bool
+	contentErrs []error
+	apiErrs     []error
+}
+
+func (o orgDashboardResult) errs() []error {
+	return append(append([]error{}, o.apiErrs...), o.contentErrs...)
+}
+
+func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars, org *extv1alpha1.TenantOrg, dashboards []*grafanav1beta1.GrafanaDashboard, skippedCRs map[string]struct{}, foldersByOrg map[int64]map[string]struct{}, expectedUIDs map[int64]map[string]struct{}, crKey string) orgDashboardResult {
 	log := logf.FromContext(ctx).WithName("Dashboards")
-	var errs []error
+	var res orgDashboardResult
+	eligible := 0
 	processedFolders := make(map[string]struct{})
 	failedFolders := make(map[string]struct{})
 
@@ -250,7 +374,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		folderUID, folderTitle, err := getFolderUID(ctx, r.client, source)
 		if err != nil {
 			vars.RecordTenantError(org.Name, err)
-			errs = append(errs, fmt.Errorf("org %s: getFolderUID: %w", org.Name, err))
+			res.apiErrs = append(res.apiErrs, fmt.Errorf("org %s: getFolderUID: %w", org.Name, err))
 			continue
 		}
 
@@ -271,7 +395,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			if err != nil {
 				log.Error(err, "folder setup failed", "orgID", org.OrgID64, "folderUID", folderUID)
 				vars.RecordTenantError(org.Name, err)
-				errs = append(errs, fmt.Errorf("org %s: folder: %w", org.Name, err))
+				res.apiErrs = append(res.apiErrs, fmt.Errorf("org %s: folder: %w", org.Name, err))
 				failedFolders[folderUID] = struct{}{}
 			} else {
 				foldersByOrg[org.OrgID64][folderUID] = struct{}{}
@@ -286,26 +410,42 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			continue
 		}
 
+		eligible++
+
+		// Claim the UID for orphan protection BEFORE the model is built: the sweep
+		// runs regardless of these errors, so a build failure would otherwise make
+		// this dashboard's live copy look like an orphan.
+		dashUID := extractDashboardUID(source)
+		if dashUID != "" {
+			expectedUIDs[org.OrgID64][dashUID] = struct{}{}
+		}
+
 		log.Info("build model", "resource", source.Name, "folderUID", folderUID)
 		req, dashExists, err := r.buildDashboardModel(ctx, source, vars, folderUID, org)
 
 		if err != nil {
 			log.Error(err, "failed to build dashboard model from GrafanaDashboard resource", "resource", source.Name)
 			vars.RecordTenantError(org.Name, err)
-			errs = append(errs, fmt.Errorf("org %s: buildModel: %w", org.Name, err))
+			wrapped := fmt.Errorf("org %s: buildModel: %w", org.Name, err)
+			// buildDashboardModel also reads from Grafana, so only a definitional
+			// failure may be treated as non-fatal.
+			if isDashboardContentError(err) {
+				res.contentErrs = append(res.contentErrs, wrapped)
+				r.reportDashboardContentProblem(source, err)
+			} else {
+				res.apiErrs = append(res.apiErrs, wrapped)
+			}
 			continue
 		}
 
-		// Track expected dashboard UID for orphan cleanup
-		dashUID := extractDashboardUID(source)
 		if dashUID == "" {
 			e := fmt.Errorf("dashboard %s has no UID; set spec.customUID or add a uid field in spec.json", source.Name)
 			log.Error(e, "skipping dashboard without UID", "resource", source.Name, "tenant", org.Name)
 			vars.RecordTenantError(org.Name, e)
-			errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
+			res.contentErrs = append(res.contentErrs, fmt.Errorf("org %s: %w", org.Name, e))
+			r.reportDashboardContentProblem(source, e)
 			continue
 		}
-		expectedUIDs[org.OrgID64][dashUID] = struct{}{}
 
 		hash, hashErr := computeDashboardHash(req)
 		if hashErr != nil {
@@ -317,6 +457,7 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		if hashErr == nil && dashExists && r.hashCache[cacheKey] == hash {
 			log.V(1).Info("dashboard unchanged, skipping sync",
 				"resource", source.Name, "tenant", org.Name)
+			res.progressed = true // already current: proof the org is reachable
 			continue
 		}
 
@@ -325,16 +466,17 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 		if err != nil {
 			log.Error(err, "failed to sync dashboard in Grafana", "tenant", org.Name)
 			vars.RecordTenantError(org.Name, err)
-			errs = append(errs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
+			res.apiErrs = append(res.apiErrs, fmt.Errorf("org %s: syncDashboard: %w", org.Name, err))
 			continue
 		}
 		if payload.Status != grafanaSuccessResponse {
 			e := fmt.Errorf("error creating dashboard, status was %v", payload.Status)
 			log.Error(e, "failed to sync dashboard in Grafana", "tenant", org.Name)
 			vars.RecordTenantError(org.Name, e)
-			errs = append(errs, fmt.Errorf("org %s: %w", org.Name, e))
+			res.apiErrs = append(res.apiErrs, fmt.Errorf("org %s: %w", org.Name, e))
 			continue
 		}
+		res.progressed = true
 
 		if hashErr == nil {
 			if r.hashCache == nil {
@@ -343,8 +485,18 @@ func (r *DashboardsReconciler) reconcileOrgDashboards(ctx context.Context, cr *e
 			r.hashCache[cacheKey] = hash
 		}
 	}
-	return errs
+	// Nothing to push is not a failure — but a folder error skips its dashboards
+	// before they are counted, so it must not be mistaken for an idle org.
+	if eligible == 0 && len(res.apiErrs) == 0 {
+		res.progressed = true
+	}
+	return res
 }
+
+// viewScopeRecheckInterval bounds how often the purge re-lists a tenant org.
+// Absence of a copy is never latched (the search index can lag), so this is what
+// keeps "keep looking" from meaning "look every 10 seconds".
+const viewScopeRecheckInterval = time.Minute
 
 // purgeViewBoundTenantCopies deletes the tenant-org copy of each aggregate-view
 // dashboard, addressed directly by UID. The orphan sweep cannot do it: that sweep
@@ -364,12 +516,42 @@ func (r *DashboardsReconciler) purgeViewBoundTenantCopies(
 		return
 	}
 	log := logf.FromContext(ctx).WithName("Dashboards.viewScopePurge")
+	// Zero-value safe: this type is also built bare, and a nil map write panics.
 	if r.viewScopePurged == nil {
 		r.viewScopePurged = map[string]struct{}{}
+	}
+	if r.viewScopeChecked == nil {
+		r.viewScopeChecked = map[string]time.Time{}
 	}
 	crKey := cr.Namespace + "/" + cr.Name
 	for _, org := range vars.Organisations {
 		if org == nil || org.OrgID64 <= 0 || org.Status == extv1alpha1.TenantOrgStatusAggregated {
+			continue
+		}
+		// Presence comes from the org LISTING, never a GET-by-UID: the shared client
+		// logs every non-2xx as an ERROR with a stack trace, so probing made the
+		// normal case ("no copy exists") look like a failure in the log.
+		pending := false
+		for uid := range viewBoundUIDs {
+			if _, done := r.viewScopePurged[fmt.Sprintf("%s/%d/%s", crKey, org.OrgID64, uid)]; !done {
+				pending = true
+				break
+			}
+		}
+		if !pending {
+			continue
+		}
+		orgKey := fmt.Sprintf("%s/%d", crKey, org.OrgID64)
+		if last, seen := r.viewScopeChecked[orgKey]; seen && time.Since(last) < viewScopeRecheckInterval {
+			continue
+		}
+		present, listErr := r.listDashboardUIDsInOrg(ctx, org.OrgID64)
+		if listErr == nil {
+			r.viewScopeChecked[orgKey] = time.Now()
+		}
+		if listErr != nil {
+			log.Error(listErr, "could not list dashboards while checking for tenant-org copies; retrying next cycle",
+				"tenant", org.Name)
 			continue
 		}
 		for uid, crName := range viewBoundUIDs {
@@ -377,13 +559,16 @@ func (r *DashboardsReconciler) purgeViewBoundTenantCopies(
 			if _, done := r.viewScopePurged[key]; done {
 				continue
 			}
+			if _, there := present[uid]; !there {
+				// NOT latched: the listing comes from Grafana's search index, which
+				// can lag a write. Re-checked on the next interval.
+				continue
+			}
+			// Present, so this GET returns 200 — the tag check stays authoritative
+			// (search hits do not always carry tags) without ever provoking a 404.
 			existing, err := r.apiClient.GetDashboardInOrg(ctx, org.OrgID64, uid)
 			if err != nil {
-				if api.IsNotFoundErr(err) {
-					r.viewScopePurged[key] = struct{}{} // nothing there; stop looking
-					continue
-				}
-				log.Error(err, "could not check for a tenant-org copy of an aggregate-view dashboard; retrying next cycle",
+				log.Error(err, "could not read a tenant-org copy of an aggregate-view dashboard; retrying next cycle",
 					"resource", crName, "tenant", org.Name)
 				continue
 			}
@@ -401,6 +586,40 @@ func (r *DashboardsReconciler) purgeViewBoundTenantCopies(
 			log.Info("removed the tenant-org copy of an aggregate-view dashboard (view-only scope)",
 				"resource", crName, "tenant", org.Name, "uid", uid)
 			r.viewScopePurged[key] = struct{}{}
+		}
+	}
+}
+
+// listDashboardUIDsInOrg returns the UIDs of every dashboard in an org, paging
+// through the search API so a large org is not silently truncated.
+func (r *DashboardsReconciler) listDashboardUIDsInOrg(ctx context.Context, orgID int64) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	const limit = 1000
+	for page := 1; ; page++ {
+		hits, err := r.apiClient.SearchInOrg(ctx, orgID, api.NewGrafanaSearchParams().
+			WithType(api.GrafanaSearchTypeDashboard).WithLimit(limit).WithPage(page))
+		if err != nil {
+			return nil, err
+		}
+		added := 0
+		for _, h := range hits {
+			if h != nil && h.UID != "" {
+				if _, seen := out[h.UID]; !seen {
+					added++
+				}
+				out[h.UID] = struct{}{}
+			}
+		}
+		if len(hits) < limit {
+			return out, nil
+		}
+		if added == 0 {
+			// Full page, nothing new → the server ignored `page`. Stop rather than
+			// loop forever (same guard as searchAllPagesInOrg).
+			logf.FromContext(ctx).WithName("Dashboards.viewScope").Info(
+				"WARNING: search returned a full page with no new hits; server may not honor page pagination — results truncated",
+				"orgID", orgID)
+			return out, nil
 		}
 	}
 }
@@ -749,7 +968,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 
 	jsonRoot, err := ajson.Unmarshal([]byte(cr.Spec.JSON))
 	if err != nil {
-		e := fmt.Errorf("parsing marshaled json as abstract json: %w", err)
+		e := contentErr("parsing marshaled json as abstract json: %w", err)
 		log.Error(e, "failed to parse marshaled json as abstract json", "resource", cr.Name)
 		return nil, false, e
 	}
@@ -758,7 +977,9 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	err = r.changeTenant(ctx, jsonRoot, cr, vars, org.Name)
 	if err != nil {
 		log.Error(err, "failed to update dashboard for tenant", "tenant", org.Name, "resource", cr.Name)
-		return nil, false, err
+		// changeTenant only walks and rewrites the dashboard JSON — it makes no
+		// Grafana calls — so a failure here is the definition's, not the server's.
+		return nil, false, dashboardContentError{err: err}
 	}
 
 	var (
@@ -769,7 +990,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if jsonRoot.HasKey("uid") {
 		uidStr, err := jsonRoot.MustKey("uid").GetString()
 		if err != nil {
-			return nil, false, fmt.Errorf("dashboard %s has invalid uid type: %w", cr.Name, err)
+			return nil, false, contentErr("dashboard %s has invalid uid type: %w", cr.Name, err)
 		}
 		uid = uidStr
 		remoteUID = uid
@@ -777,7 +998,7 @@ func (r *DashboardsReconciler) buildDashboardModel(ctx context.Context, cr *graf
 	if jsonRoot.HasKey("title") {
 		titleStr, err := jsonRoot.MustKey("title").GetString()
 		if err != nil {
-			return nil, false, fmt.Errorf("dashboard %s has invalid title type: %w", cr.Name, err)
+			return nil, false, contentErr("dashboard %s has invalid title type: %w", cr.Name, err)
 		}
 		title = titleStr
 	}

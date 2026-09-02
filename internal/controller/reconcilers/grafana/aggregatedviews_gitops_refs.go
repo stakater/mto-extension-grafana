@@ -32,7 +32,9 @@ func (r *AggregatedViewsReconciler) planViewDashboardRefs(
 	t *viewDashboardTemplate,
 	root *ajson.Node,
 	dsAllowed map[string]map[string]struct{},
+	dsTypes map[string]string,
 	unionByBaseUID map[string]*unionTraceTemplate,
+	refAliases map[string]string,
 ) ([]string, error) {
 	var strippedAlerts []string
 	var reasons []string
@@ -50,75 +52,34 @@ func (r *AggregatedViewsReconciler) planViewDashboardRefs(
 		}
 	}
 
-	classify := func(node *ajson.Node) {
-		uid, form := dsRefUID(node)
-		switch form {
-		case dsRefAbsent:
-			return
-		case dsRefStringForm:
-			// Legacy name/UID-as-string refs are not rewritten: we cannot tell a
-			// name from a UID, and guessing would point panels at the wrong data.
-			reasons = append(reasons, fmt.Sprintf("datasource ref %q uses the legacy string form; use {\"type\":…,\"uid\":…}", uid))
-			return
-		case dsRefObjectNoUID:
-			return // nothing org-specific to resolve; Grafana falls back per-org
-		}
-		if uid == "" {
-			return
-		}
-		if _, ok := builtinDatasourceUIDs[uid]; ok {
-			return
-		}
-		if strings.HasPrefix(uid, "$") {
-			if _, ok := dsVarNames[templateVarName(uid)]; ok {
-				return // resolves against the viewer's own org at view time
-			}
-			reasons = append(reasons, fmt.Sprintf("datasource ref %q names no datasource-type template variable", uid))
-			return
-		}
-		if isMirrorUID(uid) {
-			reasons = append(reasons, fmt.Sprintf("datasource ref %q is an operator-derived UID; author the BASE datasource UID instead", uid))
-			return
-		}
-		allowed, known := dsAllowed[uid]
-		if !known {
-			reasons = append(reasons, fmt.Sprintf("unresolvable datasource ref %q: no synchronized GrafanaDatasource has that UID", uid))
-			return
-		}
-		if _, planned := t.refPlans[uid]; planned {
-			return
-		}
-		plan := &viewRefPlan{
-			baseUID:        uid,
-			allowedTenants: allowed,
-		}
-		if tmpl, ok := unionByBaseUID[uid]; ok && tmpl != nil {
-			plan.unionUID = tmpl.uid
-			plan.unionAllowedTenants = tmpl.allowedTenants
-		}
-		t.refPlans[uid] = plan
+	exportInputs, err := parseExportInputs(root)
+	if err != nil {
+		return nil, err
 	}
+	resolveExportInput := exportInputResolver(exportInputs, dsTypes)
+
+	cl := &refClassifier{
+		plans:          t.refPlans,
+		literals:       t.refLiterals,
+		dsAllowed:      dsAllowed,
+		unionByBaseUID: unionByBaseUID,
+		refAliases:     refAliases,
+		dsVarNames:     dsVarNames,
+		resolveExport:  resolveExportInput,
+	}
+	classify := cl.classify
 
 	err = walkDashboardDSRefs(root, dashboardDSRefVisitor{
 		visitPanel: func(panel *ajson.Node) error {
 			if panel.HasKey("libraryPanel") {
 				reasons = append(reasons, "uses a library panel (not shareable across orgs)")
 			}
-			if panel.HasKey("alert") {
-				title, _ := stringKey(panel, "title")
-				if title == "" {
-					title = "(untitled)"
-				}
-				node, gErr := panel.GetKey("alert")
-				if gErr != nil {
-					return fmt.Errorf("getting panel alert block: %w", gErr)
-				}
-				if node != nil {
-					if dErr := node.Delete(); dErr != nil {
-						return fmt.Errorf("removing panel alert block: %w", dErr)
-					}
-					strippedAlerts = append(strippedAlerts, title)
-				}
+			stripped, err := stripLegacyAlert(panel)
+			if err != nil {
+				return err
+			}
+			if stripped != "" {
+				strippedAlerts = append(strippedAlerts, stripped)
 			}
 			return nil
 		},
@@ -137,6 +98,7 @@ func (r *AggregatedViewsReconciler) planViewDashboardRefs(
 	if err != nil {
 		return nil, err
 	}
+	reasons = append(reasons, cl.reasons...)
 	if len(reasons) > 0 {
 		sort.Strings(reasons)
 		t.withheldReason = strings.Join(dedupeStrings(reasons), "; ")
@@ -197,11 +159,20 @@ func normalizeViewDashboardBody(root *ajson.Node, mirrorUID string) error {
 	if err := root.AppendObject("uid", ajson.StringNode("", mirrorUID)); err != nil {
 		return fmt.Errorf("setting uid: %w", err)
 	}
-	for _, k := range []string{"status", "id"} {
-		if root.HasKey(k) {
-			if n, _ := root.GetKey(k); n != nil {
-				_ = n.Delete()
-			}
+	// A stale "id" must not survive: Grafana resolves id before uid.
+	for _, k := range []string{"status", "id", "__inputs", "__requires"} {
+		if !root.HasKey(k) {
+			continue
+		}
+		n, err := root.GetKey(k)
+		if err != nil {
+			return fmt.Errorf("getting %q: %w", k, err)
+		}
+		if n == nil {
+			continue
+		}
+		if err := n.Delete(); err != nil {
+			return fmt.Errorf("removing %q: %w", k, err)
 		}
 	}
 	return ensureDashboardTag(root, GitOpsViewDashboardTag)
@@ -211,7 +182,7 @@ func normalizeViewDashboardBody(root *ajson.Node, mirrorUID string) error {
 // is never rewritten: one author's setting becomes every recipient's polling
 // rate against tenant-scoped backends, and they should know rather than have it
 // silently changed.
-func (r *AggregatedViewsReconciler) warnOnAggressiveRefresh(ctx context.Context, cr *extv1alpha1.Grafana, crKey, crName string, root *ajson.Node) {
+func (r *AggregatedViewsReconciler) warnOnAggressiveRefresh(ctx context.Context, cr *extv1alpha1.Grafana, crKey string, t *viewDashboardTemplate, root *ajson.Node) {
 	raw, ok := stringKey(root, "refresh")
 	if !ok || raw == "" {
 		return
@@ -222,12 +193,12 @@ func (r *AggregatedViewsReconciler) warnOnAggressiveRefresh(ctx context.Context,
 	}
 	logf.FromContext(ctx).WithName("AggregatedViews.gitopsView").Info(
 		"aggregate-view dashboard has an aggressive refresh interval; every recipient's browser will poll at this rate",
-		"resource", crName, "refresh", raw, "advisedMinimum", minSafeRefreshInterval.String())
+		"resource", t.crName, "refresh", raw, "advisedMinimum", minSafeRefreshInterval.String())
 	// Latched: this is a property of the dashboard, so it would otherwise post an
 	// event on every reconcile — every 10s — for as long as the value stands.
-	r.reportGitOpsViewEvent(cr, crKey, crName, "GitOpsViewDashboardAggressiveRefresh",
-		fmt.Sprintf("dashboard %q refreshes every %s; every recipient's browser polls at that rate (advised minimum %s)",
-			crName, raw, minSafeRefreshInterval.String()))
+	r.reportGitOpsViewEvent(cr, t, crKey, "GitOpsViewDashboardAggressiveRefresh",
+		fmt.Sprintf("refreshes every %s; every reader's browser polls at that rate (advised minimum %s)",
+			raw, minSafeRefreshInterval.String()))
 }
 
 // dedupeStrings removes duplicates from a sorted slice, preserving order.
@@ -251,4 +222,173 @@ func gitOpsViewStatusList(items []string) []string {
 	out := make([]string, gitOpsViewWithheldStatusLimit, gitOpsViewWithheldStatusLimit+1)
 	copy(out, items[:gitOpsViewWithheldStatusLimit])
 	return append(out, fmt.Sprintf("+%d more (see logs)", len(items)-gitOpsViewWithheldStatusLimit))
+}
+
+// parseExportInputs reads the __inputs block Grafana writes when a dashboard is
+// exported with "Export for sharing externally". Each entry replaces a concrete
+// datasource with a ${NAME} placeholder and records only its plugin type.
+func parseExportInputs(root *ajson.Node) (map[string]string, error) {
+	out := map[string]string{}
+	if root == nil || !root.HasKey("__inputs") {
+		return out, nil
+	}
+	inputs, err := root.GetKey("__inputs")
+	if err != nil {
+		return nil, fmt.Errorf("getting __inputs: %w", err)
+	}
+	if inputs.Type() != ajson.Array {
+		return out, nil
+	}
+	for i := 0; i < inputs.Size(); i++ {
+		item, iErr := inputs.GetIndex(i)
+		if iErr != nil {
+			continue
+		}
+		typ, _ := stringKey(item, "type")
+		name, okName := stringKey(item, "name")
+		plugin, okPlugin := stringKey(item, "pluginId")
+		if typ == datasourceVarType && okName && okPlugin {
+			out[name] = plugin
+		}
+	}
+	return out, nil
+}
+
+// exportInputResolver maps a ${NAME} placeholder back to a real base datasource
+// UID by plugin type, so the export dialog's default toggle does not produce a
+// dashboard we reject. Returns ("", "") when the name is not an export input, and
+// ("", reason) when it cannot be resolved unambiguously.
+func exportInputResolver(exportInputs, dsTypes map[string]string) func(string) (string, string) {
+	return func(varName string) (string, string) {
+		plugin, isInput := exportInputs[varName]
+		if !isInput {
+			return "", ""
+		}
+		candidates := make([]string, 0, len(dsTypes))
+		for uid, typ := range dsTypes {
+			if typ == plugin {
+				candidates = append(candidates, uid)
+			}
+		}
+		sort.Strings(candidates)
+		switch len(candidates) {
+		case 1:
+			return candidates[0], ""
+		case 0:
+			return "", fmt.Sprintf("this dashboard was exported with Grafana's %q option and expects a %q datasource for %q, but no synchronized GrafanaDatasource of that type exists",
+				"Export for sharing externally", plugin, varName)
+		default:
+			return "", fmt.Sprintf("this dashboard was exported with Grafana's %q option; %q could be any of %v — re-export with that option OFF, or write the datasource uid directly",
+				"Export for sharing externally", varName, candidates)
+		}
+	}
+}
+
+// stripLegacyAlert removes a panel's pre-unified-alerting "alert" block and
+// returns the panel title when one was removed. Pushing the block into N orgs
+// would create N sets of alert rules, and the ref traversal never descends into
+// it, so its inner datasource refs would go unclassified.
+func stripLegacyAlert(panel *ajson.Node) (string, error) {
+	if panel == nil || !panel.HasKey("alert") {
+		return "", nil
+	}
+	title, _ := stringKey(panel, "title")
+	if title == "" {
+		title = "(untitled)"
+	}
+	node, err := panel.GetKey("alert")
+	if err != nil {
+		return "", fmt.Errorf("getting panel alert block: %w", err)
+	}
+	if node == nil {
+		return "", nil
+	}
+	if err := node.Delete(); err != nil {
+		return "", fmt.Errorf("removing panel alert block: %w", err)
+	}
+	return title, nil
+}
+
+// refClassifier classifies one dashboard's datasource refs, accumulating a plan
+// per referenced base datasource and a reason per ref it refuses. Extracted from
+// planViewDashboardRefs so the ref-shape taxonomy lives in one testable place
+// rather than inflating its caller.
+type refClassifier struct {
+	plans          map[string]*viewRefPlan
+	literals       map[string]string // ref as written -> base UID
+	dsAllowed      map[string]map[string]struct{}
+	unionByBaseUID map[string]*unionTraceTemplate
+	refAliases     map[string]string
+	dsVarNames     map[string]struct{}
+	resolveExport  func(string) (string, string)
+	reasons        []string
+}
+
+func (c *refClassifier) classify(node *ajson.Node) {
+	uid, form := dsRefUID(node)
+	written := uid // the exact string in the body, before any normalization
+	switch form {
+	case dsRefAbsent:
+		return
+	case dsRefStringForm:
+		// Legacy name/UID-as-string refs are not rewritten: we cannot tell a
+		// name from a UID, and guessing would point panels at the wrong data.
+		c.reasons = append(c.reasons, fmt.Sprintf("datasource ref %q uses the legacy string form; use {\"type\":…,\"uid\":…}", uid))
+		return
+	case dsRefObjectNoUID:
+		return // nothing org-specific to resolve; Grafana falls back per-org
+	}
+	if uid == "" {
+		return
+	}
+	if _, ok := builtinDatasourceUIDs[uid]; ok {
+		return
+	}
+	if strings.HasPrefix(uid, "$") {
+		name := templateVarName(uid)
+		if _, ok := c.dsVarNames[name]; ok {
+			return // resolves against the viewer's own org at view time
+		}
+		if base, problem := c.resolveExport(name); base != "" || problem != "" {
+			if problem != "" {
+				c.reasons = append(c.reasons, problem)
+				return
+			}
+			uid = base // treat it as if the author had written the base UID
+		} else {
+			c.reasons = append(c.reasons, fmt.Sprintf("datasource ref %q names no datasource-type template variable", uid))
+			return
+		}
+	}
+	// Normalize whichever form the author wrote (base, tenant-scoped, or an
+	// operator-derived mirror UID from an exported dashboard) to the base UID.
+	if base, ok := c.refAliases[uid]; ok {
+		uid = base
+	}
+	// Record any form that is not already the base, so the renderer can find and
+	// rewrite the literal it will actually encounter in the body.
+	if written != uid && c.literals != nil {
+		c.literals[written] = uid
+	}
+	allowed, known := c.dsAllowed[uid]
+	if !known {
+		if isMirrorUID(uid) {
+			c.reasons = append(c.reasons, fmt.Sprintf("datasource ref %q is an operator-derived UID that matches no known datasource; author the BASE datasource UID", uid))
+			return
+		}
+		c.reasons = append(c.reasons, fmt.Sprintf("unresolvable datasource ref %q: no synchronized GrafanaDatasource has that UID", uid))
+		return
+	}
+	if _, planned := c.plans[uid]; planned {
+		return
+	}
+	plan := &viewRefPlan{
+		baseUID:        uid,
+		allowedTenants: allowed,
+	}
+	if tmpl, ok := c.unionByBaseUID[uid]; ok && tmpl != nil {
+		plan.unionUID = tmpl.uid
+		plan.unionAllowedTenants = tmpl.allowedTenants
+	}
+	c.plans[uid] = plan
 }

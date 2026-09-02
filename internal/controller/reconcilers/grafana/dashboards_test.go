@@ -35,6 +35,7 @@ import (
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -2917,9 +2918,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				makeDeduplicDash("dash-b", "dash-b", "shared-folder"),
 			}
 
-			errs := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
+			res := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
 				map[string]struct{}{}, foldersByOrg, expectedUIDs, "test/cr")
-			Expect(errs).To(BeEmpty())
+			Expect(res.errs()).To(BeEmpty())
+			Expect(res.progressed).To(BeTrue())
 			// De-duplication: ensureFolderInOrg called once → 1 create (not 2)
 			// GetFolderInOrg is called 2x within that single ensure: 404 check + main org title resolve
 			Expect(mock.GetCallCount("CreateFolderInOrg")).To(Equal(1))
@@ -2941,11 +2943,12 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				makeDeduplicDash("dash-b", "dash-b", "fail-folder"),
 			}
 
-			errs := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
+			res := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
 				map[string]struct{}{}, foldersByOrg, expectedUIDs, "test/cr")
 			// Only 1 folder error (not 2), both dashboards skipped
-			Expect(errs).To(HaveLen(1))
-			Expect(errs[0].Error()).To(ContainSubstring("folder"))
+			Expect(res.errs()).To(HaveLen(1))
+			Expect(res.apiErrs).To(HaveLen(1), "a folder failure is Grafana's, not the dashboard's")
+			Expect(res.errs()[0].Error()).To(ContainSubstring("folder"))
 			// No dashboard sync attempted
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(0))
 		})
@@ -2982,9 +2985,10 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				makeDeduplicDash("dash-a", "dash-a", "good-folder"),
 			}
 
-			errs := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
+			res := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, dashboards,
 				map[string]struct{}{}, foldersByOrg, expectedUIDs, "test/cr")
-			Expect(errs).To(BeEmpty())
+			Expect(res.errs()).To(BeEmpty())
+			Expect(res.progressed).To(BeTrue())
 			Expect(foldersByOrg[2]).To(HaveKey("good-folder"))
 		})
 	})
@@ -3217,7 +3221,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 		})
@@ -3230,7 +3234,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			// First call: populates cache
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 
@@ -3249,7 +3253,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			errs = r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(0))
 
@@ -3265,7 +3269,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			// First call: populates cache
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 
@@ -3284,7 +3288,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			errs = r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 		})
@@ -3297,7 +3301,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 			// First call: populates cache
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 
@@ -3311,7 +3315,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			errs = r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 		})
@@ -3338,7 +3342,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).To(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1),
 				"should push despite cache hit because dashboard no longer exists in Grafana")
@@ -3355,7 +3359,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				expectedUIDs := map[int64]map[string]struct{}{org.OrgID64: {}}
 				errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 					[]*grafanav1beta1.GrafanaDashboard{source},
-					map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+					map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 				Expect(errs).To(BeEmpty())
 			}
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(2))
@@ -3379,7 +3383,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 				expectedUIDs := map[int64]map[string]struct{}{org.OrgID64: {}}
 				errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 					[]*grafanav1beta1.GrafanaDashboard{source},
-					map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+					map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 				Expect(errs).To(BeEmpty())
 			}
 			// Neither org should have been pushed
@@ -3396,7 +3400,7 @@ var _ = Describe("Grafana Reconciler 'Dashboards'", Ordered, func() {
 
 			errs := r.reconcileOrgDashboards(ctx, cr, vars, org,
 				[]*grafanav1beta1.GrafanaDashboard{source},
-				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext")
+				map[string]struct{}{}, foldersByOrg, expectedUIDs, "telemetry/test-ext").errs()
 			Expect(errs).NotTo(BeEmpty())
 			Expect(mock.GetCallCount("CreateUpdateDashboardInOrg")).To(Equal(1))
 
@@ -3556,3 +3560,215 @@ var _ = Describe("cleanupOrphanDashboards — paginate before delete (orphans pa
 				"all orphaned managed dashboards must be reaped in one pass, including those past page 1")
 		})
 	})
+
+// One malformed dashboard used to abort the whole reconcile: it fails in every
+// org alike, so the "at least one org succeeded" guard never fired and every
+// later stage silently stopped for every tenant.
+var _ = Describe("a broken dashboard does not stop the operator", Label("unit"), Label("dashboards"), func() {
+	const orgID = int64(2)
+	dash := func(name, uid string) *grafanav1beta1.GrafanaDashboard {
+		d := &grafanav1beta1.GrafanaDashboard{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry"},
+			Spec: grafanav1beta1.GrafanaDashboardSpec{
+				GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{
+					JSON: fmt.Sprintf(`{"uid":"%s","title":"Dash %s"}`, uid, uid),
+				},
+			},
+		}
+		if uid != "" {
+			d.Spec.CustomUID = uid
+		}
+		return d
+	}
+	// A dashboard with no UID anywhere: our own pre-flight check rejects it.
+	noUID := func(name string) *grafanav1beta1.GrafanaDashboard {
+		return &grafanav1beta1.GrafanaDashboard{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry"},
+			Spec: grafanav1beta1.GrafanaDashboardSpec{
+				GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{JSON: `{"title":"no uid here"}`},
+			},
+		}
+	}
+	run := func(r *DashboardsReconciler, ds []*grafanav1beta1.GrafanaDashboard,
+		expectedUIDs map[int64]map[string]struct{}) orgDashboardResult {
+		org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: orgID}
+		vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
+		return r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, ds,
+			map[string]struct{}{}, map[int64]map[string]struct{}{orgID: {}}, expectedUIDs, "test/cr")
+	}
+
+	It("classifies a UID-less dashboard as the dashboard's problem, not Grafana's", func() {
+		r := &DashboardsReconciler{apiClient: newDashboardMockClient(),
+			client:   crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build(),
+			recorder: record.NewFakeRecorder(10)}
+		res := run(r, []*grafanav1beta1.GrafanaDashboard{noUID("bad"), dash("good", "good-uid")},
+			map[int64]map[string]struct{}{orgID: {}})
+
+		Expect(res.contentErrs).To(HaveLen(1))
+		Expect(res.contentErrs[0].Error()).To(ContainSubstring("has no UID"))
+		Expect(res.apiErrs).To(BeEmpty(),
+			"nothing here says Grafana is unhealthy, so the stage must not fail")
+		Expect(res.progressed).To(BeTrue(), "the healthy dashboard still landed")
+	})
+
+	It("still calls a total Grafana failure an API error", func() {
+		mock := newDashboardMockClient()
+		mock.ErrorsByOrg["CreateUpdateDashboardInOrg"] = map[int64]error{orgID: fmt.Errorf("connection refused")}
+		r := &DashboardsReconciler{apiClient: mock,
+			client: crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()}
+		res := run(r, []*grafanav1beta1.GrafanaDashboard{dash("a", "a"), dash("b", "b")},
+			map[int64]map[string]struct{}{orgID: {}})
+
+		Expect(res.apiErrs).To(HaveLen(2))
+		Expect(res.progressed).To(BeFalse(),
+			"nothing landed anywhere: the stage must fail so controller-runtime backs off")
+	})
+
+	It("protects an existing copy when the model cannot be built", func() {
+		// The orphan sweep runs regardless of these errors, so a dashboard that
+		// fails to build must still claim its UID or its live copy is deleted.
+		r := &DashboardsReconciler{apiClient: newDashboardMockClient(),
+			client:   crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build(),
+			recorder: record.NewFakeRecorder(10)}
+		broken := dash("broken", "broken-uid")
+		broken.Spec.JSON = `{"uid":"broken-uid", oops`
+		expected := map[int64]map[string]struct{}{orgID: {}}
+		res := run(r, []*grafanav1beta1.GrafanaDashboard{broken}, expected)
+
+		Expect(res.contentErrs).NotTo(BeEmpty())
+		Expect(expected[orgID]).To(HaveKey("broken-uid"),
+			"a build failure must not make the live copy look like an orphan")
+	})
+
+	It("tells the author on their own object, once, not every reconcile", func() {
+		rec := record.NewFakeRecorder(20)
+		r := &DashboardsReconciler{apiClient: newDashboardMockClient(),
+			client:                 crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build(),
+			recorder:               rec,
+			contentProblemReported: map[string]string{}}
+		bad := noUID("bad")
+		for i := 0; i < 5; i++ {
+			r.contentProblemSeen = map[string]struct{}{} // a fresh pass
+			run(r, []*grafanav1beta1.GrafanaDashboard{bad}, map[int64]map[string]struct{}{orgID: {}})
+			r.clearRecoveredContentProblems()
+		}
+		Expect(rec.Events).To(HaveLen(1), "latched: five reconciles, one event")
+		var msg string
+		Eventually(rec.Events).Should(Receive(&msg))
+		Expect(msg).To(ContainSubstring("not synced to tenant orgs"))
+		Expect(msg).To(ContainSubstring("has no UID"))
+
+		By("forgetting the problem once the dashboard disappears")
+		r.pruneContentProblems(nil)
+		Expect(r.contentProblemReported).To(BeEmpty())
+	})
+})
+
+var _ = Describe("a folder outage still fails the stage", Label("unit"), Label("dashboards"), func() {
+	It("does not report an org as healthy just because every dashboard was skipped", func() {
+		// The folder error skips each dashboard before it is counted as
+		// eligible, so "nothing eligible" must not be mistaken for "nothing wrong".
+		mock := newDashboardMockClient()
+		mock.ErrorsByOrg["CreateFolderInOrg"] = map[int64]error{2: fmt.Errorf("grafana unreachable")}
+		r := &DashboardsReconciler{apiClient: mock,
+			client: crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build()}
+		org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: 2}
+		vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
+		d := &grafanav1beta1.GrafanaDashboard{
+			ObjectMeta: metav1.ObjectMeta{Name: "d", Namespace: "telemetry"},
+			Spec: grafanav1beta1.GrafanaDashboardSpec{
+				GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{
+					CustomUID: "d-uid", JSON: `{"uid":"d-uid","title":"D"}`},
+				FolderUID: "some-folder",
+			},
+		}
+		res := r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org,
+			[]*grafanav1beta1.GrafanaDashboard{d}, map[string]struct{}{},
+			map[int64]map[string]struct{}{2: {}}, map[int64]map[string]struct{}{2: {}}, "test/cr")
+
+		Expect(res.apiErrs).NotTo(BeEmpty())
+		Expect(res.progressed).To(BeFalse(),
+			"an org where nothing could be pushed because Grafana failed is not healthy")
+	})
+})
+
+var _ = Describe("classifying build failures", Label("unit"), Label("dashboards"), func() {
+	const orgID = int64(2)
+	build := func(mock *dashboardMockClient, json string) orgDashboardResult {
+		r := &DashboardsReconciler{apiClient: mock,
+			client:                 crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build(),
+			recorder:               record.NewFakeRecorder(10),
+			contentProblemReported: map[string]string{},
+			contentProblemSeen:     map[string]struct{}{}}
+		org := &extv1alpha1.TenantOrg{Name: testOrgName, OrgID: 2, OrgID64: orgID}
+		vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{org}}
+		d := &grafanav1beta1.GrafanaDashboard{
+			ObjectMeta: metav1.ObjectMeta{Name: "d", Namespace: "telemetry"},
+			Spec: grafanav1beta1.GrafanaDashboardSpec{
+				GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{CustomUID: "d-uid", JSON: json},
+			},
+		}
+		return r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org,
+			[]*grafanav1beta1.GrafanaDashboard{d}, map[string]struct{}{},
+			map[int64]map[string]struct{}{orgID: {}}, map[int64]map[string]struct{}{orgID: {}}, "test/cr")
+	}
+
+	It("calls malformed JSON a content problem", func() {
+		res := build(newDashboardMockClient(), `{"uid":"d-uid", oops`)
+		Expect(res.contentErrs).To(HaveLen(1))
+		Expect(res.apiErrs).To(BeEmpty())
+	})
+
+	It("calls a Grafana failure inside the model build an API problem", func() {
+		// buildDashboardModel reads from Grafana. If that read failing were taken
+		// for a content problem, a full outage would report the stage healthy and
+		// lose its backoff — the operator would look fine while syncing nothing.
+		mock := newDashboardMockClient()
+		mock.ErrorsByOrg["GetDashboardInOrg"] = map[int64]error{orgID: fmt.Errorf("connection refused")}
+		res := build(mock, `{"uid":"d-uid","title":"D"}`)
+		Expect(res.contentErrs).To(BeEmpty(), "an unreachable Grafana is not the dashboard's fault")
+		Expect(res.apiErrs).NotTo(BeEmpty())
+		Expect(res.progressed).To(BeFalse())
+	})
+})
+
+var _ = Describe("content-problem recovery is decided per pass, not per org", Label("unit"), Label("dashboards"), func() {
+	It("reports one event across repeated passes over several orgs", func() {
+		// Content errors are structural today, so they fail in every org alike and
+		// a per-org clear would never fire. Pinned anyway: a tenant-dependent
+		// content error would otherwise re-event every reconcile.
+		rec := record.NewFakeRecorder(50)
+		r := &DashboardsReconciler{apiClient: newDashboardMockClient(),
+			client:                 crfake.NewClientBuilder().WithScheme(testHelper.GetScheme()).Build(),
+			recorder:               rec,
+			contentProblemReported: map[string]string{}}
+		orgA := &extv1alpha1.TenantOrg{Name: "tenant-a", OrgID: 2, OrgID64: 2}
+		orgB := &extv1alpha1.TenantOrg{Name: "tenant-b", OrgID: 3, OrgID64: 3}
+		vars := &extv1alpha1.OperatorReconcileVars{Organisations: []*extv1alpha1.TenantOrg{orgA, orgB}}
+		// No UID: fails identically in both orgs, which is the common shape.
+		bad := &grafanav1beta1.GrafanaDashboard{
+			ObjectMeta: metav1.ObjectMeta{Name: "bad", Namespace: "telemetry"},
+			Spec: grafanav1beta1.GrafanaDashboardSpec{
+				GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{JSON: `{"title":"no uid"}`},
+			},
+		}
+		good := &grafanav1beta1.GrafanaDashboard{
+			ObjectMeta: metav1.ObjectMeta{Name: "good", Namespace: "telemetry"},
+			Spec: grafanav1beta1.GrafanaDashboardSpec{
+				GrafanaContentSpec: grafanav1beta1.GrafanaContentSpec{CustomUID: "g", JSON: `{"uid":"g","title":"G"}`},
+			},
+		}
+		ds := []*grafanav1beta1.GrafanaDashboard{bad, good}
+		for pass := 0; pass < 4; pass++ {
+			r.contentProblemSeen = map[string]struct{}{}
+			for _, org := range []*extv1alpha1.TenantOrg{orgA, orgB} {
+				r.reconcileOrgDashboards(context.Background(), &extv1alpha1.Grafana{}, vars, org, ds,
+					map[string]struct{}{},
+					map[int64]map[string]struct{}{2: {}, 3: {}},
+					map[int64]map[string]struct{}{2: {}, 3: {}}, "test/cr")
+			}
+			r.clearRecoveredContentProblems()
+		}
+		Expect(rec.Events).To(HaveLen(1), "four passes over two orgs must still produce one event")
+	})
+})

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -615,10 +616,15 @@ var _ = Describe("GitOpsViewDashboardInvalid event latching", Label("unit"), Lab
 		return templates
 	}
 
+	// Counts the author-facing copy only; the Grafana CR gets the same notice
+	// prefixed `dashboard "<name>"`.
 	drain := func() []string {
 		var out []string
 		for len(rec.Events) > 0 {
-			out = append(out, <-rec.Events)
+			m := <-rec.Events
+			if !strings.Contains(m, `dashboard "`) {
+				out = append(out, m)
+			}
 		}
 		return out
 	}
@@ -670,7 +676,7 @@ var _ = Describe("GitOps view copies carry their own tag", Label("unit"), Label(
 		t := r.buildGitOpsViewTemplate(context.TODO(), gitOpsViewCR(true), "ns/cr",
 			viewDashCR("traces", `{"uid":"traces","panels":[]}`, nil),
 			[]*extv1alpha1.TenantOrg{{Name: "alpha", OrgID64: 10, Status: extv1alpha1.TenantOrgStatusActive}},
-			map[string]map[string]struct{}{}, nil)
+			map[string]map[string]struct{}{}, nil, nil, nil)
 		Expect(t.buildErr).To(BeNil())
 		Expect(string(t.body)).To(ContainSubstring(GitOpsViewDashboardTag))
 		Expect(string(t.body)).NotTo(ContainSubstring(sharedDashboardTag))
@@ -680,7 +686,7 @@ var _ = Describe("GitOps view copies carry their own tag", Label("unit"), Label(
 	It("tells the author how to set a UID in a way their CRD accepts", func() {
 		r := &AggregatedViewsReconciler{recorder: record.NewFakeRecorder(10)}
 		t := r.buildGitOpsViewTemplate(context.TODO(), gitOpsViewCR(true), "ns/cr",
-			viewDashCR("nouid", `{"title":"no uid"}`, nil), nil, nil, nil)
+			viewDashCR("nouid", `{"title":"no uid"}`, nil), nil, nil, nil, nil, nil)
 		Expect(t.buildErr).To(MatchError(ContainSubstring(`set "uid" inside spec.json`)))
 	})
 })
@@ -696,10 +702,15 @@ var _ = Describe("GitOps view event noise control", Label("unit"), Label("aggreg
 		return d
 	}
 
+	// Each notice lands twice on purpose: on the GrafanaDashboard for its author
+	// and on the Grafana CR for the operator. These specs count the former.
 	drain := func(rec *record.FakeRecorder) []string {
 		var out []string
 		for len(rec.Events) > 0 {
-			out = append(out, <-rec.Events)
+			m := <-rec.Events
+			if !strings.Contains(m, `dashboard "`) {
+				out = append(out, m)
+			}
 		}
 		return out
 	}
@@ -790,10 +801,12 @@ var _ = Describe("GitOps view event noise control", Label("unit"), Label("aggreg
 // purgeClient serves per-org dashboards by UID and records deletes.
 type purgeClient struct {
 	*utils.FullMockGrafanaClient
-	present map[string]*api.GrafanaDashboard // "org/uid" -> dashboard
-	getErr  error
-	gets    int
-	deleted []string
+	present   map[string]*api.GrafanaDashboard // "org/uid" -> dashboard
+	getErr    error
+	searchErr error
+	gets      int
+	searches  int
+	deleted   []string
 }
 
 func (m *purgeClient) GetDashboardInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDashboard, error) {
@@ -806,6 +819,23 @@ func (m *purgeClient) GetDashboardInOrg(_ context.Context, orgID int64, uid stri
 		return nil, notFound{}
 	}
 	return d, nil
+}
+
+// SearchInOrg is how the purge establishes presence, so it must reflect the same
+// contents as GetDashboardInOrg.
+func (m *purgeClient) SearchInOrg(_ context.Context, orgID int64, _ *api.GrafanaSearchParams) ([]*api.GrafanaSearchResult, error) {
+	m.searches++
+	if m.searchErr != nil {
+		return nil, m.searchErr
+	}
+	var out []*api.GrafanaSearchResult
+	prefix := fmt.Sprintf("%d/", orgID)
+	for k := range m.present {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, &api.GrafanaSearchResult{UID: strings.TrimPrefix(k, prefix), Type: api.GrafanaSearchTypeDashboard})
+		}
+	}
+	return out, nil
 }
 
 func (m *purgeClient) DeleteDashboardInOrg(_ context.Context, orgID int64, uid string) (*api.GrafanaDefaultResponse, error) {
@@ -832,7 +862,8 @@ var _ = Describe("purging tenant-org copies of aggregate-view dashboards", Label
 	managed := &api.GrafanaDashboard{Dashboard: api.GrafanaDashboardDetail{UID: "traces", Tags: []string{managedDashboardTag}}}
 	handMade := &api.GrafanaDashboard{Dashboard: api.GrafanaDashboardDetail{UID: "traces", Tags: []string{"someone-elses"}}}
 	newR := func(mock *purgeClient) *DashboardsReconciler {
-		return &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{}, viewScopePurged: map[string]struct{}{}}
+		return &DashboardsReconciler{apiClient: mock, hashCache: map[string]string{},
+			viewScopePurged: map[string]struct{}{}, viewScopeChecked: map[string]time.Time{}}
 	}
 
 	It("removes the operator's own copy from every tenant org", func() {
@@ -868,21 +899,163 @@ var _ = Describe("purging tenant-org copies of aggregate-view dashboards", Label
 			r.purgeViewBoundTenantCopies(context.TODO(), gitOpsViewCR(true), vars(), map[string]string{"traces": "traces"})
 		}
 		Expect(mock.deleted).To(ConsistOf("10/traces"))
-		Expect(mock.gets).To(Equal(2), "one probe per tenant org, then latched")
+		Expect(mock.gets).To(Equal(1),
+			"a GET happens only for a copy that actually exists — never as a 404 probe")
+		Expect(mock.searches).To(Equal(2),
+			"one listing per tenant org, then throttled for the recheck interval")
+	})
+
+	It("keeps re-checking an org where nothing was found, because the index can lag", func() {
+		// The retrofit case is exactly when a copy exists but may not be indexed
+		// yet. Latching on absence there would leave the stale copy forever.
+		mock := &purgeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
+			present: map[string]*api.GrafanaDashboard{}}
+		r := newR(mock)
+		r.purgeViewBoundTenantCopies(context.TODO(), gitOpsViewCR(true), vars(), map[string]string{"traces": "traces"})
+		Expect(r.viewScopePurged).To(BeEmpty(), "absence must not be recorded as resolved")
+
+		By("the copy shows up once the index catches up")
+		mock.present["10/traces"] = managed
+		r.viewScopeChecked = map[string]time.Time{} // simulate the recheck interval elapsing
+		r.purgeViewBoundTenantCopies(context.TODO(), gitOpsViewCR(true), vars(), map[string]string{"traces": "traces"})
+		Expect(mock.deleted).To(ConsistOf("10/traces"))
 	})
 
 	It("retries after a failed read instead of latching", func() {
 		mock := &purgeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
-			present: map[string]*api.GrafanaDashboard{}, getErr: errors.New("grafana unreachable")}
+			present: map[string]*api.GrafanaDashboard{}, searchErr: errors.New("grafana unreachable")}
 		r := newR(mock)
 		r.purgeViewBoundTenantCopies(context.TODO(), gitOpsViewCR(true), vars(), map[string]string{"traces": "traces"})
 		Expect(r.viewScopePurged).To(BeEmpty(), "an unknown state must not be latched as done")
 	})
+
+	It("survives a zero-value reconciler instead of panicking on a nil map", func() {
+		// The type is also constructed bare, and a nil map write panics.
+		mock := &purgeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(),
+			present: map[string]*api.GrafanaDashboard{"10/traces": managed}}
+		bare := &DashboardsReconciler{apiClient: mock}
+		Expect(func() {
+			bare.purgeViewBoundTenantCopies(context.TODO(), gitOpsViewCR(true), vars(), map[string]string{"traces": "traces"})
+		}).NotTo(Panic())
+		Expect(mock.deleted).To(ConsistOf("10/traces"))
+	})
+
+	It("stops paging when the server ignores ?page= instead of looping forever", func(ctx SpecContext) {
+		// A server that repeats page 1 would spin forever, so a regression hangs
+		// rather than fails — hence the node timeout.
+		present := map[string]*api.GrafanaDashboard{}
+		for i := 0; i < 1000; i++ { // exactly one full page
+			present[fmt.Sprintf("10/d%d", i)] = managed
+		}
+		mock := &purgeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(), present: present}
+		r := newR(mock)
+		r.purgeViewBoundTenantCopies(ctx, gitOpsViewCR(true), vars(), map[string]string{"traces": "traces"})
+		Expect(mock.searches).To(BeNumerically("<=", 4),
+			"one repeated full page must end the walk, not restart it")
+	}, NodeTimeout(10*time.Second))
 
 	It("does nothing at all with no view-bound dashboards", func() {
 		mock := &purgeClient{FullMockGrafanaClient: utils.NewFullMockGrafanaClient(), present: map[string]*api.GrafanaDashboard{}}
 		r := newR(mock)
 		r.purgeViewBoundTenantCopies(context.TODO(), gitOpsViewCR(true), vars(), nil)
 		Expect(mock.gets).To(BeZero())
+	})
+})
+
+// ---- the author must be told, on their own object -------------------------
+
+var _ = Describe("problems are reported on the GrafanaDashboard itself", Label("unit"), Label("aggregator"), func() {
+	// A tester whose dashboard never appeared found nothing on their own CR: every
+	// signal went to the Grafana CR in the operator's namespace. They went digging
+	// in operator logs and reported an unrelated line as the bug.
+	tenants := []*extv1alpha1.TenantOrg{{Name: "alpha", OrgID64: 10, Status: extv1alpha1.TenantOrgStatusActive}}
+	synced := []metav1.Condition{{Type: "DashboardSynchronized", Status: metav1.ConditionTrue,
+		Reason: "Synced", LastTransitionTime: metav1.Now(), Message: "ok"}}
+
+	dash := func(name, json string) *grafanav1beta1.GrafanaDashboard {
+		d := viewDashCR(name, json, nil)
+		d.Status.Conditions = synced
+		return d
+	}
+
+	// eventsFor splits the fake recorder's stream by which object it targeted.
+	// FakeRecorder does not record the object, so the two are distinguished by the
+	// message shape: the Grafana CR copy is prefixed with `dashboard "<name>"`.
+	drain := func(rec *record.FakeRecorder) (onDashboard, onGrafanaCR []string) {
+		for len(rec.Events) > 0 {
+			m := <-rec.Events
+			if strings.Contains(m, `dashboard "`) {
+				onGrafanaCR = append(onGrafanaCR, m)
+			} else {
+				onDashboard = append(onDashboard, m)
+			}
+		}
+		return
+	}
+
+	It("reports an unresolvable datasource ref on both objects", func() {
+		rec := record.NewFakeRecorder(20)
+		d := dash("broken", `{"uid":"broken","panels":[{"datasource":{"type":"x","uid":"nope"}}]}`)
+		k8s := newDashboardClient(d)
+		r := &AggregatedViewsReconciler{
+			recorder: rec, gitOpsViewReported: map[string]string{},
+			dbHelper: &DashboardsReconciler{client: k8s, apiReader: k8s, hashCache: map[string]string{}},
+		}
+		templates, _ := r.runGitOpsViewPhase(context.TODO(), gitOpsViewCR(true), "ns/cr", tenants, nil,
+			[]*grafanav1beta1.GrafanaDashboard{d}, nil)
+		Expect(templates).To(HaveLen(1))
+
+		onDash, onCR := drain(rec)
+		Expect(onDash).To(HaveLen(1), "the author's own object must carry the reason")
+		Expect(onDash[0]).To(And(
+			ContainSubstring("GitOpsViewDashboardInvalid"),
+			ContainSubstring("not delivered to aggregate views"),
+			ContainSubstring(`unresolvable datasource ref "nope"`)))
+		Expect(onCR).To(HaveLen(1), "and the operator still sees it on the Grafana CR")
+		Expect(onCR[0]).To(ContainSubstring(`dashboard "broken"`))
+	})
+
+	It("warns when a perfectly valid dashboard reached nobody", func() {
+		// The worst case to debug: no error, no dashboard.
+		rec := record.NewFakeRecorder(20)
+		t := &viewDashboardTemplate{
+			source:    dash("lonely", `{"uid":"lonely","panels":[]}`),
+			crName:    "lonely",
+			mirrorUID: deriveGitOpsViewUID("lonely"),
+			body:      []byte(`{"uid":"x"}`),
+			refPlans:  map[string]*viewRefPlan{},
+		}
+		r := &AggregatedViewsReconciler{recorder: rec, gitOpsViewReported: map[string]string{}}
+		report := newGitOpsViewReport([]*viewDashboardTemplate{t})
+
+		r.reportGitOpsViewRecipients(gitOpsViewCR(true), "ns/cr", []*viewDashboardTemplate{t}, report)
+		onDash, _ := drain(rec)
+		Expect(onDash).To(HaveLen(1))
+		Expect(onDash[0]).To(And(
+			ContainSubstring("GitOpsViewDashboardNoRecipients"),
+			ContainSubstring("not delivered to any aggregate view")))
+
+		By("and it says where the per-user reasons are when some were withheld")
+		rec2 := record.NewFakeRecorder(20)
+		r2 := &AggregatedViewsReconciler{recorder: rec2, gitOpsViewReported: map[string]string{}}
+		report2 := newGitOpsViewReport([]*viewDashboardTemplate{t})
+		report2.recordWithheld("lonely")
+		r2.reportGitOpsViewRecipients(gitOpsViewCR(true), "ns/cr", []*viewDashboardTemplate{t}, report2)
+		onDash2, _ := drain(rec2)
+		Expect(onDash2[0]).To(ContainSubstring("gitOpsViewWithheld"))
+	})
+
+	It("goes quiet once the dashboard is delivered", func() {
+		rec := record.NewFakeRecorder(20)
+		t := &viewDashboardTemplate{
+			source: dash("fine", `{"uid":"fine","panels":[]}`), crName: "fine",
+			mirrorUID: deriveGitOpsViewUID("fine"), body: []byte(`{"uid":"x"}`),
+			refPlans: map[string]*viewRefPlan{},
+		}
+		r := &AggregatedViewsReconciler{recorder: rec, gitOpsViewReported: map[string]string{}}
+		report := newGitOpsViewReport([]*viewDashboardTemplate{t})
+		report.recordReceived("fine")
+		r.reportGitOpsViewRecipients(gitOpsViewCR(true), "ns/cr", []*viewDashboardTemplate{t}, report)
+		Expect(rec.Events).To(BeEmpty())
 	})
 })

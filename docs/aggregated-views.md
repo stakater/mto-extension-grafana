@@ -146,7 +146,15 @@ spec:
 
 Give the dashboard a stable **`uid` inside the JSON body** (as above). Older grafana-operator CRDs also accept `spec.customUID`, but newer ones renamed that field to `spec.uid` and reject the old spelling — a `uid` in the body works on every version, and it is what the operator reads either way.
 
-**Write datasource refs as the plain base UID** — `tempo`, the UID from your `GrafanaDatasource`. Never the `m-u-…` or `m-…` UID you see in a browser: those are derived per view, and the operator fills in the right one for each person.
+**Prefer the plain base UID for datasource refs** — `tempo`, the UID from your `GrafanaDatasource`. That is the clearest thing to commit, because the operator swaps in the right per-reader UID anyway.
+
+You do not have to hand-edit an export, though. A dashboard built in the UI and exported works as-is: the operator normalizes every UID it recognizes back to the base before deciding who gets the dashboard, including
+
+- the per-view `m-u-…` / `m-…` UIDs a browser shows you,
+- the per-tenant `tempo-<tenant>` form,
+- the `${DS_TEMPO}` placeholders Grafana writes when you export with **Export for sharing externally** (resolved by plugin type, as long as exactly one managed datasource has that type).
+
+Two things are refused, with the reason on the dashboard's own events: the legacy string form (`"datasource": "Tempo"` — a name and a UID are indistinguishable, so guessing could point a panel at the wrong data), and a dashboard whose **own** `uid` is one of the operator's copies, which means an operator-managed copy was exported instead of the dashboard you authored.
 
 ### Who gets it, and what they see
 

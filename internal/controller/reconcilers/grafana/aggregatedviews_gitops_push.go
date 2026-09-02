@@ -167,6 +167,11 @@ func (r *AggregatedViewsReconciler) pushGitOpsViewDashboards(
 			expectedFolderUIDs[t.folderUID] = struct{}{}
 			continue
 		}
+		// Deliberately after the buildErr branch: an unreadable source makes the
+		// audience untrustworthy too, and protecting the copy must not depend on it.
+		if len(intersectTenants(userTenants, t.allowedTenants)) == 0 {
+			continue // not this user's dashboard at all; silent by design
+		}
 		if t.withheldReason != "" {
 			// Deterministically unshippable. NOT marked expected, so an existing copy
 			// is reaped rather than left with dangling refs — a broken panel is worse
@@ -301,6 +306,15 @@ func resolveViewDashboardForUser(
 		}
 		for tenant := range inScope {
 			effectiveSet[tenant] = struct{}{}
+		}
+	}
+
+	// The renderer matches refs as WRITTEN, which for a normalized form is not the
+	// base UID the plan is keyed by — without these entries the author's own
+	// datasource survives into every reader's copy.
+	for literal, base := range t.refLiterals {
+		if uid, ok := resolved[base]; ok {
+			resolved[literal] = uid
 		}
 	}
 

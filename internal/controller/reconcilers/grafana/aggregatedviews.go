@@ -386,6 +386,9 @@ func (r *AggregatedViewsReconciler) Reconcile(ctx context.Context, cr *extv1alph
 
 	cr.Status.AggregatedViews = statuses
 	if pv.GitOpsViewDashboards {
+		r.reportGitOpsViewRecipients(cr, crKey, viewTemplates, perDashboardReport)
+	}
+	if pv.GitOpsViewDashboards {
 		cr.Status.GitOpsViewDashboards = perDashboardReport.statuses()
 	} else {
 		cr.Status.GitOpsViewDashboards = nil

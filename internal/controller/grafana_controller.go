@@ -155,7 +155,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	vars := &extv1alpha1.OperatorReconcileVars{}
 	allTenantErrors := map[string]string{}
 	stages := GetInstallationStages()
-	for _, stage := range stages {
+	for i, stage := range stages {
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
@@ -183,6 +183,12 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
 			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
+			// Later stages will not run; leaving their conditions at the previous
+			// pass's value makes them read healthy while doing nothing.
+			for _, later := range stages[i+1:] {
+				utils.SetCondGen(ext, later, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling,
+					fmt.Sprintf("%s: not evaluated, stage %s failed first", later, stage))
+			}
 			vars.TenantErrors = allTenantErrors
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
@@ -386,10 +392,6 @@ func (r *GrafanaReconciler) applyBurstWindow(
 	return baseline
 }
 
-// updateStatusWithRetry re-fetches the latest CR, copies the desired status
-// conditions onto it, and updates /status with retry on conflict. This avoids
-// failures when the CR's resourceVersion changes during the reconcile cycle
-// (e.g., OperatorConfig spec defaults, external annotation patches).
 // aggregateViewAnnotationsChanged reports whether either aggregate-view
 // annotation's VALUE differs between two versions of an object. Comparing values
 // rather than presence means a rewrite to the same value is correctly treated as
@@ -410,6 +412,10 @@ func aggregateViewAnnotationsChanged(oldObj, newObj client.Object) bool {
 	return false
 }
 
+// updateStatusWithRetry re-fetches the latest CR, copies the desired status
+// conditions onto it, and updates /status with retry on conflict. This avoids
+// failures when the CR's resourceVersion changes during the reconcile cycle
+// (e.g., OperatorConfig spec defaults, external annotation patches).
 func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types.NamespacedName, desired *extv1alpha1.Grafana) error {
 	log := logf.FromContext(ctx).WithName("updateStatusWithRetry")
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/template"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -360,23 +359,33 @@ func (r *GrafanaConfigReconciler) buildOrgMapping(ctx context.Context, ext *extv
 		}
 	}
 
+	// Compiled once so a broken alternative is reported once, not per tenant.
+	trm := ext.Spec.TenantRoleMapping
+	rolePatterns := []struct {
+		set         rolePatternSet
+		grafanaRole string
+	}{
+		{compileRolePattern(ctx, string(extv1alpha1.TenantOwner), trm.Owner.Pattern), utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole)},
+		{compileRolePattern(ctx, string(extv1alpha1.TenantEditor), trm.Editor.Pattern), utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole)},
+		{compileRolePattern(ctx, string(extv1alpha1.TenantViewer), trm.Viewer.Pattern), utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole)},
+	}
+
+	// The cached client lists in map order; the SSO settings compare is byte for byte.
+	slices.SortFunc(mtoList.Items, func(a, b v1beta3.Tenant) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+
 	for _, ten := range mtoList.Items {
 		orgID, ok := orgIDMap[ten.Name]
 		if !ok {
 			log.Info("tenant has no corresponding Grafana org; SSO mapping will be incomplete", "tenant", ten.Name)
 			continue
 		}
-
-		trm := ext.Spec.TenantRoleMapping
-
-		ownerGroup := r.rolePatternTemplate(ctx, ten, "owner", trm.Owner)
-		appendMapping(ownerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Owner.GrafanaRole), ten.Name)
-
-		editorGroup := r.rolePatternTemplate(ctx, ten, "editor", trm.Editor)
-		appendMapping(editorGroup, orgID, utils.GrafanaRoleTypeToString(trm.Editor.GrafanaRole), ten.Name)
-
-		viewerGroup := r.rolePatternTemplate(ctx, ten, "viewer", trm.Viewer)
-		appendMapping(viewerGroup, orgID, utils.GrafanaRoleTypeToString(trm.Viewer.GrafanaRole), ten.Name)
+		for _, rp := range rolePatterns {
+			for _, group := range rp.set.render(ctx, ten.Name) {
+				appendMapping(group, orgID, rp.grafanaRole, ten.Name)
+			}
+		}
 	}
 
 	var filtered []string
@@ -445,26 +454,12 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 		)
 	}
 
-	// Handle "pattern1 || pattern2" for a single Grafana role
+	// The admin pattern is matched literally; it is never rendered.
 	looper := func(pattern string, grafanaRole extv1alpha1.GrafanaRoleType) []string {
-		var exprs []string
-		pattern = strings.TrimSpace(pattern)
-		if pattern == "" {
-			return exprs
-		}
-
-		if strings.Contains(pattern, "||") {
-			for part := range strings.SplitSeq(pattern, "||") {
-				e := buildExpr(part, grafanaRole)
-				if e != "" {
-					exprs = append(exprs, e)
-				}
-			}
-		} else {
-			e := buildExpr(pattern, grafanaRole)
-			if e != "" {
-				exprs = append(exprs, e)
-			}
+		parts := splitAdminPattern(ctx, pattern)
+		exprs := make([]string, 0, len(parts))
+		for _, part := range parts {
+			exprs = append(exprs, buildExpr(part, grafanaRole))
 		}
 		return exprs
 	}
@@ -484,31 +479,6 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 	}
 
 	return fmt.Sprintf("%s || '%s'", strings.Join(exprs, " || "), fallback)
-}
-
-func (r *GrafanaConfigReconciler) rolePatternTemplate(
-	ctx context.Context,
-	tenant v1beta3.Tenant,
-	role string,
-	entry extv1alpha1.TenantRoleMappingEntry,
-) string {
-	log := logf.FromContext(ctx)
-	tmpl := utils.NewRoleMappingTemplate(tenant.Name, role)
-	t, err := template.New(tenant.Name + "_" + role).Parse(entry.Pattern)
-	if err != nil {
-		log.Error(err, "failed to parse role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
-		// Return "" (appendMapping skips empty) rather than the raw pattern: a
-		// broken template must NOT be baked into org_mapping as a dead literal that
-		// never matches, which would silently deny the tenant's users their role.
-		return ""
-	}
-
-	builder := &strings.Builder{}
-	if err := t.Execute(builder, tmpl); err != nil {
-		log.Error(err, "failed to execute role pattern template", "tenant", tenant.Name, "pattern", entry.Pattern)
-		return "" // see parse-error note above: skip, don't emit a dead literal
-	}
-	return builder.String()
 }
 
 func (r *GrafanaConfigReconciler) getFallbackRole(ext *extv1alpha1.Grafana) string {

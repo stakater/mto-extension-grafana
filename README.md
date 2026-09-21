@@ -313,6 +313,26 @@ Default patterns use the format `tenant-{{ .Tenant }}-{{ .Role }}s`:
 
 **Cluster admins** are mapped using the `admin` role with pattern `clusteradmin || cluster-admin` (assigns GrafanaAdmin server-wide privileges).
 
+**Template functions and alternatives (owner, editor, viewer):** these patterns support `upper` and `lower` (for example `{{ .Tenant | upper }}`), and several alternatives can be separated by `||`. Each alternative becomes its own `org_mapping` entry, so one role can match IDP groups with different naming conventions:
+
+```yaml
+spec:
+  tenantRoleMapping:
+    owner:
+      grafanaRole: admin
+      pattern: "dlg-tier2-{{ .Tenant | upper }}-owner || dlg-tier2-{{ .Tenant }}-owner"
+```
+
+For tenant `plankton`, both `dlg-tier2-PLANKTON-owner` and `dlg-tier2-plankton-owner` map to **Admin** in the **plankton** organization. Grafana matches group names case-sensitively, so the spelling in the pattern must match the IDP group exactly.
+
+Three rules apply:
+
+- An alternative without `{{ .Tenant }}` (for example `platform-admins`) matches that group in **every** tenant organization.
+- A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks, and must not end with a backslash. Grafana uses those to tokenize `org_mapping`, so such an alternative is dropped and logged as an error instead of being sent. A literal colon can be written as `\:`, which Grafana reads as an escaped colon.
+- The `admin` pattern is matched literally and supports `||`. Alternatives containing template syntax, quotes, backslashes or pipes are dropped and logged, because they would break the `role_attribute_path` expression for every login.
+
+**Upgrade note:** before `||` support for tenant roles, a tenant pattern that contained `||` was sent to Grafana as one literal, and Grafana's tokenizer let only the last alternative match. Every alternative now matches, so review any existing tenant pattern that contains `||` before upgrading.
+
 #### Role hierarchy
 
 ```text
@@ -454,7 +474,7 @@ Each role (`admin`, `owner`, `editor`, `viewer`) has two fields:
 
 | Field | Description |
 |-------|-------------|
-| `pattern` | Pattern to match against IDP group claims (supports `{{ .Tenant }}` and `{{ .Role }}` templates) |
+| `pattern` | Group name to match against IDP group claims; `\|\|` separates alternatives. For `owner`, `editor` and `viewer` it is a Go template with `{{ .Tenant }}`, `{{ .Role }}` and the `upper` / `lower` functions. The `admin` pattern is matched literally |
 | `grafanaRole` | Grafana role to assign: `grafanaadmin`, `admin`, `editor`, `viewer`, `none` |
 
 **Defaults:**
@@ -470,7 +490,7 @@ Each role (`admin`, `owner`, `editor`, `viewer`) has two fields:
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `tieBreakStrategy` | `highest` | When user matches multiple roles: `highest`, `lowest`, `deny` |
+| `tieBreakStrategy` | `highest` | When two roles map the same group to the same org: `highest`, `lowest`, `deny`. Alternatives of one role that render to the same group are merged first and never trigger the strategy |
 | `fallback` | `deny` | When no role matches: `deny`, `allow`, `viewer`, `editor`, `admin` |
 
 ### Example configurations

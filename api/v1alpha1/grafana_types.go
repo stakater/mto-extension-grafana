@@ -188,12 +188,26 @@ type TenantRoleMappingEntry struct {
 	GrafanaRole GrafanaRoleType `json:"grafanaRole,omitempty"`
 	// The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 	//
-	// The pattern supports Go templating and the following variables are available:
+	// Several alternatives can be separated by `||`; each alternative is matched on its own,
+	// e.g. `clusteradmin || cluster-admin`.
+	//
+	// For the owner, editor and viewer roles the pattern is a Go template rendered once per tenant:
 	// - `{{ .Tenant }}`: The tenant name.
-	// - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+	// - `{{ .Role }}`: The role name (owner, editor, viewer).
+	// - `upper` and `lower` functions, e.g. `{{ .Tenant | upper }}`.
+	// Example: `dlg-{{ .Tenant | upper }}-owner || dlg-{{ .Tenant }}-owner` maps both spellings to the tenant's org.
+	// An alternative without `{{ .Tenant }}` matches the same group in every tenant org.
+	// A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks,
+	// and must not end with a backslash; such alternatives are dropped and logged. A literal colon can be
+	// written as `\:`, which Grafana reads as an escaped colon.
+	//
+	// The admin pattern is matched literally. Alternatives containing template syntax, quotes, backslashes or
+	// pipes are dropped and logged.
+	//
+	// When omitted, the operator defaults the admin pattern to `clusteradmin || cluster-admin` and the
+	// tenant role patterns to `tenant-{{ .Tenant }}-{{ .Role }}s`.
 	//
 	// +optional
-	// +default="tenant-{{ .Tenant }}-{{ .Role }}s"
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,xDescriptors="urn:alm:descriptor:com.tectonic.ui:text",displayName="Role Mapping Pattern"
 	Pattern string `json:"pattern,omitempty"`
 }

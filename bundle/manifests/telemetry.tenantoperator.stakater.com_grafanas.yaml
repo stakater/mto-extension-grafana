@@ -38,6 +38,91 @@ spec:
             type: object
           spec:
             properties:
+              aggregatedViews:
+                description: AggregatedViews enables per-user aggregated-view orgs.
+                properties:
+                  enabled:
+                    type: boolean
+                  folderPrefix:
+                    default: '[{{ .Tenant }}] '
+                    description: |-
+                      FolderPrefix is a Go template applied to each mirrored folder title.
+                      Available variables: {{ .Tenant }}.
+                    type: string
+                  mirrorManualDashboards:
+                    description: |-
+                      MirrorManualDashboards, when true, also mirrors dashboards that exist
+                      in a tenant org but are NOT backed by a GrafanaDashboard CR (i.e.,
+                      created manually via the Grafana UI / API).
+
+                      Use case: developers iterate dashboards in ClickOps style before
+                      committing to GitOps. Without this flag, those in-flight dashboards
+                      are invisible in aggregated views; only GitOps-deployed dashboards
+                      appear.
+
+                      Trade-off: more API calls per reconcile (one Search + one GET per
+                      manual dashboard per tenant). Hash-caches short-circuit unchanged
+                      content so steady-state cost is modest.
+                    type: boolean
+                  shareUserDashboards:
+                    description: |-
+                      ShareUserDashboards, when true, mirrors dashboards created by hand
+                      INSIDE an aggregate-view org (ClickOps, non-mirror UID) into the
+                      aggregate-view org of every user whose tenant memberships cover all
+                      tenants the dashboard's datasources query. Sharing is access-preserving:
+                      a user never receives a dashboard that queries a tenant they don't
+                      belong to. Copies are operator-owned mirrors ("m-s-" UIDs, tagged
+                      mto-shared) placed in a per-author "Shared — <login>" folder: author
+                      edits propagate, author deletion removes the copies, and recipients'
+                      local edits are overwritten when the source changes.
+
+                      Disabling the flag reaps all copies on the next reconcile; authors'
+                      originals are never touched.
+
+                      Only meaningful alongside useMinTenantRole: true (the default Viewer
+                      role cannot create dashboards). Default false.
+                    type: boolean
+                  unionTraceDatasource:
+                    description: |-
+                      UnionTraceDatasource adds a single cross-tenant Tempo datasource to each
+                      aggregated-view org, so a distributed trace can be followed across the
+                      tenants in that view. Its X-Scope-OrgID is the pipe-joined set of the
+                      tenants mirrored into the view (i.e. the user's own tenants); Tempo
+                      merges those partitions on read and returns the full stitched trace.
+
+                      It is access-preserving by construction: an aggregated-view org only
+                      contains the user's own tenants, so the union can never reference a
+                      tenant the user is not a member of.
+
+                      Requires a synchronized Tempo GrafanaDatasource (type=tempo) carrying an
+                      X-Scope-OrgID header. Disabled by default.
+                    properties:
+                      enabled:
+                        description: Enabled turns on the union Tempo datasource in
+                          each aggregated-view org.
+                        type: boolean
+                    type: object
+                  useMinTenantRole:
+                    description: |-
+                      UseMinTenantRole controls the owner's role in their aggregated-view org.
+
+                        false (default) — every owner is Viewer in their aggregated view.
+                          Safe: no privilege escalation, but Grafana Explore (incl. traces)
+                          requires Editor+ and is therefore unavailable from the aggregated
+                          view. Users switch to a tenant org for Explore.
+
+                        true — the owner is granted the MIN of their tenant org roles
+                          (Admin > Editor > Viewer). If they are Editor+ in every tenant
+                          they belong to, they get Editor in the aggregated view and can
+                          use Explore. If ANY tenant restricts them to Viewer, the
+                          aggregated view is Viewer too — preserving the most restrictive
+                          tenant's intent.
+
+                      Org membership management remains the operator's. Editor in Grafana
+                      cannot invite other users, so this does not enable cross-tenant
+                      content leakage via membership manipulation.
+                    type: boolean
+                type: object
               deletionPolicy:
                 default: Delete
                 description: DeletionPolicyType defines the policy for handling resource
@@ -45,6 +130,10 @@ spec:
                 enum:
                 - Delete
                 - Orphan
+                type: string
+              resyncInterval:
+                description: ResyncInterval is the periodic reconciliation interval.
+                  Defaults to 30s.
                 type: string
               scaffolding:
                 description: Additional configuration for scaffolding resources.
@@ -66,7 +155,15 @@ spec:
                     type: string
                 type: object
               server:
-                description: Reference to the Grafana server details
+                description: |-
+                  ServerSpec references the managed Grafana instance.
+
+                  Exactly one Grafana extension CR may target a given instance. The instance's
+                  orgs, datasources, and dashboards are discovered globally (they carry no
+                  per-CR ownership), so two CRs pointing at the same instance would delete each
+                  other's aggregated-view orgs and mirrors. When a duplicate is detected the
+                  operator deterministically keeps one owner CR reconciling and blocks the rest
+                  with a Blocked Ready condition + a DuplicateInstanceTarget event.
                 properties:
                   name:
                     description: Name of the Grafana instance
@@ -202,13 +299,27 @@ spec:
                         - none
                         type: string
                       pattern:
-                        default: tenant-{{ .Tenant }}-{{ .Role }}s
                         description: |-
                           The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 
-                          The pattern supports Go templating and the following variables are available:
+                          Several alternatives can be separated by `||`; each alternative is matched on its own,
+                          e.g. `clusteradmin || cluster-admin`.
+
+                          For the owner, editor and viewer roles the pattern is a Go template rendered once per tenant:
                           - `{{ .Tenant }}`: The tenant name.
-                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                          - `{{ .Role }}`: The role name (owner, editor, viewer).
+                          - `upper` and `lower` functions, e.g. `{{ .Tenant | upper }}`.
+                          Example: `dlg-{{ .Tenant | upper }}-owner || dlg-{{ .Tenant }}-owner` maps both spellings to the tenant's org.
+                          An alternative without `{{ .Tenant }}` matches the same group in every tenant org.
+                          A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks,
+                          and must not end with a backslash; such alternatives are dropped and logged. A literal colon can be
+                          written as `\:`, which Grafana reads as an escaped colon.
+
+                          The admin pattern is matched literally. Alternatives containing template syntax, quotes, backslashes or
+                          pipes are dropped and logged.
+
+                          When omitted, the operator defaults the admin pattern to `clusteradmin || cluster-admin` and the
+                          tenant role patterns to `tenant-{{ .Tenant }}-{{ .Role }}s`.
                         type: string
                     type: object
                   editor:
@@ -226,13 +337,27 @@ spec:
                         - none
                         type: string
                       pattern:
-                        default: tenant-{{ .Tenant }}-{{ .Role }}s
                         description: |-
                           The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 
-                          The pattern supports Go templating and the following variables are available:
+                          Several alternatives can be separated by `||`; each alternative is matched on its own,
+                          e.g. `clusteradmin || cluster-admin`.
+
+                          For the owner, editor and viewer roles the pattern is a Go template rendered once per tenant:
                           - `{{ .Tenant }}`: The tenant name.
-                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                          - `{{ .Role }}`: The role name (owner, editor, viewer).
+                          - `upper` and `lower` functions, e.g. `{{ .Tenant | upper }}`.
+                          Example: `dlg-{{ .Tenant | upper }}-owner || dlg-{{ .Tenant }}-owner` maps both spellings to the tenant's org.
+                          An alternative without `{{ .Tenant }}` matches the same group in every tenant org.
+                          A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks,
+                          and must not end with a backslash; such alternatives are dropped and logged. A literal colon can be
+                          written as `\:`, which Grafana reads as an escaped colon.
+
+                          The admin pattern is matched literally. Alternatives containing template syntax, quotes, backslashes or
+                          pipes are dropped and logged.
+
+                          When omitted, the operator defaults the admin pattern to `clusteradmin || cluster-admin` and the
+                          tenant role patterns to `tenant-{{ .Tenant }}-{{ .Role }}s`.
                         type: string
                     type: object
                   fallback:
@@ -260,13 +385,27 @@ spec:
                         - none
                         type: string
                       pattern:
-                        default: tenant-{{ .Tenant }}-{{ .Role }}s
                         description: |-
                           The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 
-                          The pattern supports Go templating and the following variables are available:
+                          Several alternatives can be separated by `||`; each alternative is matched on its own,
+                          e.g. `clusteradmin || cluster-admin`.
+
+                          For the owner, editor and viewer roles the pattern is a Go template rendered once per tenant:
                           - `{{ .Tenant }}`: The tenant name.
-                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                          - `{{ .Role }}`: The role name (owner, editor, viewer).
+                          - `upper` and `lower` functions, e.g. `{{ .Tenant | upper }}`.
+                          Example: `dlg-{{ .Tenant | upper }}-owner || dlg-{{ .Tenant }}-owner` maps both spellings to the tenant's org.
+                          An alternative without `{{ .Tenant }}` matches the same group in every tenant org.
+                          A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks,
+                          and must not end with a backslash; such alternatives are dropped and logged. A literal colon can be
+                          written as `\:`, which Grafana reads as an escaped colon.
+
+                          The admin pattern is matched literally. Alternatives containing template syntax, quotes, backslashes or
+                          pipes are dropped and logged.
+
+                          When omitted, the operator defaults the admin pattern to `clusteradmin || cluster-admin` and the
+                          tenant role patterns to `tenant-{{ .Tenant }}-{{ .Role }}s`.
                         type: string
                     type: object
                   tieBreakStrategy:
@@ -292,13 +431,27 @@ spec:
                         - none
                         type: string
                       pattern:
-                        default: tenant-{{ .Tenant }}-{{ .Role }}s
                         description: |-
                           The pattern to match against the claim value. The match is if any of the group claims contains the value it will be a match.
 
-                          The pattern supports Go templating and the following variables are available:
+                          Several alternatives can be separated by `||`; each alternative is matched on its own,
+                          e.g. `clusteradmin || cluster-admin`.
+
+                          For the owner, editor and viewer roles the pattern is a Go template rendered once per tenant:
                           - `{{ .Tenant }}`: The tenant name.
-                          - `{{ .Role }}`: The role name (admin, owner, editor, viewer).
+                          - `{{ .Role }}`: The role name (owner, editor, viewer).
+                          - `upper` and `lower` functions, e.g. `{{ .Tenant | upper }}`.
+                          Example: `dlg-{{ .Tenant | upper }}-owner || dlg-{{ .Tenant }}-owner` maps both spellings to the tenant's org.
+                          An alternative without `{{ .Tenant }}` matches the same group in every tenant org.
+                          A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks,
+                          and must not end with a backslash; such alternatives are dropped and logged. A literal colon can be
+                          written as `\:`, which Grafana reads as an escaped colon.
+
+                          The admin pattern is matched literally. Alternatives containing template syntax, quotes, backslashes or
+                          pipes are dropped and logged.
+
+                          When omitted, the operator defaults the admin pattern to `clusteradmin || cluster-admin` and the
+                          tenant role patterns to `tenant-{{ .Tenant }}-{{ .Role }}s`.
                         type: string
                     type: object
                 type: object
@@ -306,6 +459,67 @@ spec:
           status:
             description: GrafanaStatus defines the observed state of Grafana Extension.
             properties:
+              aggregatedViews:
+                description: AggregatedViews reports per-user aggregated-view state.
+                items:
+                  description: AggregatedViewStatus describes one user's aggregated-view
+                    org.
+                  properties:
+                    dashboardCount:
+                      type: integer
+                    datasourceCount:
+                      type: integer
+                    error:
+                      type: string
+                    lastSyncTime:
+                      type: string
+                    login:
+                      type: string
+                    orgID:
+                      format: int64
+                      type: integer
+                    orgName:
+                      type: string
+                    phase:
+                      description: |-
+                        AggregatedViewPhase is the lifecycle state of a single user's aggregated
+                        view. Kept as a typed string so callers can't pass arbitrary literals.
+                      type: string
+                    sharedAuthoredCount:
+                      description: |-
+                        SharedAuthoredCount is the number of SHAREABLE dashboards discovered in
+                        this user's aggregate view — candidates for propagation. Whether each one
+                        actually reaches anybody depends on every colleague's own tenant access,
+                        which is evaluated per recipient; a candidate with zero qualifying
+                        recipients still counts here.
+                      type: integer
+                    sharedDashboardCount:
+                      description: |-
+                        SharedDashboardCount is the number of shared-dashboard copies (m-s-)
+                        present in this user's aggregate view this cycle. Kept separate from
+                        DashboardCount, which retains its tenant-mirror-only meaning.
+                      type: integer
+                    sharedWithheld:
+                      description: |-
+                        SharedWithheld lists (bounded to 5, sorted) this author's dashboards
+                        that were NOT propagated, as "<title-or-UID>: <reason>" — e.g. an
+                        unresolvable datasource ref or a library panel. Overflow is noted as
+                        "+N more (see logs)".
+                      items:
+                        type: string
+                      type: array
+                    tenants:
+                      items:
+                        type: string
+                      type: array
+                    userID:
+                      format: int64
+                      type: integer
+                  required:
+                  - login
+                  - orgName
+                  type: object
+                type: array
               conditions:
                 description: Conditions represent the latest available observations
                   of the Grafana Extension's state.
@@ -364,6 +578,13 @@ spec:
                   - type
                   type: object
                 type: array
+              managedFolderUIDs:
+                description: ManagedFolderUIDs tracks folder UIDs created by the operator
+                  in tenant orgs.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               observedGeneration:
                 description: |-
                   ObservedGeneration is the most recent generation observed for this Grafana Extension.
@@ -373,6 +594,16 @@ spec:
               phase:
                 description: Phase represents the current phase of the Grafana Extension.
                 type: string
+              strayMirrorTenantOrgs:
+                description: |-
+                  StrayMirrorTenantOrgs lists tenant orgs that contain mirror-prefixed
+                  ("m-") content the operator never writes there — a sign of manual import
+                  or an older aggregator version. Reported for visibility only; the operator
+                  does not delete it. Bounded by the number of tenant orgs (usually empty).
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               tenantStatus:
                 description: TenantStatus provides detailed status information for
                   each tenant managed by the Grafana Extension.

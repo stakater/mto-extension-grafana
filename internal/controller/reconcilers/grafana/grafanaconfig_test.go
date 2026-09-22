@@ -29,9 +29,11 @@ import (
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/httpclient"
 	reconcilers "github.com/stakater-ab/mto-extension-grafana/internal/controller/reconcilers"
 	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
+	mtocommon "github.com/stakater-ab/tenant-operator/api/common"
 	mto "github.com/stakater-ab/tenant-operator/api/v1beta3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	//logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -411,6 +413,35 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			Expect(result).To(ContainSubstring("contains(role,"))
 		})
 
+		DescribeTable("drops admin alternatives that would break the JMESPath literal and keeps the valid ones",
+			func(pattern, dropped string) {
+				ext := &extv1alpha1.Grafana{
+					Spec: extv1alpha1.GrafanaSpec{
+						TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+							Admin: extv1alpha1.TenantRoleMappingEntry{
+								Pattern:     pattern,
+								GrafanaRole: extv1alpha1.GrafanaServerAdmin,
+							},
+						},
+					},
+				}
+				vars := &extv1alpha1.OperatorReconcileVars{
+					Idp: extv1alpha1.SsoInlineSpec{RoleAttributeName: "groups"},
+				}
+
+				result := r.buildRoleAttributePath(context.TODO(), ext, vars)
+
+				Expect(result).To(ContainSubstring("'clusteradmin'"))
+				Expect(result).NotTo(ContainSubstring(dropped))
+			},
+			Entry("template syntax is never rendered for admin, so it is dropped rather than sent as a dead literal",
+				"{{ .Tenant | upper }}-admins || clusteradmin", "{{"),
+			Entry("a single quote would terminate the JMESPath string",
+				"O'Brien-admins || clusteradmin", "O'Brien"),
+			Entry("a backslash would escape inside the JMESPath string",
+				`domain\admins || clusteradmin`, `domain\admins`),
+		)
+
 		DescribeTable("should include correct fallback role",
 			func(fallback extv1alpha1.FallbackStrategyType, expectedFallback string) {
 				ext := &extv1alpha1.Grafana{
@@ -635,60 +666,6 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 			result := buildOrgIDMapFromVars(vars)
 			Expect(result).NotTo(BeNil())
 			Expect(result).To(HaveLen(0))
-		})
-	})
-
-	// ---- rolePatternTemplate tests ----
-	Context("rolePatternTemplate", Label("unit"), Label("grafanaconfig"), func() {
-		var r *GrafanaConfigReconciler
-
-		BeforeEach(func() {
-			r = &GrafanaConfigReconciler{}
-		})
-
-		It("should resolve {{.Tenant}} and {{.Role}} in pattern", func() {
-			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "my-team"}}
-			entry := extv1alpha1.TenantRoleMappingEntry{
-				Pattern:     "tenant-{{.Tenant}}-{{.Role}}s",
-				GrafanaRole: extv1alpha1.GrafanaAdmin,
-			}
-
-			result := r.rolePatternTemplate(context.TODO(), tenant, "owner", entry)
-			Expect(result).To(Equal("tenant-my-team-owners"))
-		})
-
-		It("returns empty (skipped) on invalid template syntax — not the raw pattern", func() {
-			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
-			entry := extv1alpha1.TenantRoleMappingEntry{
-				Pattern:     "bad-{{.Missing",
-				GrafanaRole: extv1alpha1.GrafanaViewer,
-			}
-
-			result := r.rolePatternTemplate(context.TODO(), tenant, "viewer", entry)
-			// A parse error must NOT emit the raw pattern as a dead literal into
-			// org_mapping (it would never match → silent no-role). "" → appendMapping
-			// skips it, and the error is logged.
-			Expect(result).To(BeEmpty())
-		})
-
-		It("returns empty on a template EXECUTE error (unknown field), not the raw pattern", func() {
-			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
-			entry := extv1alpha1.TenantRoleMappingEntry{
-				Pattern:     "tenant-{{ .Nope }}-viewers",
-				GrafanaRole: extv1alpha1.GrafanaViewer,
-			}
-			Expect(r.rolePatternTemplate(context.TODO(), tenant, "viewer", entry)).To(BeEmpty())
-		})
-
-		It("should return empty string for empty pattern", func() {
-			tenant := mto.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}
-			entry := extv1alpha1.TenantRoleMappingEntry{
-				Pattern:     "",
-				GrafanaRole: extv1alpha1.GrafanaEditor,
-			}
-
-			result := r.rolePatternTemplate(context.TODO(), tenant, "editor", entry)
-			Expect(result).To(BeEmpty())
 		})
 	})
 
@@ -929,9 +906,182 @@ var _ = Describe("Grafana Reconciler 'GrafanaConfig'", Ordered, func() {
 				"non-duplicate patterns should still appear")
 		})
 
-		It("should allow the same pattern for different orgs", func() {
-			// The same group name is valid for different orgs (different orgIDs).
-			// Deduplication only applies when both pattern AND orgID match.
+		It("should emit one org mapping entry per || alternative in a tenant role pattern", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			tenantName := testHelper.GetTenantName()
+			orgIDMap := map[string]string{tenantName: "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "dlg-{{ .Tenant | upper }}-owner || dlg-{{ .Tenant }}-owner",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "dlg-{{ .Tenant }}-viewer",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(
+				"dlg-" + strings.ToUpper(tenantName) + "-owner:2:Admin," +
+					"dlg-" + tenantName + "-owner:2:Admin," +
+					"dlg-" + tenantName + "-viewer:2:Viewer"))
+		})
+
+		It("should not deny a mapping when || alternatives of one role render identically under deny strategy", func() {
+			// lower and plain collide on a lower-case name; deny must not blank them.
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+
+			tenantName := testHelper.GetTenantName()
+			orgIDMap := map[string]string{tenantName: "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "dlg-{{ .Tenant | lower }}-owner || dlg-{{ .Tenant }}-owner",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						TieBreakStrategy: extv1alpha1.TieBreakStrategyFallback,
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tenantName).To(Equal(strings.ToLower(tenantName)),
+				"fixture must be lower case, or lower and plain do not collide")
+			Expect(result).To(Equal("dlg-" + tenantName + "-owner:2:Admin"))
+		})
+
+		DescribeTable("resolves a cross-role collision between alternatives per tieBreakStrategy",
+			func(strategy extv1alpha1.TieBreakStrategyType, expected string) {
+				mock := newConfigMockClient()
+				r := &GrafanaConfigReconciler{
+					client:    testHelper.GetGlobals().GetK8sWatchClient(),
+					apiClient: mock,
+				}
+				tenantName := testHelper.GetTenantName()
+				orgIDMap := map[string]string{tenantName: "2"}
+				ext := &extv1alpha1.Grafana{
+					Spec: extv1alpha1.GrafanaSpec{
+						TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+							Owner: extv1alpha1.TenantRoleMappingEntry{
+								Pattern:     "shared-{{ .Tenant }} || dlg-{{ .Tenant }}-owner",
+								GrafanaRole: extv1alpha1.GrafanaAdmin,
+							},
+							Editor: extv1alpha1.TenantRoleMappingEntry{
+								Pattern:     "shared-{{ .Tenant }}",
+								GrafanaRole: extv1alpha1.GrafanaEditor,
+							},
+							Viewer: extv1alpha1.TenantRoleMappingEntry{
+								Pattern:     "dlg-{{ .Tenant }}-viewer",
+								GrafanaRole: extv1alpha1.GrafanaViewer,
+							},
+							TieBreakStrategy: strategy,
+						},
+					},
+				}
+
+				result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(Equal(strings.ReplaceAll(expected, "<t>", tenantName)))
+			},
+			Entry("highest keeps Admin for the shared group; the owner's other spelling is untouched",
+				extv1alpha1.TieBreakStrategyHighest,
+				"shared-<t>:2:Admin,dlg-<t>-owner:2:Admin,dlg-<t>-viewer:2:Viewer"),
+			Entry("lowest gives the two owner spellings different Grafana roles",
+				extv1alpha1.TieBreakStrategyLowest,
+				"shared-<t>:2:Editor,dlg-<t>-owner:2:Admin,dlg-<t>-viewer:2:Viewer"),
+			Entry("deny drops only the shared group; the owner's other spelling survives",
+				extv1alpha1.TieBreakStrategyFallback,
+				"dlg-<t>-owner:2:Admin,dlg-<t>-viewer:2:Viewer"),
+		)
+
+		It("drops a role whose every alternative is broken and keeps the other roles", func() {
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{
+				client:    testHelper.GetGlobals().GetK8sWatchClient(),
+				apiClient: mock,
+			}
+			tenantName := testHelper.GetTenantName()
+			orgIDMap := map[string]string{tenantName: "2"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "bad-{{ .Missing || dlg-{{ .Nope }}-owner",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+						Editor: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{ .Tenant }}-{{ .Role }}s",
+							GrafanaRole: extv1alpha1.GrafanaEditor,
+						},
+						Viewer: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "tenant-{{ .Tenant }}-{{ .Role }}s",
+							GrafanaRole: extv1alpha1.GrafanaViewer,
+						},
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(context.TODO(), ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal("tenant-" + tenantName + "-editors:2:Editor,tenant-" + tenantName + "-viewers:2:Viewer"))
+		})
+
+		It("emits tenants in name order and maps a static alternative into every tenant org", func() {
+			ctx := context.TODO()
+			k8s := testHelper.GetGlobals().GetK8sWatchClient()
+			for _, name := range []string{"zz-sort-tenant", "aa-sort-tenant"} {
+				ten := &mto.Tenant{
+					ObjectMeta: metav1.ObjectMeta{Name: name},
+					Spec: mto.TenantSpec{
+						AccessControl: mto.AccessControl{Owners: mtocommon.Members{Users: []string{"owner1"}}},
+					},
+				}
+				DeferCleanup(func() { Expect(client.IgnoreNotFound(k8s.Delete(ctx, ten))).To(Succeed()) })
+				Expect(k8s.Create(ctx, ten)).To(Succeed())
+			}
+
+			mock := newConfigMockClient()
+			r := &GrafanaConfigReconciler{client: k8s, apiClient: mock}
+			tenantName := testHelper.GetTenantName()
+			orgIDMap := map[string]string{"zz-sort-tenant": "9", tenantName: "2", "aa-sort-tenant": "7"}
+			ext := &extv1alpha1.Grafana{
+				Spec: extv1alpha1.GrafanaSpec{
+					TenantRoleMapping: extv1alpha1.TenantRoleMapping{
+						Owner: extv1alpha1.TenantRoleMappingEntry{
+							Pattern:     "platform-admins || tenant-{{ .Tenant }}-{{ .Role }}s",
+							GrafanaRole: extv1alpha1.GrafanaAdmin,
+						},
+					},
+				},
+			}
+
+			result, err := r.buildOrgMapping(ctx, ext, orgIDMap)
+			Expect(err).NotTo(HaveOccurred())
+			// The dedup key is (group, orgID), so the static group repeats per org.
+			Expect(result).To(Equal(
+				"platform-admins:7:Admin,tenant-aa-sort-tenant-owners:7:Admin," +
+					"platform-admins:2:Admin,tenant-" + tenantName + "-owners:2:Admin," +
+					"platform-admins:9:Admin,tenant-zz-sort-tenant-owners:9:Admin"))
+		})
+
+		It("should keep all distinct patterns for one org", func() {
 			mock := newConfigMockClient()
 			r := &GrafanaConfigReconciler{
 				client:    testHelper.GetGlobals().GetK8sWatchClient(),

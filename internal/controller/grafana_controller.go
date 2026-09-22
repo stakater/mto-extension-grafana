@@ -155,7 +155,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 	vars := &extv1alpha1.OperatorReconcileVars{}
 	allTenantErrors := map[string]string{}
 	stages := GetInstallationStages()
-	for _, stage := range stages {
+	for i, stage := range stages {
 		log.V(1).Info("setting conditions for stage", "stage", stage)
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
@@ -183,6 +183,12 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
 			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
+			// Later stages will not run; leaving their conditions at the previous
+			// pass's value makes them read healthy while doing nothing.
+			for _, later := range stages[i+1:] {
+				utils.SetCondGen(ext, later, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling,
+					fmt.Sprintf("%s: not evaluated, stage %s failed first", later, stage))
+			}
 			vars.TenantErrors = allTenantErrors
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
@@ -386,6 +392,26 @@ func (r *GrafanaReconciler) applyBurstWindow(
 	return baseline
 }
 
+// aggregateViewAnnotationsChanged reports whether either aggregate-view
+// annotation's VALUE differs between two versions of an object. Comparing values
+// rather than presence means a rewrite to the same value is correctly treated as
+// no change.
+func aggregateViewAnnotationsChanged(oldObj, newObj client.Object) bool {
+	if oldObj == nil || newObj == nil {
+		return false
+	}
+	oldAnn, newAnn := oldObj.GetAnnotations(), newObj.GetAnnotations()
+	for _, key := range []string{
+		reconcilers_grafana.AggregateViewAnnotationKey,
+		reconcilers_grafana.AggregateViewFolderAnnotationKey,
+	} {
+		if oldAnn[key] != newAnn[key] {
+			return true
+		}
+	}
+	return false
+}
+
 // updateStatusWithRetry re-fetches the latest CR, copies the desired status
 // conditions onto it, and updates /status with retry on conflict. This avoids
 // failures when the CR's resourceVersion changes during the reconcile cycle
@@ -405,6 +431,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.ManagedFolderUIDs = desired.Status.ManagedFolderUIDs
 		latest.Status.AggregatedViews = desired.Status.AggregatedViews
 		latest.Status.StrayMirrorTenantOrgs = desired.Status.StrayMirrorTenantOrgs
+		latest.Status.GitOpsViewDashboards = desired.Status.GitOpsViewDashboards
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err
@@ -578,7 +605,18 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	dsPred := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return true },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration()
+			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+				return true
+			}
+			// Annotations do NOT bump metadata.generation, so opting a dashboard
+			// into (or out of) aggregate views is invisible to the generation
+			// check above and would only be noticed at the next resync.
+			//
+			// Deliberately narrower than predicate.AnnotationChangedPredicate: only
+			// the values of THIS feature's own annotations are compared. ArgoCD
+			// rewrites tracking and last-applied annotations on every sync, and a
+			// blanket annotation predicate would enqueue on all of that churn.
+			return aggregateViewAnnotationsChanged(e.ObjectOld, e.ObjectNew)
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool { return true }, // optional
 	}

@@ -47,10 +47,53 @@ const (
 	defaultDisabledAnnotationKey = "mto.grafana/disabled"
 	defaultTenantAnnotationKey   = "mto.grafana/tenant"
 
+	// AggregateViewAnnotationKey opts a GrafanaDashboard into aggregate views:
+	// the operator pushes it into every qualifying user's aggregate-view org
+	// instead of into tenant orgs. Unlike the tenant and disabled keys it is NOT
+	// renameable via spec.scaffolding.annotations — opt-in must not depend on
+	// per-instance configuration, or the same manifest would mean different
+	// things in different clusters.
+	AggregateViewAnnotationKey = "mto.grafana/aggregate-view"
+
+	// AggregateViewFolderAnnotationKey names the folder an aggregate-view
+	// dashboard is placed in, in every recipient's org. Optional.
+	AggregateViewFolderAnnotationKey = "mto.grafana/aggregate-view-folder"
+
+	// DefaultGitOpsViewFolderTitle is the folder aggregate-view dashboards land
+	// in when AggregateViewFolderAnnotationKey is absent or blank.
+	DefaultGitOpsViewFolderTitle = "Platform Dashboards"
+
 	// LabelSsoSecret is applied to SSO secrets so the manager's
 	// label-filtered cache only watches relevant secrets.
 	LabelSsoSecret = "mto.grafana/sso-secret"
 )
+
+// isAggregateViewDashboard reports whether a resource's annotations opt it into
+// aggregate views. Parsing deliberately matches the existing disabled-key
+// convention (trim + case-insensitive "true"), so "True", "TRUE", and " true "
+// all opt in while "false", "1", and "yes" do not.
+//
+// Note this is NOT gated on spec.scaffolding.mode: the mode decides how tenant
+// SCOPING is expressed, not whether a dashboard is a view dashboard. Tenant
+// scoping for an opted-in CR still goes through shouldSyncForTenant, which does
+// honor the mode.
+func isAggregateViewDashboard(annotations map[string]string) bool {
+	if annotations == nil {
+		return false
+	}
+	return strings.EqualFold(trimStr(annotations[AggregateViewAnnotationKey]), "true")
+}
+
+// gitOpsViewFolderTitle returns the folder title an opted-in dashboard should
+// land in: the annotation when it carries a non-blank value, else the default.
+func gitOpsViewFolderTitle(annotations map[string]string) string {
+	if annotations != nil {
+		if title := trimStr(annotations[AggregateViewFolderAnnotationKey]); title != "" {
+			return title
+		}
+	}
+	return DefaultGitOpsViewFolderTitle
+}
 
 func resolveScaffoldingAnnotationKeys(ext *extensionv1alpha1.Grafana) (string, string) {
 	disabledKey := defaultDisabledAnnotationKey

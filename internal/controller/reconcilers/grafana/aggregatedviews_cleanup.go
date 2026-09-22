@@ -66,6 +66,10 @@ func (r *AggregatedViewsReconciler) cleanupOrphanMirrorContent(
 				if isSharedMirrorUID(hit.UID) {
 					delete(r.sharedOrphanSince, sharedOrphanKey(crKey, aggregatedOrgID, hit.UID))
 				}
+				// A copy that is PRESENT can still be WRONG: a reader with edit rights
+				// can save over it, and the hash cache would go on skipping the push
+				// because the source never changed. Revert that.
+				r.revertGitOpsViewDrift(ctx, crKey, aggregatedOrgID, hit.UID)
 				continue
 			}
 			// Orphan mirror — delete only when the expected set is trustworthy.
@@ -290,6 +294,15 @@ func (j *folderKeepJudge) reasonFor(uid string) string {
 			// Shared copies have their own orphan-grace lifecycle in the
 			// dashboard sweep; the container must not pre-empt it via cascade.
 			reason = "contains shared copy " + hit.UID
+			break
+		}
+		if isGitOpsViewUID(hit.UID) {
+			// GitOps view copies are judged from the dashboard listing taken
+			// earlier THIS pass, so a copy deleted moments ago still shows up
+			// here. Keeping the folder means it is removed one cycle later,
+			// once the listing agrees the copies are gone — never by cascade
+			// while a live copy is still inside.
+			reason = "contains GitOps view dashboard " + hit.UID
 			break
 		}
 	}

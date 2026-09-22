@@ -49,6 +49,37 @@ spec:
                       FolderPrefix is a Go template applied to each mirrored folder title.
                       Available variables: {{ .Tenant }}.
                     type: string
+                  gitOpsViewDashboards:
+                    description: |-
+                      GitOpsViewDashboards, when true, pushes GrafanaDashboard CRs annotated
+                      "mto.grafana/aggregate-view: true" into the aggregate-view org of every
+                      user who qualifies for them, instead of into tenant orgs.
+
+                      Use case: a dashboard that queries the cross-tenant union datasource can
+                      only exist inside an aggregate-view org — the union datasource has no
+                      counterpart in any tenant org — so today such a dashboard must be built by
+                      hand and lives only in Grafana's database. This flag makes it expressible
+                      as code.
+
+                      Datasource refs in the CR are written as plain BASE UIDs (e.g. "tempo").
+                      The operator resolves each one per recipient: the union datasource when the
+                      recipient has two or more in-scope tenants for it, that recipient's own
+                      tenant datasource when they have exactly one, and the dashboard is skipped
+                      for a user with none. Refs that cannot be resolved withhold the dashboard
+                      with a reason rather than shipping a broken panel.
+
+                      An opted-in CR is aggregate-view ONLY: it is excluded from the tenant-org
+                      push and from tenant-mirror bundles, so exactly one copy exists per view.
+                      Annotating a CR that previously synced to tenant orgs therefore REMOVES its
+                      tenant-org dashboards; a GitOpsViewDashboardScopeChanged event is emitted
+                      before that deletion.
+
+                      Only inline spec.json is supported. Copies are operator-owned mirrors
+                      ("m-g-" UIDs) in a folder named by "mto.grafana/aggregate-view-folder"
+                      (default "Platform Dashboards"): author edits propagate, recipients' local
+                      edits are overwritten on the next source change, and disabling the flag
+                      reaps every copy. Default false.
+                    type: boolean
                   mirrorManualDashboards:
                     description: |-
                       MirrorManualDashboards, when true, also mirrors dashboards that exist
@@ -415,6 +446,32 @@ spec:
                       type: integer
                     error:
                       type: string
+                    gitOpsViewCount:
+                      description: |-
+                        GitOpsViewCount is the number of GitOps-defined view dashboard copies
+                        (m-g-) present in this user's aggregate view this cycle. Kept separate
+                        from DashboardCount, which retains its tenant-mirror-only meaning.
+                      type: integer
+                    gitOpsViewScopes:
+                      description: |-
+                        GitOpsViewScopes reports the EFFECTIVE tenant set behind each delivered
+                        copy, as "<title-or-name>: <tenant>|<tenant>". It exists because narrowing
+                        is otherwise invisible: a user holding three tenants who receives a
+                        dashboard whose datasource serves two gets a correct but narrower
+                        dashboard, and nothing else would tell them the third tenant's data is
+                        absent. Bounded and summarized like GitOpsViewWithheld.
+                      items:
+                        type: string
+                      type: array
+                    gitOpsViewWithheld:
+                      description: |-
+                        GitOpsViewWithheld lists (bounded to 5, sorted) opted-in dashboards NOT
+                        delivered to this user, as "<title-or-name>: <reason>" — e.g. an
+                        unresolvable datasource ref, or two or more required tenants with no union
+                        datasource to cover them. Overflow is noted as "+N more (see logs)".
+                      items:
+                        type: string
+                      type: array
                     lastSyncTime:
                       type: string
                     login:
@@ -520,6 +577,46 @@ spec:
                   - reason
                   - status
                   - type
+                  type: object
+                type: array
+              gitOpsViewDashboards:
+                description: |-
+                  GitOpsViewDashboards reports, per opted-in GrafanaDashboard, how many
+                  users received a copy and how many were withheld — the "who got this
+                  dashboard?" question answered without reading operator logs. Populated
+                  only while spec.aggregatedViews.gitOpsViewDashboards is enabled.
+                items:
+                  description: |-
+                    GitOpsViewDashboardStatus is the per-dashboard delivery report for one
+                    opted-in GrafanaDashboard CR.
+                  properties:
+                    error:
+                      description: |-
+                        Error is set when the dashboard could not be prepared at all this cycle
+                        (unparseable body, non-inline source, no resolvable UID), in which case
+                        existing copies are retained rather than deleted.
+                      type: string
+                    mirrorUID:
+                      description: |-
+                        MirrorUID is the deterministic "m-g-" UID its copies carry in every
+                        aggregate-view org.
+                      type: string
+                    name:
+                      description: Name is the GrafanaDashboard CR name.
+                      type: string
+                    received:
+                      description: Received is the number of users whose aggregate
+                        view holds a copy.
+                      type: integer
+                    withheld:
+                      description: |-
+                        Withheld is the number of users for whom the dashboard was deliberately
+                        not delivered (an unresolvable ref, or no datasource covering the tenants
+                        it needs). Users who are simply outside the dashboard's audience are not
+                        counted here.
+                      type: integer
+                  required:
+                  - name
                   type: object
                 type: array
               managedFolderUIDs:

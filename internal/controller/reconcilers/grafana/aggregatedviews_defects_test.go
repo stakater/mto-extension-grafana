@@ -290,7 +290,7 @@ var _ = Describe("dashboards orphan cleanup only reaps tagged operator dashboard
 		managedFolders := map[int64]map[string]struct{}{11: {"org-11-default": {}}}
 		crProtected := map[int64]map[string]struct{}{11: {"cr-dash": {}}} // only the live CR is protected
 
-		r.cleanupOrphanDashboards(context.TODO(), orgs, managedFolders, crProtected)
+		r.cleanupOrphanDashboards(context.TODO(), orgs, managedFolders, crProtected, nil)
 
 		// User ClickOps dashboard is untagged -> never deleted, even sharing the folder.
 		Expect(mock.deleted).NotTo(ContainElement("clickops-dash"))

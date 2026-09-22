@@ -1,0 +1,26 @@
+# Extension CR for the GitOps aggregate-view dashboard e2e: aggregated views +
+# the cross-tenant union Tempo datasource (a view dashboard resolves to it for a
+# two-tenant user) + gitOpsViewDashboards.
+#
+# useMinTenantRole is left false: view dashboards are pushed by the operator, so
+# unlike the ClickOps sharing feature this needs no editing rights in the view.
+apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1
+kind: Grafana
+metadata:
+  name: grafana-sample
+  namespace: mto-extension-grafana-system
+spec:
+  deletionPolicy: Delete
+  scaffolding:
+    mode: OnAnnotation
+  server:
+    name: grafana
+    namespace: telemetry
+  sso:
+    mode: disabled
+  aggregatedViews:
+    enabled: true
+    folderPrefix: "Tenant {{ .Tenant }} — "
+    gitOpsViewDashboards: true
+    unionTraceDatasource:
+      enabled: true

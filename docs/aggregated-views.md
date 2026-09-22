@@ -53,6 +53,7 @@ spec:
 | `mirrorManualDashboards` | `false` | Also mirror dashboards created by hand in a **tenant org** (not just GitOps `GrafanaDashboard` CRs). |
 | `shareUserDashboards` | `false` | Share dashboards created by hand **inside an aggregated view** with colleagues who can access the same data — see **Sharing dashboards you create in your view**. |
 | `unionTraceDatasource.enabled` | `false` | Add a cross-tenant "all tenants" trace datasource — see **Cross-tenant traces**. |
+| `gitOpsViewDashboards` | `false` | Let a `GrafanaDashboard` resource define a dashboard **for aggregated views** — see **Aggregate-view dashboards as code**. |
 
 > **One CR per instance.** Only one `Grafana` CR may manage a given Grafana instance. If a duplicate is created, the operator keeps the original one working and marks the duplicate `Blocked`.
 
@@ -101,6 +102,7 @@ Grafana content comes from two places, and the operator treats them very differe
 What this means for your aggregated view:
 
 - **GitOps dashboards** from your tenants are **always** mirrored into your view.
+- A GitOps dashboard can also be written **for the view itself** rather than for a tenant — see **Aggregate-view dashboards as code**. That is the only way to put the cross-tenant "all tenants" datasource on a dashboard as code.
 - **ClickOps dashboards** in your tenants are mirrored **only if** the admin sets `mirrorManualDashboards: true`. Otherwise they stay in the tenant org and don't show up in your view.
 - The **mirrors** in your view are operator-owned — don't rely on editing them: a **deleted** mirror is re-created, mirror **datasources** are re-asserted every cycle, and a saved **dashboard** edit is overwritten once the source changes (or on operator restart). Change the source instead.
 - Anything **you** create by hand in your aggregated view (if your role allows editing) is **your** ClickOps content — the operator leaves it alone and won't delete it. With `shareUserDashboards: true` it is also shared with colleagues who can access the same data — see **Sharing dashboards you create in your view**.
@@ -109,6 +111,90 @@ What this means for your aggregated view:
 |---------|-------------------|-------------------------|
 | **GitOps** (as code) | managed; manual edits reverted; removed when the definition is | mirrored; a deleted mirror is re-created, datasource edits reverted each cycle, dashboard edits overwritten when the source changes |
 | **ClickOps** (UI, by hand) | kept; never deleted by the operator | mirrored only if `mirrorManualDashboards: true`; anything you make in the view yourself is kept |
+
+---
+
+## Aggregate-view dashboards as code
+
+Some dashboards only make sense inside an aggregated view. The clearest example is the cross-tenant trace datasource: it exists **only** in views, so a dashboard querying it cannot live in a tenant org — which used to mean building it by hand, in one person's view, with no review history and nothing to recreate it from if Grafana was rebuilt.
+
+With `gitOpsViewDashboards: true`, one annotation makes a normal `GrafanaDashboard` an aggregate-view dashboard:
+
+```yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: all-tenant-traces
+  namespace: grafana                      # the Grafana Extension's server namespace
+  annotations:
+    mto.grafana/aggregate-view: "true"
+spec:
+  allowCrossNamespaceImport: true
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  json: |
+    {
+      "title": "All Tenant Traces",
+      "uid": "all-tenant-traces",
+      "panels": [
+        { "type": "traces", "title": "Recent traces",
+          "datasource": { "type": "tempo", "uid": "tempo" } }
+      ]
+    }
+```
+
+Give the dashboard a stable **`uid` inside the JSON body** (as above). Older grafana-operator CRDs also accept `spec.customUID`, but newer ones renamed that field to `spec.uid` and reject the old spelling — a `uid` in the body works on every version, and it is what the operator reads either way.
+
+**Prefer the plain base UID for datasource refs** — `tempo`, the UID from your `GrafanaDatasource`. That is the clearest thing to commit, because the operator swaps in the right per-reader UID anyway.
+
+You do not have to hand-edit an export, though. A dashboard built in the UI and exported works as-is: the operator normalizes every UID it recognizes back to the base before deciding who gets the dashboard, including
+
+- the per-view `m-u-…` / `m-…` UIDs a browser shows you,
+- the per-tenant `tempo-<tenant>` form,
+- the `${DS_TEMPO}` placeholders Grafana writes when you export with **Export for sharing externally** (resolved by plugin type, as long as exactly one managed datasource has that type).
+
+Two things are refused, with the reason on the dashboard's own events: the legacy string form (`"datasource": "Tempo"` — a name and a UID are indistinguishable, so guessing could point a panel at the wrong data), and a dashboard whose **own** `uid` is one of the operator's copies, which means an operator-managed copy was exported instead of the dashboard you authored.
+
+### Who gets it, and what they see
+
+The operator resolves each datasource ref from the reader's point of view:
+
+| Tenants the reader has, for that datasource | What their copy queries |
+|---|---|
+| two or more | the cross-tenant "all tenants" datasource — one merged view across those tenants |
+| exactly one | that tenant's own datasource |
+| none | the dashboard is not delivered to them |
+
+So one file gives a two-tenant reader a merged cross-tenant dashboard and a single-tenant reader the same dashboard scoped to their tenant. Nobody ever receives a dashboard that queries a tenant they don't belong to.
+
+`mto.grafana/tenant` works here exactly as it does elsewhere: in `OnAnnotation` mode it limits which tenants — and therefore which readers — the dashboard applies to. The tenant set behind any panel is the overlap of *your* tenants, the *dashboard's* tenants, and the *datasource's* tenants.
+
+### Options and limits
+
+| Annotation | Effect |
+|---|---|
+| `mto.grafana/aggregate-view: "true"` | Makes this an aggregate-view dashboard. |
+| `mto.grafana/aggregate-view-folder: "FinOps"` | Folder title in each reader's view. Defaults to `Platform Dashboards`. |
+| `mto.grafana/tenant: "alpha,beta"` | Limits the dashboard to those tenants (in `OnAnnotation` mode). |
+
+- **Aggregate views only.** An opted-in dashboard is no longer synced to tenant orgs. If it was there before, **its tenant-org copies are removed** — the operator records a `GitOpsViewDashboardScopeChanged` event when that happens.
+- **Inline `json` only.** `gzipJson`, `configMapRef`, `url`, and `grafanaCom` bodies are rejected with an event, because the operator never sees their content.
+- **Copies are operator-owned**, tagged `mto-gitops-view` so they are distinguishable from dashboards colleagues share out of their own views (`mto-shared`).
+- **These copies are not yours to change.** Delete one and it comes back within a cycle or two; edit and save one and the operator restores the version from Git, also within a cycle or two. If you want your own version, use Grafana's **Save as…** into a folder of your own — that copy is yours and the operator leaves it alone.
+- **Legacy alerting inside a panel** (`"alert": {…}`) is stripped from the copy, so one file cannot create alert rules in everyone's org.
+- **A refresh under 30s** is warned about but not changed — remember every reader's browser polls at that rate.
+- Delete the resource, remove the annotation, or turn the flag off, and the copies are cleaned up. Dashboards people made by hand are never touched.
+- If a dashboard stops being deliverable to someone — you disabled the cross-tenant datasource, or they lost the tenant it needs — their copy is **removed**, not left behind with panels pointing at something that no longer exists. The reason appears in `gitOpsViewWithheld`. A dashboard the operator merely could not *read* this cycle (bad JSON, CR not yet synced) keeps its existing copies instead.
+
+### Checking what happened
+
+```console
+$ kubectl get grafana grafana -n grafana -o jsonpath='{.status.gitOpsViewDashboards}' | jq
+[{"name":"all-tenant-traces","mirrorUID":"m-g-9f3a1c2b-all-tenant-traces","received":3}]
+```
+
+Per person, `status.aggregatedViews[]` carries `gitOpsViewCount`, `gitOpsViewWithheld` (what they didn't get and why), and `gitOpsViewScopes` — the tenants actually behind their copy, so a dashboard narrowed by a tenant-scoped datasource is visible rather than mysterious.
 
 ---
 
@@ -157,6 +243,8 @@ By default a dashboard you build by hand **inside your aggregated view** is visi
 - **"A panel says 'datasource not found' / shows no data."** → Should self-heal on the next sync. If it persists, the source tenant's datasource may be misconfigured.
 - **"My edit / new dashboard in the view disappeared."** → Expected. The view is a managed mirror; make changes in the tenant org or via GitOps.
 - **"I don't see manually-created (UI) dashboards."** → Set `mirrorManualDashboards: true`; otherwise only GitOps (`GrafanaDashboard` CR) dashboards are mirrored.
+- **"My aggregate-view dashboard didn't reach someone."** → Check `gitOpsViewWithheld` in their entry under `status.aggregatedViews`. Common reasons: the datasource serves none of their tenants, or they have two tenants in scope but the cross-tenant datasource is off (`unionTraceDatasource.enabled: false`).
+- **"It shows fewer tenants than I expected."** → Check `gitOpsViewScopes`. A tenant-scoped datasource narrows the dashboard to the tenants it actually serves.
 - **"Explore is greyed out."** → You're a Viewer in the view. Use `useMinTenantRole: true` (and be Editor+ in all your tenants), or switch to a tenant org.
 - **"My cross-tenant trace datasource keeps needing a refresh."** → Ensure the Tempo datasource has an `X-Scope-OrgID` header and you belong to ≥2 tenants it serves.
 

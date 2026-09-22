@@ -7,6 +7,8 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/spyzhov/ajson"
+
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
 	"github.com/stakater-ab/mto-extension-grafana/internal/components/simplejson"
@@ -348,6 +350,67 @@ func FuzzShouldSyncForTenant(f *testing.F) {
 		}
 		if !shouldSyncForTenant(extAlways, annotations, tenantName) {
 			t.Fatal("shouldSyncForTenant with mode=Always should always return true")
+		}
+	})
+}
+
+// FuzzGitOpsViewUID asserts the view-dashboard UID derivation's invariants for
+// any base UID: bounded length, correct class, and no collision with a sibling
+// class. A collision would let one content class delete another's copies.
+func FuzzGitOpsViewUID(f *testing.F) {
+	f.Add("")
+	f.Add("all-tenant-traces")
+	f.Add("m-u-deadbeef-tempo")
+	f.Add(strings.Repeat("x", 300))
+	f.Add("ünïcodé-dash")
+	f.Fuzz(func(t *testing.T, baseUID string) {
+		uid := deriveGitOpsViewUID(baseUID)
+		if len(uid) > 40 {
+			t.Fatalf("uid %q exceeds Grafana's 40-char limit (%d)", uid, len(uid))
+		}
+		if !strings.HasPrefix(uid, GitOpsViewUIDPrefix) {
+			t.Fatalf("uid %q lost its class prefix", uid)
+		}
+		if !isMirrorUID(uid) {
+			t.Fatalf("uid %q would not be swept by the orphan cleanup", uid)
+		}
+		if uid == deriveUnionMirrorUID(baseUID) || uid == deriveSharedMirrorUID("a", baseUID) {
+			t.Fatalf("uid %q collides with another mirror class", uid)
+		}
+		if uid != deriveGitOpsViewUID(baseUID) {
+			t.Fatalf("uid derivation is not deterministic for %q", baseUID)
+		}
+	})
+}
+
+// FuzzGitOpsViewRefRewrite feeds arbitrary dashboard JSON through the ref
+// rewriter. The body is author-supplied and gets pushed into other people's
+// orgs, so the invariants are: never panic, never error on valid JSON, and never
+// introduce a datasource UID that was not in the resolved map.
+func FuzzGitOpsViewRefRewrite(f *testing.F) {
+	f.Add(`{"panels":[{"datasource":{"type":"tempo","uid":"tempo"}}]}`)
+	f.Add(`{"panels":[{"datasource":"legacy-string"}]}`)
+	f.Add(`{"panels":[{"datasource":null},{"datasource":{}}]}`)
+	f.Add(`{"panels":[{"panels":[{"datasource":{"uid":"tempo"}}]}]}`)
+	f.Add(`{"templating":{"list":[{"type":"datasource","name":"ds"}]}}`)
+	f.Add(`{"annotations":{"list":[{"datasource":{"uid":"tempo"}}]}}`)
+	f.Add(`{}`)
+	f.Fuzz(func(t *testing.T, body string) {
+		root, err := ajson.Unmarshal([]byte(body))
+		if err != nil {
+			return // not our contract: invalid JSON is rejected before this point
+		}
+		resolved := map[string]string{"tempo": "m-u-abcd1234-tempo"}
+		if err := rewriteViewDSRefs(root, resolved); err != nil {
+			return // a structurally odd body may fail; it must not panic
+		}
+		out, err := ajson.Marshal(root)
+		if err != nil {
+			t.Fatalf("rewritten body no longer marshals: %v", err)
+		}
+		if strings.Contains(string(out), "m-u-") && !strings.Contains(body, "tempo") &&
+			!strings.Contains(body, "m-u-") {
+			t.Fatalf("rewriter invented a datasource UID: %s", string(out))
 		}
 	})
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"text/template"
 
+	"regexp"
+
 	"github.com/spyzhov/ajson"
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
@@ -81,7 +83,8 @@ func aggregatedViewStatusEqualExceptTime(a, b extv1alpha1.AggregatedViewStatus) 
 		a.DashboardCount != b.DashboardCount ||
 		a.DatasourceCount != b.DatasourceCount ||
 		a.SharedDashboardCount != b.SharedDashboardCount ||
-		a.SharedAuthoredCount != b.SharedAuthoredCount {
+		a.SharedAuthoredCount != b.SharedAuthoredCount ||
+		a.GitOpsViewCount != b.GitOpsViewCount {
 		return false
 	}
 	if len(a.Tenants) != len(b.Tenants) {
@@ -92,11 +95,24 @@ func aggregatedViewStatusEqualExceptTime(a, b extv1alpha1.AggregatedViewStatus) 
 			return false
 		}
 	}
-	if len(a.SharedWithheld) != len(b.SharedWithheld) {
+	if !stringSlicesEqual(a.SharedWithheld, b.SharedWithheld) ||
+		!stringSlicesEqual(a.GitOpsViewWithheld, b.GitOpsViewWithheld) ||
+		!stringSlicesEqual(a.GitOpsViewScopes, b.GitOpsViewScopes) {
 		return false
 	}
-	for i, w := range a.SharedWithheld {
-		if w != b.SharedWithheld[i] {
+	return true
+}
+
+// stringSlicesEqual compares two string slices element-wise. Every status slice
+// compared by aggregatedViewStatusEqualExceptTime must go through this: a slice
+// left out of that comparison is invisible to it, so its changes are treated as
+// "nothing changed" and never written to the status subresource.
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}
@@ -185,6 +201,50 @@ func deriveSharedMirrorUID(authorLogin, sourceUID string) string {
 
 func isSharedMirrorUID(uid string) bool { return strings.HasPrefix(uid, SharedMirrorUIDPrefix) }
 
+// GitOpsViewUIDPrefix tags copies of GitOps-defined ("mto.grafana/aggregate-view")
+// dashboards pushed into aggregate-view orgs. It is itself MirrorUIDPrefix-prefixed
+// so isMirrorUID recognizes it and the existing orphan cleanup manages it.
+//
+// Known class ambiguity (accepted, same as the m-s- class): a tenant literally
+// named "g" produces per-tenant mirror UIDs of the same shape. The distinct salt
+// prevents actual UID collisions, and every prefix-scoped check must stay
+// deletion-EXEMPTING — misclassification may only ever over-protect.
+const GitOpsViewUIDPrefix = MirrorUIDPrefix + "g-"
+
+// deriveGitOpsViewUID returns a deterministic ≤40-char UID for the copy of a
+// GitOps-defined view dashboard. Form: "m-g-<hash8>-<baseUID>", truncated to
+// fit. The salt ("gitopsview|") is distinct from the per-tenant ("<tenant>:"),
+// union ("union|"), and shared ("shared|") salts, so a view-dashboard UID can
+// never collide with any other class.
+func deriveGitOpsViewUID(baseUID string) string {
+	sum := sha256.Sum256([]byte("gitopsview|" + baseUID))
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	uid := fmt.Sprintf("%s%s-%s", GitOpsViewUIDPrefix, hash8, baseUID)
+	if len(uid) > grafanaUIDMaxLen {
+		return uid[:grafanaUIDMaxLen]
+	}
+	return uid
+}
+
+// isGitOpsViewUID reports whether uid belongs to the GitOps view-dashboard class.
+func isGitOpsViewUID(uid string) bool { return strings.HasPrefix(uid, GitOpsViewUIDPrefix) }
+
+// deriveGitOpsViewFolderUID returns the UID of the folder GitOps view dashboards
+// are placed in, derived from its TITLE so two dashboards naming the same folder
+// share one, and two naming different folders get their own. It reuses the m-f-
+// top-folder class (distinct salt from deriveMirrorFolderUID and
+// deriveSharedFolderUID) so the existing folder orphan cleanup — including the
+// child-before-parent ordering — manages it with zero changes.
+func deriveGitOpsViewFolderUID(title string) string {
+	sum := sha256.Sum256([]byte("gitopsviewfolder|" + title))
+	hash := hex.EncodeToString(sum[:])
+	candidate := fmt.Sprintf("%sf-%s", MirrorUIDPrefix, hash[:32])
+	if len(candidate) > grafanaUIDMaxLen {
+		candidate = candidate[:grafanaUIDMaxLen]
+	}
+	return candidate
+}
+
 // deriveSharedFolderUID returns the per-author "Shared — <login>" folder UID
 // in recipients' orgs. It reuses the m-f- top-folder class (distinct salt from
 // deriveMirrorFolderUID) so the existing folder orphan cleanup — including the
@@ -251,6 +311,21 @@ func tenantDatasourceBaseUID(uidStr, tenant string, known map[string]string) (st
 }
 
 func isMirrorUID(uid string) bool { return strings.HasPrefix(uid, MirrorUIDPrefix) }
+
+// derivedMirrorUIDPattern matches the shape every derive*UID function produces:
+// "m-", a class-or-tenant segment, then the 8-hex hash anchor. That hash always
+// sits within the first 19 bytes, so truncation can never remove it.
+var derivedMirrorUIDPattern = regexp.MustCompile(`^m-.+-[0-9a-f]{8}(?:-|$)`)
+
+// looksLikeDerivedMirrorUID reports whether uid has the structure of any UID this
+// operator derives. Prefer it over isMirrorUID when REFUSING input: the bare
+// "m-" prefix also matches a dashboard a user named "m-my-metrics".
+//
+// Do NOT use it to scope deletion — cleanup must stay prefix-based, where
+// misclassification may only ever over-protect.
+func looksLikeDerivedMirrorUID(uid string) bool {
+	return isMirrorFolderUID(uid) || derivedMirrorUIDPattern.MatchString(uid)
+}
 func isMirrorSubFolderUID(uid string) bool {
 	return strings.HasPrefix(uid, MirrorUIDPrefix+"sf-")
 }

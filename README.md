@@ -331,7 +331,7 @@ Three rules apply:
 - A rendered group must not contain whitespace, commas, colons, pipes, braces, quotes, brackets or asterisks, and must not end with a backslash. Grafana uses those to tokenize `org_mapping`, so such an alternative is dropped and logged as an error instead of being sent. A literal colon can be written as `\:`, which Grafana reads as an escaped colon.
 - The `admin` pattern is matched literally and supports `||`. Alternatives containing template syntax, quotes, backslashes or pipes are dropped and logged, because they would break the `role_attribute_path` expression for every login.
 
-**Upgrade note:** before `||` support for tenant roles, a tenant pattern that contained `||` was sent to Grafana as one literal, and Grafana's tokenizer let only the last alternative match. Every alternative now matches, so review any existing tenant pattern that contains `||` before upgrading.
+**Upgrade note:** before `||` support for tenant roles, a tenant pattern that contained `||` was sent to Grafana as one literal, and Grafana split it so that only the last alternative could match. Every alternative now matches, so review any existing tenant pattern that contains `||` before upgrading.
 
 #### Role hierarchy
 

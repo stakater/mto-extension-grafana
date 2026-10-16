@@ -231,7 +231,7 @@ The annotation keys can be customized via `spec.scaffolding.annotations` on the 
 
 Tenant owners are Grafana org Admins. An org Admin can edit a data source in their org: the URL, the headers, everything except reading back secure values. If every tenant's data source carries the same shared token, an org Admin can point it at another tenant and read that tenant's data.
 
-With `spec.tenantReaders.enabled: true`, each tenant's data sources get a token that reads only that tenant. The gateways ([`mto-loki-gateway`](https://github.com/stakater-ab/mto-loki-gateway), [`mto-mimir-gateway`](https://github.com/stakater-ab/mto-mimir-gateway)) in `AUTHZ_MODE=rbac` refuse that token for any other tenant (403). The setting is off by default. When it is off, the data sources do not change.
+With `spec.tenantReaders.enabled: true`, each tenant's data sources get a token that reads only that tenant. The gateways (`mto-loki-gateway`, `mto-mimir-gateway`) in `AUTHZ_MODE=rbac` refuse that token for any other tenant (403). The setting is off by default. When it is off, the data sources do not change.
 
 ```yaml
 apiVersion: telemetry.tenantoperator.stakater.com/v1alpha1

@@ -18,8 +18,12 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
+	"fmt"
+	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	grafanav1beta1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
@@ -138,6 +142,18 @@ func main() {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
+	// Not fatal: only spec.tenantReaders needs the namespace, and its stage
+	// reports a missing namespace on the CR.
+	opNamespace, err := operatorNamespace(serviceAccountNamespaceFile)
+	const readersOff = "tenant readers will not work, and the reader ServiceAccount watch is off"
+	switch {
+	case err != nil:
+		setupLog.Error(err, "unable to determine the operator namespace; "+readersOff)
+	case opNamespace == "":
+		setupLog.Info("the operator namespace is unknown (no POD_NAMESPACE, no ServiceAccount namespace file); " +
+			readersOff)
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
@@ -153,15 +169,7 @@ func main() {
 		LeaseDuration: &leaderLeaseDuration,
 		RenewDeadline: &leaderRenewDeadline,
 		RetryPeriod:   &leaderRetryPeriod,
-		Cache: cache.Options{
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Secret{}: {
-					Label: labels.SelectorFromSet(labels.Set{
-						reconcilers_grafana.LabelSsoSecret: "true",
-					}),
-				},
-			},
-		},
+		Cache:         managerCache(opNamespace),
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
@@ -188,12 +196,13 @@ func main() {
 	setupLog.Info("Initialized performance monitoring")
 
 	if err := (&controller.GrafanaReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		Metrics:     metrics,
-		PerfMonitor: perfMonitor,
-		Recorder:    mgr.GetEventRecorderFor("grafana-extension"),
-		APIReader:   mgr.GetAPIReader(),
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Metrics:           metrics,
+		PerfMonitor:       perfMonitor,
+		Recorder:          mgr.GetEventRecorderFor("grafana-extension"),
+		APIReader:         mgr.GetAPIReader(),
+		OperatorNamespace: opNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Grafana")
 		os.Exit(1)
@@ -214,4 +223,45 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// managerCache caches only the SSO Secrets, and the ServiceAccounts of the
+// operator namespace for the tenant reader watch. Without a namespace there
+// is no such watch, so no ServiceAccount is cached.
+func managerCache(opNamespace string) cache.Options {
+	byObject := map[client.Object]cache.ByObject{
+		&corev1.Secret{}: {
+			Label: labels.SelectorFromSet(labels.Set{
+				reconcilers_grafana.LabelSsoSecret: "true",
+			}),
+		},
+	}
+	if opNamespace != "" {
+		byObject[&corev1.ServiceAccount{}] = cache.ByObject{
+			Namespaces: map[string]cache.Config{opNamespace: {}},
+		}
+	}
+	return cache.Options{ByObject: byObject}
+}
+
+// serviceAccountNamespaceFile is mounted into every pod that runs with a
+// ServiceAccount token, which the operator needs to reach the API server.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// operatorNamespace returns the namespace the operator runs in: POD_NAMESPACE
+// when set (for example for make run), else the ServiceAccount namespace file.
+// It returns "" without an error when neither exists; only spec.tenantReaders
+// needs the namespace.
+func operatorNamespace(saNamespaceFile string) (string, error) {
+	if ns := strings.TrimSpace(os.Getenv("POD_NAMESPACE")); ns != "" {
+		return ns, nil
+	}
+	data, err := os.ReadFile(saNamespaceFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the operator namespace from %s: %w", saNamespaceFile, err)
+	}
+	return strings.TrimSpace(string(data)), nil
 }

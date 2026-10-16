@@ -1,0 +1,46 @@
+# mto-extension-grafana-tenant-readers values.
+
+# Namespace where mto-extension-grafana runs. The reader ServiceAccounts, the
+# Templates and the TemplateInstances go here: the operator looks for the
+# reader ServiceAccounts in its own namespace only. Required.
+operatorNamespace: ""
+
+# template-operator-v2 install identity. The RBAC in this chart binds to this
+# ServiceAccount, and the admission policy lets only it change the reader RBAC.
+templateOperator:
+  serviceAccountName: template-operator-template-operator-v2
+  namespace: stakater-template-operator
+
+# Drift protection (template-operator-v2 Template spec.sync). revert puts back
+# a hand edit of a field that the Templates render. strict also refuses the
+# edit, and refuses updates by other controllers too (OpenShift adds pull
+# secrets to ServiceAccounts). off is refused: a rules change would then never
+# reach the ClusterRoles.
+sync:
+  mode: revert
+
+# The read rules of each tenant reader ClusterRole, all with the verb get.
+# "{tenant}" is replaced by the tenant name. resource or resourceName must be
+# exactly "{tenant}"; neither may hold "{tenant}" with other text; apiGroup
+# must not hold it; no field may hold "*". The defaults match
+# mto-loki-gateway and mto-mimir-gateway (tenant in resourceName) and the
+# Tempo gateway in OpenShift mode (tenant in resource). If a gateway uses
+# other RBAC_API_GROUP or RBAC_RESOURCE_NAME settings, change its rule to match.
+rules:
+  - apiGroup: loki.grafana.com
+    resource: logs
+    resourceName: "{tenant}"
+  - apiGroup: mimir.grafana.com
+    resource: metrics
+    resourceName: "{tenant}"
+  - apiGroup: tempo.grafana.com
+    resource: "{tenant}"
+    resourceName: traces
+
+admissionPolicy:
+  # Lets only template-operator-v2 create or change a reader ClusterRole, or a
+  # ClusterRoleBinding that refers to a reader ClusterRole or a reader
+  # ServiceAccount. Needs ValidatingAdmissionPolicy (Kubernetes 1.30,
+  # OpenShift 4.17). On an older cluster, set this to false: the install fails
+  # otherwise.
+  enabled: true

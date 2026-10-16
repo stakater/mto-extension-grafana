@@ -1,0 +1,15 @@
+apiVersion: v2
+name: mto-extension-grafana-tenant-readers
+description: |
+  Per-tenant reader identities for mto-extension-grafana. Installs a
+  template-operator-v2 parent Template that lists the MTO Tenants. For each
+  tenant, the parent renders a ClusterRole that reads only that tenant through
+  the Loki, Mimir and Tempo gateways, and a child TemplateInstance that renders
+  the reader ServiceAccount and its ClusterRoleBinding. mto-extension-grafana
+  creates the token Secret of each reader and writes the token into that
+  tenant's data sources (spec.tenantReaders.enabled).
+
+  Requires: multi-tenant-operator (Tenant CRD), template-operator-v2 >= 0.0.8,
+  and mto-extension-grafana with spec.tenantReaders.
+type: application
+version: 0.1.0

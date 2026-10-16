@@ -18,6 +18,9 @@ type ReconcilerDeps struct {
 	// Recorder emits Kubernetes events against the Grafana CR. May be nil
 	// (unit tests, direct construction); stage reconcilers must nil-guard.
 	Recorder record.EventRecorder
+	// OperatorNamespace is the namespace the operator runs in. The tenant
+	// reader ServiceAccounts live there, out of reach of tenant owners.
+	OperatorNamespace string
 }
 
 type OperatorReconciler interface {

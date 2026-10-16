@@ -310,7 +310,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds.SecureJsonData = nil
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.SecureJsonData).NotTo(BeNil())
 			Expect(ds.SecureJsonData).To(HaveKeyWithValue("httpHeaderValue1", "tenant-a"))
@@ -328,7 +328,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.SecureJsonData).To(HaveKeyWithValue("httpHeaderValue2", "tenant-c"))
 		})
@@ -339,7 +339,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds.URL = "http://prom:9090"
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.URL).To(Equal("http://prom:9090"))
 		})
@@ -356,7 +356,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			source := newSource("loki")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.URL).To(Equal("http://loki-gateway.monitoring.svc:3100/loki/tenant-name/"))
 		})
@@ -373,7 +373,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			org := extv1alpha1.NewTenantOrgStatus("mytenant", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newDatasource("")
 			source := newSource("")
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("empty spec.datasource.uid"))
 		})
@@ -384,7 +384,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource(longUID)
 			source := newSource(longUID)
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(len(ds.UID)).To(BeNumerically("<=", 40))
 			// Must equal the shared helper so the orphan-protection set (which
@@ -398,7 +398,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource(shortUID)
 			source := newSource(shortUID)
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.UID).To(Equal("loki-tenant-a"))
 			Expect(len(ds.UID)).To(BeNumerically("<=", 40))
@@ -411,7 +411,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource(baseUID)
 			source := newSource(baseUID)
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(len(ds.UID)).To(Equal(40))
 		})
@@ -423,7 +423,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource(baseUID)
 			source := newSource(baseUID)
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(len(ds.UID)).To(Equal(40))
 		})
@@ -433,7 +433,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource("prom")
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.UID).To(Equal("prom-my-org"))
 		})
@@ -443,7 +443,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource("prom")
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.OrgID).To(Equal(int64(7)))
 		})
@@ -453,7 +453,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource("prom")
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.SecureJsonData).To(HaveKeyWithValue("httpHeaderValue1", "tenant-x"))
 		})
@@ -468,7 +468,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			source := newSource("prom")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("tenant header not found"))
 			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(),
@@ -487,7 +487,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			}
 			source := newSource("loki")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(ds.URL).To(Equal("http://loki-gateway.monitoring.svc:3100/loki/tenant-b/"))
 		})
@@ -502,7 +502,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				},
 			}
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("my-special-ds"))
 			Expect(errors.Is(err, ErrInvalidTenantDatasource)).To(BeTrue(), "empty UID is a non-fatal config error")
@@ -518,7 +518,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				},
 			}
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(len(ds.UID)).To(BeNumerically("<=", 40))
 			Expect(ds.UID).To(Equal(deriveTenantDatasourceUID("also-a-long-base-uid", "very-long-tenant-name")))
@@ -533,7 +533,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 
 			for _, org := range orgs {
 				ds := newDatasource("prom")
-				Expect(r.changeTenant(context.TODO(), org, ds, source)).To(Succeed())
+				Expect(r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})).To(Succeed())
 				Expect(ds.UID).To(Equal("prom-" + org.Name))
 				Expect(ds.OrgID).To(Equal(org.OrgID64))
 				Expect(ds.SecureJsonData["httpHeaderValue1"]).To(Equal(org.Name))
@@ -979,7 +979,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 				},
 			}
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			// Tenant name is now URL-escaped via url.PathEscape + RawPath.
 			// "../../admin" is percent-encoded in the URL — no path traversal possible.
@@ -993,7 +993,7 @@ var _ = Describe("Grafana Reconciler 'Datasources'", Ordered, func() {
 			ds := newDatasource("")
 			source := newSource("")
 
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).To(HaveOccurred(),
 				"changeTenant must reject datasource with empty spec.datasource.uid")
 		})
@@ -1072,7 +1072,7 @@ var _ = Describe("Datasource bug-exposing tests", Ordered, ContinueOnFailure, La
 		}
 		source := newSource("loki")
 
-		err := r.changeTenant(context.TODO(), org, ds, source)
+		err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 		Expect(err).NotTo(HaveOccurred())
 
 		// This assertion is what SHOULD be true.
@@ -1182,7 +1182,7 @@ var _ = Describe("Datasource regression tests", Label("regression"), func() {
 		It("should not alter DNS-safe tenant names", func() {
 			org := extv1alpha1.NewTenantOrgStatus("my-tenant", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newLokiDS()
-			err := r.changeTenant(context.TODO(), org, ds, newLokiSource())
+			err := r.changeTenant(context.TODO(), org, ds, newLokiSource(), tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).To(ContainSubstring("/my-tenant/"))
 		})
@@ -1190,7 +1190,7 @@ var _ = Describe("Datasource regression tests", Label("regression"), func() {
 		It("should escape spaces in tenant name", func() {
 			org := extv1alpha1.NewTenantOrgStatus("my tenant", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newLokiDS()
-			err := r.changeTenant(context.TODO(), org, ds, newLokiSource())
+			err := r.changeTenant(context.TODO(), org, ds, newLokiSource(), tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).NotTo(ContainSubstring(" "))
 			Expect(ds.URL).To(ContainSubstring("my%20tenant"))
@@ -1199,7 +1199,7 @@ var _ = Describe("Datasource regression tests", Label("regression"), func() {
 		It("should escape path traversal sequences", func() {
 			org := extv1alpha1.NewTenantOrgStatus("../../admin", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newLokiDS()
-			err := r.changeTenant(context.TODO(), org, ds, newLokiSource())
+			err := r.changeTenant(context.TODO(), org, ds, newLokiSource(), tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).NotTo(ContainSubstring("/../../admin/"),
 				"raw path traversal must not appear in URL")
@@ -1208,7 +1208,7 @@ var _ = Describe("Datasource regression tests", Label("regression"), func() {
 		It("should escape query-like characters in tenant name", func() {
 			org := extv1alpha1.NewTenantOrgStatus("tenant?foo=bar", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newLokiDS()
-			err := r.changeTenant(context.TODO(), org, ds, newLokiSource())
+			err := r.changeTenant(context.TODO(), org, ds, newLokiSource(), tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ds.URL).NotTo(ContainSubstring("?"))
 		})
@@ -1216,7 +1216,7 @@ var _ = Describe("Datasource regression tests", Label("regression"), func() {
 		It("should handle empty tenant name gracefully", func() {
 			org := extv1alpha1.NewTenantOrgStatus("", 2, extv1alpha1.TenantOrgStatusActive)
 			ds := newLokiDS()
-			err := r.changeTenant(context.TODO(), org, ds, newLokiSource())
+			err := r.changeTenant(context.TODO(), org, ds, newLokiSource(), tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			// Empty name → URL should still be valid (ends with //)
 			Expect(ds.URL).To(HavePrefix("http://"))
@@ -1238,7 +1238,7 @@ var _ = Describe("Datasource regression tests", Label("regression"), func() {
 					Datasource: &grafanav1beta1.GrafanaDatasourceInternal{UID: "prom"},
 				},
 			}
-			err := r.changeTenant(context.TODO(), org, ds, source)
+			err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 			Expect(err).NotTo(HaveOccurred())
 			// URL should be unchanged for non-loki types
 			Expect(ds.URL).To(Equal("http://prometheus:9090/"))

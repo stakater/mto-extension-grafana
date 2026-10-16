@@ -115,6 +115,9 @@ func (r *OperatorConfigReconciler) reconcileResource(ctx context.Context, cr *ex
 	}
 
 	r.reconcileRoleMapping(ctx, cr, scheme, req)
+	if err := validateTenantReaderRoleMapping(cr); err != nil {
+		return err
+	}
 
 	if trimStr(string(cr.Spec.Scaffolding.Mode)) == "" {
 		cr.Spec.Scaffolding.Mode = extv1alpha1.ScaffoldingModeOnAnnotation
@@ -364,5 +367,30 @@ func (r *OperatorConfigReconciler) verifyScope(vars *extv1alpha1.OperatorReconci
 	//if !strings.Contains(vars.Idp.Scope, "offline_access") {
 	//	return fmt.Errorf("the scope 'offline_access' is required for refresh tokens to work properly with application, please add it to the scope")
 	//}
+	return nil
+}
+
+// validateTenantReaderRoleMapping refuses grafanaadmin for a tenant role while
+// tenant readers are on. A Grafana server admin can open every org and use
+// every tenant's reader token, which undoes the per-tenant isolation. The
+// admin entry stays allowed: it maps cluster admins, who can read every
+// tenant anyway.
+func validateTenantReaderRoleMapping(cr *extv1alpha1.Grafana) error {
+	if !cr.Spec.TenantReadersEnabled() {
+		return nil
+	}
+	m := cr.Spec.TenantRoleMapping
+	for _, entry := range []struct {
+		role  string
+		value extv1alpha1.GrafanaRoleType
+	}{
+		{"owner", m.Owner.GrafanaRole},
+		{"editor", m.Editor.GrafanaRole},
+		{"viewer", m.Viewer.GrafanaRole},
+	} {
+		if entry.value == extv1alpha1.GrafanaServerAdmin {
+			return fmt.Errorf("tenantRoleMapping.%s.grafanaRole is %s, which tenantReaders does not allow: a Grafana server admin can open every tenant's org", entry.role, extv1alpha1.GrafanaServerAdmin)
+		}
+	}
 	return nil
 }

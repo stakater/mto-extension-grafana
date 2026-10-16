@@ -186,6 +186,13 @@ type tenantBundle struct {
 	datasources []*api.GrafanaDataSource
 	dashboards  []dashboardBundleItem
 
+	// readerErrs are mirror datasources pushed without a token, because the
+	// tenant has no reader token. They stay out of `complete`: a reader that
+	// stays broken would otherwise stop orphan cleanup, and so mirror
+	// revocation, for every user who holds this tenant. pushAllBundles reports
+	// them, so the user's status shows PartialMirror.
+	readerErrs []error
+
 	// complete is false when any phase-1 source read for this tenant failed
 	// (folder listing, datasource build, dashboard build, manual discovery), so
 	// the mirror content — and therefore the "expected" set derived from it — may

@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +47,8 @@ type GrafanaReconciler struct {
 	PerfMonitor *utils.PerformanceMonitor
 	Recorder    record.EventRecorder
 	APIReader   client.Reader
+	// OperatorNamespace is where the tenant reader ServiceAccounts live.
+	OperatorNamespace string
 
 	// burstMu guards burstState. burstState tracks, per Grafana CR, the last
 	// timestamp at which a "user-predicting" event was observed (spec change
@@ -160,9 +164,10 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		utils.SetCondGen(ext, stage, metav1.ConditionUnknown, extv1alpha1.ReasonReconciling, fmt.Sprintf("%s: %s", stage, extv1alpha1.ReasonReconciling))
 
 		reconciler := r.reconcilerForStage(stage, reconcilers.ReconcilerDeps{
-			Client:    r.Client,
-			APIReader: r.APIReader,
-			Recorder:  r.Recorder,
+			Client:            r.Client,
+			APIReader:         r.APIReader,
+			Recorder:          r.Recorder,
+			OperatorNamespace: r.OperatorNamespace,
 		})
 		if reconciler == nil {
 			log.Info("no reconciler known for stage", "stage", stage)
@@ -175,14 +180,11 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		log.V(1).Info("running stage", "stage", stage)
 		stageStatus, err := reconciler.Reconcile(ctx, ext, vars, r.Scheme, req)
 
-		// Accumulate this stage's errors into the global map
-		for k, v := range vars.TenantErrors {
-			allTenantErrors[k] = v
-		}
+		mergeTenantErrors(allTenantErrors, stage, vars.TenantErrors)
 
 		if err != nil {
 			log.Info("updating conditions for stage (FAIL)", "stage", stage)
-			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, err.Error())
+			utils.SetCondGen(ext, stage, stageStatus, extv1alpha1.ReasonError, failedStageMessage(err))
 			// Later stages will not run; leaving their conditions at the previous
 			// pass's value makes them read healthy while doing nothing.
 			for _, later := range stages[i+1:] {
@@ -191,6 +193,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 			}
 			vars.TenantErrors = allTenantErrors
 			ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
+			setTenantReaderWarnings(ext, vars)
 			ext.Status.ObservedGeneration = ext.GetGeneration()
 			utils.RecomputeReadyInPlace(ext)
 			if statusErr := r.updateStatusWithRetry(ctx, req.NamespacedName, ext); statusErr != nil {
@@ -203,16 +206,10 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 		}
 		log.V(1).Info("updating conditions for stage", "stage", stage)
 		reason := extv1alpha1.ReasonSuccess
-		stageMsg := fmt.Sprintf("%s: %s", stage, stageStatus)
 		if len(vars.TenantErrors) > 0 {
 			reason = extv1alpha1.ReasonPartialSuccess
-			errMsgs := make([]string, 0, len(vars.TenantErrors))
-			for key, msg := range vars.TenantErrors {
-				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", key, msg))
-			}
-			stageMsg = fmt.Sprintf("%s: %s; errors: %s", stage, stageStatus, strings.Join(errMsgs, "; "))
 		}
-		utils.SetCondGen(ext, stage, stageStatus, reason, stageMsg)
+		utils.SetCondGen(ext, stage, stageStatus, reason, stageMessage(stage, stageStatus, vars.TenantErrors))
 	}
 	// Restore all accumulated errors for final status computation and requeue check
 	vars.TenantErrors = allTenantErrors
@@ -239,6 +236,7 @@ func (r *GrafanaReconciler) doReconcile(ctx context.Context, req ctrl.Request) (
 
 	// Compute TenantStatus from reconcile vars
 	ext.Status.TenantStatus = utils.ComputeTenantStatus(vars)
+	setTenantReaderWarnings(ext, vars)
 	ext.Status.ObservedGeneration = ext.GetGeneration()
 
 	// Compute Ready in-place before the single status update
@@ -316,6 +314,93 @@ func (r *GrafanaReconciler) enforceInstanceOwnership(ctx context.Context, req ct
 	}
 	// Requeue so ownership transfers to this CR if the current owner is removed.
 	return ctrl.Result{RequeueAfter: ext.Spec.GetResyncInterval()}, true, nil
+}
+
+// maxStageMessageLength keeps a condition message far below the CRD limit of
+// 32768 characters: above it, the API server refuses the whole status update.
+// maxTenantErrorLength keeps one tenant's error from filling the message.
+const (
+	maxStageMessageLength = 4096
+	maxTenantErrorLength  = 1024
+)
+
+// stageMessage builds a stage condition message. The tenant errors are sorted,
+// so the message does not change between reconciles while the errors stay the
+// same, and cut at maxStageMessageLength. The operator log has every error;
+// status.tenantStatus has only the errors of tenant orgs.
+func stageMessage(stage extv1alpha1.OperatorStageName, status metav1.ConditionStatus, tenantErrors map[string]string) string {
+	msg := fmt.Sprintf("%s: %s", stage, status)
+	if len(tenantErrors) == 0 {
+		return msg
+	}
+	keys := slices.Sorted(maps.Keys(tenantErrors))
+	var b strings.Builder
+	b.WriteString(msg + "; errors: ")
+	for i, key := range keys {
+		entry := utils.TruncateMessage(fmt.Sprintf("%s: %s", key, tenantErrors[key]), maxTenantErrorLength)
+		if i > 0 {
+			entry = "; " + entry
+		}
+		more := fmt.Sprintf("; and %d more (the operator log has every error)", len(keys)-i)
+		if b.Len()+len(entry)+len(more) > maxStageMessageLength {
+			b.WriteString(more)
+			break
+		}
+		b.WriteString(entry)
+	}
+	return b.String()
+}
+
+// failedStageMessage is the condition message of a stage that returned an
+// error. A joined error of many tenants can be long, and above the CRD limit
+// the API server refuses the whole status update.
+func failedStageMessage(err error) string {
+	return utils.TruncateMessage(err.Error(), maxStageMessageLength)
+}
+
+// maxTenantReaderWarnings bounds status.tenantReaderWarnings; each entry is
+// cut at maxTenantErrorLength. The operator log has every warning.
+const maxTenantReaderWarnings = 50
+
+// setTenantReaderWarnings copies this reconcile's data source warnings into the
+// status, sorted, without duplicates and bounded, so the list is stable
+// between reconciles and is a valid set. When SyncDatasources did not check
+// the data sources (an earlier stage failed), the last list stays: no check is
+// not the same as no warning.
+func setTenantReaderWarnings(ext *extv1alpha1.Grafana, vars *extv1alpha1.OperatorReconcileVars) {
+	if !vars.TenantReaderWarningsChecked {
+		return
+	}
+	if len(vars.TenantReaderWarnings) == 0 {
+		ext.Status.TenantReaderWarnings = nil
+		return
+	}
+	warnings := make([]string, 0, len(vars.TenantReaderWarnings))
+	for _, warning := range vars.TenantReaderWarnings {
+		warnings = append(warnings, utils.TruncateMessage(warning, maxTenantErrorLength))
+	}
+	// Cut entries can become equal, so sort and compact after the cut.
+	slices.Sort(warnings)
+	warnings = slices.Compact(warnings)
+	if more := len(warnings) - maxTenantReaderWarnings; more > 0 {
+		warnings = append(warnings[:maxTenantReaderWarnings],
+			fmt.Sprintf("... and %d more warnings; the operator log has every warning", more))
+	}
+	ext.Status.TenantReaderWarnings = warnings
+}
+
+// mergeTenantErrors adds one stage's tenant errors to all, with the stage name
+// in front. A tenant can fail in several stages; keeping every cause matters
+// because a later stage's error must not hide an earlier one (for example
+// TenantReaders: forbidden, then SyncDatasources: upsert failed).
+func mergeTenantErrors(all map[string]string, stage extv1alpha1.OperatorStageName, stageErrs map[string]string) {
+	for tenant, msg := range stageErrs {
+		entry := fmt.Sprintf("%s: %s", stage, msg)
+		if prev, ok := all[tenant]; ok {
+			entry = prev + "; " + entry
+		}
+		all[tenant] = entry
+	}
 }
 
 // forgetBurstState removes any tracked burst state for a deleted CR. Called
@@ -432,6 +517,7 @@ func (r *GrafanaReconciler) updateStatusWithRetry(ctx context.Context, key types
 		latest.Status.AggregatedViews = desired.Status.AggregatedViews
 		latest.Status.StrayMirrorTenantOrgs = desired.Status.StrayMirrorTenantOrgs
 		latest.Status.GitOpsViewDashboards = desired.Status.GitOpsViewDashboards
+		latest.Status.TenantReaderWarnings = desired.Status.TenantReaderWarnings
 		if err := r.Status().Update(ctx, latest); err != nil {
 			log.V(1).Info("status update conflict, retrying", "error", err)
 			return err
@@ -519,6 +605,22 @@ var secretPredicate = predicate.Funcs{
 	UpdateFunc:  func(event.UpdateEvent) bool { return true },
 	DeleteFunc:  func(event.DeleteEvent) bool { return true },
 	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+// readerServiceAccountPredicate passes the creation and deletion of a tenant
+// reader ServiceAccount in the operator namespace. Updates do not change the
+// token, and other controllers update ServiceAccounts often (OpenShift adds
+// pull secrets).
+func readerServiceAccountPredicate(namespace string) predicate.Funcs {
+	isReader := func(obj client.Object) bool {
+		return obj.GetNamespace() == namespace && strings.HasPrefix(obj.GetName(), reconcilers_grafana.TenantReaderServiceAccountPrefix)
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return isReader(e.Object) },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return isReader(e.Object) },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -633,7 +735,7 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&extv1alpha1.Grafana{}, builder.WithPredicates(ignoreStatus)).
 		Watches(tenantProto, mapTenantToExtGrafana, builder.WithPredicates(ignoreStatus)).
 		// fire reconcile when a GrafanaDatasource is synchronized, updated, or deleted
@@ -643,7 +745,16 @@ func (r *GrafanaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// fire reconcile when a GrafanaFolder spec changes (e.g. title rename) or is deleted (orphan cleanup)
 		Watches(&grafanav1beta1.GrafanaFolder{}, handler.EnqueueRequestsFromMapFunc(r.mapResourceToExtGrafana), builder.WithPredicates(folderPred)).
 		// fire reconcile when an SSO secret referenced by a Grafana CR changes
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToExtGrafana), builder.WithPredicates(secretPredicate))
+	if r.OperatorNamespace != "" {
+		// Reconcile at once when the tenant-readers chart creates or deletes a
+		// reader ServiceAccount, so its tenant gets or loses its token now, not
+		// at the next resync. The manager caches ServiceAccounts of this
+		// namespace only (cmd/main.go).
+		b = b.Watches(&corev1.ServiceAccount{}, mapTenantToExtGrafana,
+			builder.WithPredicates(readerServiceAccountPredicate(r.OperatorNamespace)))
+	}
+	return b.
 		// Pin single-flight reconciles. The stage reconcilers are memoized
 		// singletons carrying UNSYNCHRONIZED in-memory state (dashHashCache,
 		// absentOrgSince) plus a package-global API client (cachedApiClient) reset
@@ -673,6 +784,7 @@ var stageFactories = map[extv1alpha1.OperatorStageName]func(reconcilers.Reconcil
 	extv1alpha1.OperatorStageOperatorConfig:  reconcilers_grafana.NewOperatorConfigReconciler,
 	extv1alpha1.OperatorStageGrafanaConfig:   reconcilers_grafana.NewGrafanaConfigReconciler,
 	extv1alpha1.OperatorStageOrganisations:   reconcilers_grafana.NewOrganisationsReconciler,
+	extv1alpha1.OperatorStageTenantReaders:   reconcilers_grafana.NewTenantReadersReconciler,
 	extv1alpha1.OperatorStageSyncDatasources: reconcilers_grafana.NewDatasourcesReconciler,
 	extv1alpha1.OperatorStageSyncDashboards:  reconcilers_grafana.NewDashboardsReconciler,
 	extv1alpha1.OperatorStageAggregatedViews: reconcilers_grafana.NewAggregatedViewsReconciler,
@@ -691,6 +803,8 @@ func GetInstallationStages() []extv1alpha1.OperatorStageName {
 		extv1alpha1.OperatorStageOperatorConfig,
 		extv1alpha1.OperatorStageOrganisations,
 		extv1alpha1.OperatorStageGrafanaConfig,
+		// Fills the reader tokens that SyncDatasources and AggregatedViews write.
+		extv1alpha1.OperatorStageTenantReaders,
 		extv1alpha1.OperatorStageSyncDatasources,
 		extv1alpha1.OperatorStageSyncDashboards,
 		extv1alpha1.OperatorStageAggregatedViews,

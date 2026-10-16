@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -86,8 +87,11 @@ func ComputeReady(conds []metav1.Condition) (metav1.ConditionStatus, extv1alpha1
 	}
 
 	// Any stage in error → not ready, regardless of stages that haven't run yet.
+	// A stage that reports False with failed tenants (TenantReaders, which
+	// does not stop the pipeline) is an error too, not a dependency that settles.
 	for _, c := range present {
-		if c.Reason == string(extv1alpha1.ReasonError) {
+		failedTenants := c.Status == metav1.ConditionFalse && c.Reason == string(extv1alpha1.ReasonPartialSuccess)
+		if c.Reason == string(extv1alpha1.ReasonError) || failedTenants {
 			return metav1.ConditionFalse, extv1alpha1.ReasonError, "Dependency error."
 		}
 	}
@@ -165,4 +169,22 @@ func ComputeTenantStatus(vars *extv1alpha1.OperatorReconcileVars) extv1alpha1.Te
 		Failed:       failed,
 		Details:      details,
 	}
+}
+
+// TruncatedNote ends a message that TruncateMessage cut.
+const TruncatedNote = " ... (cut; the operator log has the full message)"
+
+// TruncateMessage cuts msg to at most limit bytes, at a rune boundary, and
+// says that it was cut. Status messages need a limit: when one field is longer
+// than its CRD limit, or the whole object is larger than the request size
+// limit, the API server refuses the whole status update.
+func TruncateMessage(msg string, limit int) string {
+	if len(msg) <= limit {
+		return msg
+	}
+	n := max(limit-len(TruncatedNote), 0)
+	for n > 0 && !utf8.RuneStart(msg[n]) {
+		n--
+	}
+	return msg[:n] + TruncatedNote
 }

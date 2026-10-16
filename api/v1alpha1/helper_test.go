@@ -17,12 +17,15 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/format"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -389,5 +392,65 @@ var _ = Describe("TenantOrg Helper Functions", func() {
 			Expect(vars.Organisations).To(HaveLen(1))
 			Expect(vars.Organisations[0].Name).To(Equal("alpha"))
 		})
+	})
+})
+
+var _ = Describe("SetTenantReaderToken", func() {
+	It("records a token for a tenant", func() {
+		vars := &OperatorReconcileVars{}
+		vars.SetTenantReaderToken("tenant-a", "tok-a")
+		Expect(vars.TenantReaderTokens).To(Equal(TenantReaderTokens{"tenant-a": "tok-a"}))
+	})
+
+	DescribeTable("records nothing for an empty tenant or token, so a missing entry means not ready",
+		func(tenant, token string) {
+			vars := &OperatorReconcileVars{}
+			vars.SetTenantReaderToken(tenant, token)
+			Expect(vars.TenantReaderTokens).To(BeEmpty())
+		},
+		Entry("empty token", "tenant-a", ""),
+		Entry("empty tenant", "", "tok-a"),
+	)
+})
+
+var _ = Describe("TenantReaders spec helpers", func() {
+	It("is off by default", func() {
+		Expect((&GrafanaSpec{}).TenantReadersEnabled()).To(BeFalse())
+		Expect((&GrafanaSpec{TenantReaders: &TenantReadersSpec{}}).TenantReadersEnabled()).To(BeFalse())
+		Expect((&GrafanaSpec{TenantReaders: &TenantReadersSpec{Enabled: true}}).TenantReadersEnabled()).To(BeTrue())
+	})
+})
+
+var _ = Describe("TenantReaderTokens never print the tokens", func() {
+	vars := &OperatorReconcileVars{}
+	vars.SetTenantReaderToken("tenant-a", "secret-token-value")
+
+	It("are left out of JSON, which the V(1) vars log line uses", func() {
+		raw, err := json.Marshal(vars)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(raw)).NotTo(ContainSubstring("secret-token-value"))
+	})
+
+	DescribeTable("are redacted by fmt",
+		func(format string) {
+			Expect(fmt.Sprintf(format, vars)).NotTo(ContainSubstring("secret-token-value"))
+			Expect(fmt.Sprintf(format, *vars)).NotTo(ContainSubstring("secret-token-value"))
+		},
+		Entry("%v", "%v"),
+		Entry("%+v", "%+v"),
+		Entry("%#v", "%#v"),
+		Entry("%s", "%s"),
+	)
+
+	It("are redacted when the map itself is printed, marshalled or shown by Gomega", func() {
+		raw, err := json.Marshal(vars.TenantReaderTokens)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(raw)).NotTo(ContainSubstring("secret-token-value"))
+		Expect(format.Object(vars.TenantReaderTokens, 0)).NotTo(ContainSubstring("secret-token-value"))
+		Expect(format.Object(vars, 0)).NotTo(ContainSubstring("secret-token-value"))
+	})
+
+	It("still return the token to the code that needs it", func() {
+		Expect(vars.TenantReaderTokens["tenant-a"]).To(Equal("secret-token-value"))
 	})
 })

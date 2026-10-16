@@ -1,0 +1,86 @@
+# RBAC for the template-operator-v2 ServiceAccount, so it can render the
+# reader objects. It renders no Secret: mto-extension-grafana creates the
+# token Secrets, so template-operator-v2 needs no Secret access.
+{{- $ns := include "tenant-readers.operatorNamespace" . }}
+{{- /* Validates the templateOperator values used in the subjects below. */}}
+{{- $_ := include "tenant-readers.templateOperatorUser" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mto-grafana-tenant-readers-template-operator
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+rules:
+  # The parent TemplateInstance lists the Tenants.
+  - apiGroups: ["tenantoperator.stakater.com"]
+    resources: ["tenants"]
+    verbs: ["get", "list", "watch"]
+  # The reader ClusterRoles and ClusterRoleBindings are cluster-scoped, and
+  # their names come from the tenants, so RBAC cannot limit these verbs to
+  # them. Kubernetes still lets template-operator-v2 grant only the read rules
+  # below (RBAC escalation check). The admission policy in this chart keeps
+  # other users off the reader roles and bindings.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # template-operator-v2 lists every kind it renders across the cluster to find
+  # what it owns, and watches it to revert drift. The write verbs are in the
+  # Role below, in the operator namespace only.
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch"]
+  # The reader rules without the tenant name: Kubernetes lets
+  # template-operator-v2 create a ClusterRole, and bind it, only with
+  # permissions it holds itself. The gateways accept the template-operator-v2
+  # token for every tenant. A rule with the tenant in the resource (Tempo)
+  # covers every resource of its group, so it also reads the Tempo Operator's
+  # objects, such as TempoStack. Every Template author can have
+  # template-operator-v2 bind these permissions: see "Permissions given to
+  # TO v2" in the chart README.
+  {{- include "tenant-readers.escalationRules" . | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mto-grafana-tenant-readers-template-operator
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mto-grafana-tenant-readers-template-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.templateOperator.serviceAccountName }}
+    namespace: {{ .Values.templateOperator.namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mto-grafana-tenant-readers-template-operator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+rules:
+  # The reader ServiceAccounts. update and patch also remove
+  # template-operator-v2's finalizer when it deletes one.
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mto-grafana-tenant-readers-template-operator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mto-grafana-tenant-readers-template-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.templateOperator.serviceAccountName }}
+    namespace: {{ .Values.templateOperator.namespace }}

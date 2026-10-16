@@ -82,3 +82,15 @@ func (o *OperatorReconcileVars) MarkTenantSynced(tenantName string, at time.Time
 	}
 	o.TenantLastSync[tenantName] = at.UTC().Format(time.RFC3339)
 }
+
+// SetTenantReaderToken records the reader token for a tenant. An empty token
+// is not recorded, so a missing entry always means "not ready".
+func (o *OperatorReconcileVars) SetTenantReaderToken(tenantName, token string) {
+	if tenantName == "" || token == "" {
+		return
+	}
+	if o.TenantReaderTokens == nil {
+		o.TenantReaderTokens = TenantReaderTokens{}
+	}
+	o.TenantReaderTokens[tenantName] = token
+}

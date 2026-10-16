@@ -79,6 +79,15 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		"namespace", cr.Spec.Server.Namespace)
 
 	skippedCRs := detectDuplicateDatasources(ctx, datasources, vars)
+	readers := tenantReaderPolicyFor(cr, vars)
+	// warn records a data source warning in status.tenantReaderWarnings, not as
+	// a tenant error: a warning must not mark a tenant Failed, and it must not
+	// keep Ready from Success.
+	warn := func(source *grafanav1beta1.GrafanaDatasource, warning string) {
+		log.Info("datasource needs a check with tenant readers on", "resource", source.Name, "warning", warning)
+		vars.TenantReaderWarnings = append(vars.TenantReaderWarnings,
+			fmt.Sprintf("GrafanaDatasource %s/%s: %s", source.Namespace, source.Name, warning))
+	}
 
 	vars.Datasources = map[string]string{}
 	validDatasources := make([]*grafanav1beta1.GrafanaDatasource, 0, len(datasources))
@@ -95,9 +104,15 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		}
 		vars.Datasources[baseUID] = baseType
 		validDatasources = append(validDatasources, source)
+		if cr.Spec.TenantReadersEnabled() {
+			for _, warning := range tenantReaderWarnings(source) {
+				warn(source, warning)
+			}
+		}
 		log.V(1).Info("base datasource discovered", "type", baseType, "uid", baseUID, "name", source.Name)
 	}
 	datasources = validDatasources
+	vars.TenantReaderWarningsChecked = true
 
 	// Guard: organizations must be present for per-tenant sync
 	if len(vars.Organisations) == 0 {
@@ -111,7 +126,13 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 		log.Error(protectedErr, "skipping orphan cleanup to avoid mass deletion")
 	}
 
+	// urlChecked holds the Tempo data sources whose built URL was checked; the
+	// URL is the same in every org.
+	urlChecked := map[string]bool{}
 	var errs []error
+	// succeededOrgs counts orgs whose writes all worked, also when a copy was
+	// written without a token: one failed write elsewhere must then not stop
+	// the pipeline.
 	var succeededOrgs int
 	for _, org := range vars.Organisations {
 		// Aggregated-view orgs are handled by AggregatedViewsReconciler; the
@@ -133,7 +154,7 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 			orgLog.V(1).Info("processing datasource CR", "crName", source.Name, "baseUID", source.Spec.Datasource.UID, "baseType", source.Spec.Datasource.Type)
 
 			// Build model from CR
-			datasource, err := r.buildDatasourceModel(ctx, source)
+			datasource, err := r.modelFor(ctx, readers, source)
 			if err != nil {
 				orgLog.Error(err, "failed to build datasource model from GrafanaDatasource", "resource", source.Name)
 				vars.RecordTenantError(org.Name, err)
@@ -141,37 +162,55 @@ func (r *DatasourcesReconciler) Reconcile(ctx context.Context, cr *extv1alpha1.G
 				orgHadError = true
 				continue
 			}
+			if key := source.Namespace + "/" + source.Name; readers.applies(source) && datasource.Type == datasourceTypeTempo && !urlChecked[key] {
+				urlChecked[key] = true
+				for _, warning := range tempoURLWarnings(datasource.URL, cr) {
+					warn(source, warning)
+				}
+			}
 			orgLog.V(1).Info("built base datasource model",
 				"uid", datasource.UID,
 				"type", datasource.Type,
-				"url", datasource.URL)
+				"url", redactedURL(datasource.URL))
 
 			// Apply tenant customizations (uid suffix, header, loki url)
-			if err := r.changeTenant(ctx, org, datasource, source); err != nil {
-				// Permanent misconfig: skip this datasource (logged + recorded in
-				// status) without failing the stage, so other datasources/tenants
-				// still sync and we don't requeue on something a retry can't fix.
-				// Not appended to errs (the stage must stay green), but the org is
-				// missing a requested datasource, so it must not be marked synced
-				// below — status would otherwise claim success while the stale
-				// clone keeps serving the old config.
-				if errors.Is(err, ErrInvalidTenantDatasource) {
+			if err := r.changeTenant(ctx, org, datasource, source, readers); err != nil {
+				switch {
+				case errors.Is(err, ErrInvalidTenantDatasource):
+					// Permanent misconfig: skip this datasource (logged + recorded in
+					// status) without failing the stage, so other datasources/tenants
+					// still sync and we don't requeue on something a retry can't fix.
+					// Not appended to errs (the stage must stay green), but the org is
+					// missing a requested datasource, so it must not be marked synced
+					// below — status would otherwise claim success while the stale
+					// clone keeps serving the old config.
 					orgLog.Info("skipping datasource: not tenant-scopable; fix the GrafanaDatasource CR",
 						"resource", source.Name, "reason", err.Error())
 					vars.RecordTenantError(org.Name, err)
 					orgHadError = true
 					continue
+				case errors.Is(err, ErrTenantReaderNotReady):
+					// Write the copy with an empty Authorization value: the copy may
+					// still hold the shared token, which reads every tenant. Not in
+					// errs, so the other stages still run; the TenantReaders
+					// condition already reports the cause.
+					// Not orgHadError: this write works, so the org still counts for
+					// the stage. No tenant error here: the TenantReaders stage has
+					// recorded the cause, and a second record would overwrite
+					// another error of this org.
+					orgLog.Error(err, "writing datasource without a token: the tenant has no reader token", "resource", source.Name)
+				default:
+					orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
+					vars.RecordTenantError(org.Name, err)
+					errs = append(errs, fmt.Errorf("org %s: tenant-adjust %s: %w", org.Name, source.Name, err))
+					orgHadError = true
+					continue
 				}
-				orgLog.Error(err, "failed to tenant-adjust datasource", "resource", source.Name)
-				vars.RecordTenantError(org.Name, err)
-				errs = append(errs, fmt.Errorf("org %s: tenant-adjust %s: %w", org.Name, source.Name, err))
-				orgHadError = true
-				continue
 			}
 			orgLog.Info("tenant-adjusted datasource",
 				"finalUID", datasource.UID,
 				"type", datasource.Type,
-				"url", datasource.URL)
+				"url", redactedURL(datasource.URL))
 
 			// Sync to Grafana (Update is used as upsert by our client — if not, this will 404)
 			orgLog.Info("updating datasource in Grafana", "targetUID", datasource.UID)
@@ -383,6 +422,12 @@ func (r *DatasourcesReconciler) getEligibleDatasources(ctx context.Context, cr *
 }
 
 func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *grafanav1beta1.GrafanaDatasource) (*api.GrafanaDataSource, error) {
+	return r.buildModel(ctx, cr, nil)
+}
+
+// buildModel builds the data source model from the CR. A valuesFrom entry
+// whose targetPath is in skipTargets is not applied, and its Secret is not read.
+func (r *DatasourcesReconciler) buildModel(ctx context.Context, cr *grafanav1beta1.GrafanaDatasource, skipTargets map[string]struct{}) (*api.GrafanaDataSource, error) {
 	log := logf.FromContext(ctx).WithName("buildDatasourceModel")
 
 	if cr.Spec.Datasource == nil {
@@ -415,6 +460,10 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 		log.V(1).Info("applying ValuesFrom overrides", "resource", cr.Name, "count", len(cr.Spec.ValuesFrom))
 	}
 	for _, override := range cr.Spec.ValuesFrom {
+		if _, skip := skipTargets[override.TargetPath]; skip {
+			log.V(1).Info("skipping shared token; the tenant reader token replaces it", "targetPath", override.TargetPath)
+			continue
+		}
 		val, key, err := getReferencedValue(ctx, r.client, r.apiReader, cr, override.ValueFrom)
 		if err != nil {
 			return nil, fmt.Errorf("getting referenced value: %w", err)
@@ -477,7 +526,7 @@ func (r *DatasourcesReconciler) buildDatasourceModel(ctx context.Context, cr *gr
 		"resource", cr.Name,
 		"uid", res.UID,
 		"type", res.Type,
-		"url", res.URL)
+		"url", redactedURL(res.URL))
 
 	return &res, nil
 }
@@ -496,7 +545,7 @@ func (r *DatasourcesReconciler) getTenantHeader(datasource *api.GrafanaDataSourc
 	return 0, fmt.Errorf("tenant header not found in jsonData (expected httpHeaderName<N>=X-Scope-OrgID): %w", ErrInvalidTenantDatasource)
 }
 
-func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource) error {
+func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alpha1.TenantOrg, datasource *api.GrafanaDataSource, source *grafanav1beta1.GrafanaDatasource, readers tenantReaderPolicy) error {
 	log := logf.FromContext(ctx).WithName("Datasources.changeTenant")
 
 	// Validate base UID before constructing tenant-scoped UID
@@ -528,19 +577,32 @@ func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alph
 	headerKey := secureJsonHeaderPrefix + strconv.Itoa(headerId)
 	datasource.SecureJsonData[headerKey] = org.Name
 
+	// Without a token (ErrTenantReaderNotReady, the only error here), finish
+	// every other change and return the error last: the caller writes this
+	// copy anyway, to remove a stored shared token.
+	var readerErr error
+	if readers.applies(source) {
+		if err := applyTenantReader(datasource, org.Name, readers.token(org.Name)); err != nil {
+			readerErr = fmt.Errorf("datasource %s, tenant %s: %w", source.Name, org.Name, err)
+		}
+	}
+
 	// Adjust Loki base path to include tenant
 	if datasource.Type == datasourceTypeLoki {
 		oldURL := datasource.URL
 		parsedURL, err := url.Parse(oldURL)
 		if err != nil {
-			log.Error(err, "failed to parse loki URL", "url", oldURL)
+			// Not err: it holds the raw URL, which can hold a password, and the
+			// caller puts the returned error into the status.
+			err = fmt.Errorf("datasource %s, tenant %s: the Loki URL does not parse", source.Name, org.Name)
+			log.Error(err, "failed to parse loki URL")
 			return err
 		}
 		base := path.Dir(path.Clean(parsedURL.Path))
 		parsedURL.Path = base + "/" + org.Name + "/"
 		parsedURL.RawPath = base + "/" + url.PathEscape(org.Name) + "/"
 		datasource.URL = parsedURL.String()
-		log.V(1).Info("loki url adjusted for tenant", "old", oldURL, "new", datasource.URL)
+		log.V(1).Info("loki url adjusted for tenant", "old", redactedURL(oldURL), "new", redactedURL(datasource.URL))
 	}
 
 	log.Info("tenant mutation applied",
@@ -548,9 +610,9 @@ func (r *DatasourcesReconciler) changeTenant(ctx context.Context, org *extv1alph
 		"finalUID", datasource.UID,
 		"headerKey", headerKey,
 		"type", datasource.Type,
-		"url", datasource.URL)
+		"url", redactedURL(datasource.URL))
 
-	return nil
+	return readerErr
 }
 
 // cleanupOrphanDatasources deletes tenant-org datasources without a

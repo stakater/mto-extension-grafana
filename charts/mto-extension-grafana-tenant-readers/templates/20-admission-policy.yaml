@@ -1,0 +1,85 @@
+{{- if eq (include "tenant-readers.admissionPolicyEnabled" .) "true" }}
+{{- $ns := include "tenant-readers.operatorNamespace" . }}
+{{- $user := include "tenant-readers.templateOperatorUser" . }}
+{{- $sa := include "tenant-readers.serviceAccountPrefix" . }}
+{{- $role := include "tenant-readers.rolePrefix" . }}
+# template-operator-v2 reverts a changed field of a reader role or binding, but
+# it does not remove a field it did not render (an aggregationRule), and it
+# does not see a second binding of a reader. These policies refuse both, for
+# every user other than template-operator-v2. The gateways send no groups and
+# no namespace in their SubjectAccessReview, so only a ClusterRoleBinding with
+# the ServiceAccount itself (or its user name) as subject can widen a reader.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-grafana-tenant-reader-roles
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterroles"]
+  matchConditions:
+    - name: reader-role
+      expression: {{ printf "object.metadata.name.startsWith('%s')" $role | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.username == '%s'" $user | quote }}
+      reason: Forbidden
+      message: {{ printf "only template-operator-v2 (%s) may create or change a tenant reader ClusterRole (%s*)" $user $role | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-grafana-tenant-reader-roles
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  policyName: mto-grafana-tenant-reader-roles
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-grafana-tenant-reader-bindings
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterrolebindings"]
+  matchConditions:
+    # A binding of a reader role, or a binding with a reader ServiceAccount as
+    # subject, by kind ServiceAccount or by its user name. A ServiceAccount
+    # subject matches by name in every namespace: the expression must not read
+    # the subject's namespace field, which CEL names "namespace" from
+    # Kubernetes 1.32 and "__namespace__" before.
+    - name: reader-binding
+      expression: >-
+        object.roleRef.name.startsWith('{{ $role }}') ||
+        (has(object.subjects) && object.subjects.exists(s,
+        (s.kind == 'ServiceAccount' && s.name.startsWith('{{ $sa }}')) ||
+        (s.kind == 'User' && s.name.startsWith('system:serviceaccount:{{ $ns }}:{{ $sa }}'))))
+  validations:
+    - expression: {{ printf "request.userInfo.username == '%s'" $user | quote }}
+      reason: Forbidden
+      message: {{ printf "only template-operator-v2 (%s) may create or change a ClusterRoleBinding of a tenant reader" $user | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-grafana-tenant-reader-bindings
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  policyName: mto-grafana-tenant-reader-bindings
+  validationActions: ["Deny"]
+{{- end }}

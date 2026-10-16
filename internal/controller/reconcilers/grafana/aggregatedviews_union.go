@@ -57,6 +57,8 @@ func (r *AggregatedViewsReconciler) buildUnionTraceTemplates(
 	datasources []*grafanav1beta1.GrafanaDatasource,
 ) []*unionTraceTemplate {
 	log := logf.FromContext(ctx).WithName("AggregatedViews.unionTemplates")
+	// The union carries no tenant token, so it needs only applies.
+	readers := tenantReaderPolicyFor(cr, nil)
 
 	out := make([]*unionTraceTemplate, 0, len(datasources))
 	for _, source := range datasources {
@@ -89,7 +91,7 @@ func (r *AggregatedViewsReconciler) buildUnionTraceTemplates(
 
 		unionUID := deriveUnionMirrorUID(baseUID)
 
-		model, err := r.dsHelper.buildDatasourceModel(ctx, source)
+		model, err := r.dsHelper.modelFor(ctx, readers, source)
 		if err != nil {
 			// Transient (e.g. a Secret-GET blip): we can neither push nor update
 			// the union datasource this cycle. Emit a protect-only template so the
@@ -111,6 +113,14 @@ func (r *AggregatedViewsReconciler) buildUnionTraceTemplates(
 			log.Error(err, "union datasource header unresolved; protecting existing copy this cycle", "resource", source.Name)
 			out = append(out, &unionTraceTemplate{uid: unionUID, model: nil, allowedTenants: allowed})
 			continue
+		}
+
+		// One tenant's reader token cannot read several tenants, so the union
+		// carries no token, and the shared token leaves the aggregated-view
+		// orgs. The union then works only when it goes straight to Tempo, which
+		// checks no token; behind the Tempo gateway it gets 401 (and a warning).
+		if readers.applies(source) {
+			clearSharedAuthorization(model)
 		}
 
 		model.UID = unionUID

@@ -43,6 +43,7 @@ const (
 	OperatorStageOperatorConfig  OperatorStageName = "OperatorConfig"
 	OperatorStageGrafanaConfig   OperatorStageName = "GrafanaConfig"
 	OperatorStageOrganisations   OperatorStageName = "Organisations"
+	OperatorStageTenantReaders   OperatorStageName = "TenantReaders"
 	OperatorStageSyncDatasources OperatorStageName = "SyncDatasources"
 	OperatorStageSyncDashboards  OperatorStageName = "SyncDashboards"
 	OperatorStageAggregatedViews OperatorStageName = "AggregatedViews"
@@ -59,6 +60,7 @@ func ReadinessGatingStages() []OperatorStageName {
 		OperatorStageOperatorConfig,
 		OperatorStageGrafanaConfig,
 		OperatorStageOrganisations,
+		OperatorStageTenantReaders,
 		OperatorStageSyncDatasources,
 		OperatorStageSyncDashboards,
 		OperatorStageAggregatedViews,

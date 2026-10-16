@@ -65,7 +65,7 @@ metadata:
         }
       ]
     capabilities: Basic Install
-    createdAt: "2026-09-21T20:52:06Z"
+    createdAt: "2026-10-16T08:44:03Z"
     operators.operatorframework.io/builder: operator-sdk-v1.39.2
     operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
   name: mto-extension-grafana.v0.0.1
@@ -191,6 +191,11 @@ spec:
         path: sso.secretRef.name
         x-descriptors:
         - urn:alm:descriptor:io.kubernetes:Secret
+      - description: |-
+          TenantReaders gives each tenant its own reader token in its data sources.
+          Disabled by default.
+        displayName: Tenant Readers
+        path: tenantReaders
       - displayName: Tenant Role Mapping
         path: tenantRoleMapping
       - description: Admin is where you assign which users that shall receive the
@@ -363,6 +368,13 @@ spec:
         path: conditions
         x-descriptors:
         - urn:alm:descriptor:io.kubernetes.conditions
+      - description: |-
+          GitOpsViewDashboards reports, per opted-in GrafanaDashboard, how many
+          users received a copy and how many were withheld — the "who got this
+          dashboard?" question answered without reading operator logs. Populated
+          only while spec.aggregatedViews.gitOpsViewDashboards is enabled.
+        displayName: Git Ops View Dashboards
+        path: gitOpsViewDashboards
       - description: ManagedFolderUIDs tracks folder UIDs created by the operator
           in tenant orgs.
         displayName: Managed Folder UIDs
@@ -384,6 +396,15 @@ spec:
           does not delete it. Bounded by the number of tenant orgs (usually empty).
         displayName: Stray Mirror Tenant Orgs
         path: strayMirrorTenantOrgs
+      - description: |-
+          TenantReaderWarnings lists GrafanaDatasources that need a check while
+          spec.tenantReaders is on, for example an unknown opt-out value or a
+          secure value that every tenant org gets. Fix or accept each one; they
+          do not change Ready. Only the SyncDatasources stage updates the list:
+          while its condition is not True, the list can be out of date. It holds at
+          most 50 entries and an entry that counts the rest.
+        displayName: Tenant Reader Warnings
+        path: tenantReaderWarnings
       - description: TenantStatus provides detailed status information for each tenant
           managed by the Grafana Extension.
         displayName: Tenant Status

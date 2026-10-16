@@ -1,0 +1,78 @@
+# The template-operator-v2 Templates. The template bodies are in files/, so
+# Helm does not read their template actions.
+{{- $ns := include "tenant-readers.operatorNamespace" . }}
+---
+# Child Template: one TemplateInstance per tenant, made by the parent.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: mto-grafana-tenant-reader
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - {{ $ns }}
+  {{- include "tenant-readers.templateSync" . | nindent 2 }}
+  parameters:
+    - name: tenant
+      type: string
+      required: true
+  gotemplate: |
+{{ .Files.Get "files/child-gotemplate.tpl" | indent 4 }}
+---
+# Parent Template: lists the Tenants through the parent TemplateInstance.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: mto-grafana-tenant-readers
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - {{ $ns }}
+  {{- include "tenant-readers.templateSync" . | nindent 2 }}
+  parameters:
+    - name: tenants
+      type: array
+      required: true
+    # A TemplateInstance must not widen the rules or swap the child Template.
+    - name: readerRules
+      type: array
+      value: {{ include "tenant-readers.rules" . }}
+      disableOverride: true
+    - name: childTemplateName
+      type: string
+      value: mto-grafana-tenant-reader
+      disableOverride: true
+  gotemplate: |
+{{ .Files.Get "files/parent-gotemplate.tpl" | indent 4 }}
+---
+# The only TemplateInstance in the chart. template-operator-v2 makes the
+# child TemplateInstances, and deletes them, and everything they render, with
+# their tenant.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata:
+  name: mto-grafana-tenant-readers
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant-readers.labels" . | nindent 4 }}
+spec:
+  templateRef:
+    name: mto-grafana-tenant-readers
+    namespace: {{ $ns }}
+  parameters:
+    - name: tenants
+      valueFrom:
+        objectFieldRef:
+          apiVersion: tenantoperator.stakater.com/v1beta3
+          kind: Tenant
+          jsonPath: .items

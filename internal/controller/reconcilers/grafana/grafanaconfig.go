@@ -435,6 +435,17 @@ func (r *GrafanaConfigReconciler) buildRoleAttributePath(
 			return ""
 		}
 
+		// With tenant readers on, match a whole group name. The substring match
+		// below lets "cluster-admin" match a tenant group such as
+		// tenant-cluster-admin-tools-owners; that owner would become a server
+		// admin, open every tenant's org and use every tenant's reader token.
+		// to_array accepts a list or a single value, and a missing claim gives
+		// false. It stays behind the setting: an admin group that matched only
+		// as a substring (cluster-admins for cluster-admin) would lose its role.
+		if ext.Spec.TenantReadersEnabled() {
+			return fmt.Sprintf("contains(to_array(%s), '%s') && '%s'", attrName, pattern, string(grafanaRole))
+		}
+
 		// If attribute looks plural (e.g. "groups"), use join()
 		if strings.HasSuffix(strings.ToLower(attrName), "s") {
 			return fmt.Sprintf(

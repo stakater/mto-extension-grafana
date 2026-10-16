@@ -37,6 +37,9 @@ spec:
           metadata:
             type: object
           spec:
+            description: |-
+              GrafanaSpec is the desired state of the Grafana extension. The OperatorConfig
+              stage checks the grafanaadmin rule again, for a CRD without this rule.
             properties:
               aggregatedViews:
                 description: AggregatedViews enables per-user aggregated-view orgs.
@@ -309,6 +312,15 @@ spec:
                         type: string
                     type: object
                 type: object
+              tenantReaders:
+                description: |-
+                  TenantReaders gives each tenant its own reader token in its data sources.
+                  Disabled by default.
+                properties:
+                  enabled:
+                    description: Enabled turns on per-tenant reader tokens.
+                    type: boolean
+                type: object
               tenantRoleMapping:
                 description: Mapping of Tenant roles to Grafana roles.
                 properties:
@@ -487,6 +499,18 @@ spec:
                     type: object
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: 'with tenantReaders.enabled, tenantRoleMapping owner, editor
+                and viewer must not be grafanaadmin: a Grafana server admin can open
+                every tenant''s org, and with it every tenant''s reader token'
+              rule: '!has(self.tenantReaders) || !has(self.tenantReaders.enabled)
+                || !self.tenantReaders.enabled || !has(self.tenantRoleMapping) ||
+                ((!has(self.tenantRoleMapping.owner) || !has(self.tenantRoleMapping.owner.grafanaRole)
+                || self.tenantRoleMapping.owner.grafanaRole != ''grafanaadmin'') &&
+                (!has(self.tenantRoleMapping.editor) || !has(self.tenantRoleMapping.editor.grafanaRole)
+                || self.tenantRoleMapping.editor.grafanaRole != ''grafanaadmin'')
+                && (!has(self.tenantRoleMapping.viewer) || !has(self.tenantRoleMapping.viewer.grafanaRole)
+                || self.tenantRoleMapping.viewer.grafanaRole != ''grafanaadmin''))'
           status:
             description: GrafanaStatus defines the observed state of Grafana Extension.
             properties:
@@ -697,6 +721,18 @@ spec:
                   ("m-") content the operator never writes there — a sign of manual import
                   or an older aggregator version. Reported for visibility only; the operator
                   does not delete it. Bounded by the number of tenant orgs (usually empty).
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              tenantReaderWarnings:
+                description: |-
+                  TenantReaderWarnings lists GrafanaDatasources that need a check while
+                  spec.tenantReaders is on, for example an unknown opt-out value or a
+                  secure value that every tenant org gets. Fix or accept each one; they
+                  do not change Ready. Only the SyncDatasources stage updates the list:
+                  while its condition is not True, the list can be out of date. It holds at
+                  most 50 entries and an entry that counts the rest.
                 items:
                   type: string
                 type: array

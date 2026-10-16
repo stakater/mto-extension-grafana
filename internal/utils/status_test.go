@@ -1,6 +1,9 @@
 package utils
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -8,6 +11,38 @@ import (
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 )
+
+var _ = Describe("ComputeReady with a stage that reports failed tenants", func() {
+	It("reports Ready=False with reason Error and phase Failed, not Progressing", func() {
+		ext := &extv1alpha1.Grafana{}
+		for _, stage := range extv1alpha1.ReadinessGatingStages() {
+			SetCond(&ext.Status.Conditions, stage, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "ok")
+		}
+		// TenantReaders reports False without stopping the pipeline when a
+		// tenant has no reader; that is a failure, not a dependency that settles.
+		SetCond(&ext.Status.Conditions, extv1alpha1.OperatorStageTenantReaders, metav1.ConditionFalse,
+			extv1alpha1.ReasonPartialSuccess, "tenant-a: forbidden")
+		RecomputeReadyInPlace(ext)
+		ready := FindCond(ext.Status.Conditions, extv1alpha1.OperatorStageReady)
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal(string(extv1alpha1.ReasonError)))
+		Expect(ext.Status.Phase).To(Equal(string(extv1alpha1.GrafanaPhaseFailed)))
+	})
+})
+
+var _ = Describe("ComputeReady with a stage that has tenant errors but succeeded", func() {
+	It("keeps Ready=True: PartialSuccess with status True is not a failure", func() {
+		ext := &extv1alpha1.Grafana{}
+		for _, stage := range extv1alpha1.ReadinessGatingStages() {
+			SetCond(&ext.Status.Conditions, stage, metav1.ConditionTrue, extv1alpha1.ReasonSuccess, "ok")
+		}
+		SetCond(&ext.Status.Conditions, extv1alpha1.OperatorStageSyncDatasources, metav1.ConditionTrue,
+			extv1alpha1.ReasonPartialSuccess, "tenant-a: upsert failed")
+		RecomputeReadyInPlace(ext)
+		Expect(FindCond(ext.Status.Conditions, extv1alpha1.OperatorStageReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(ext.Status.Phase).To(Equal(string(extv1alpha1.GrafanaPhaseReady)))
+	})
+})
 
 var _ = Describe("ComputeTenantStatus", func() {
 	It("computes totals, reconciled, failed, and details", func() {
@@ -443,4 +478,22 @@ var _ = Describe("GrafanaRoleRank", func() {
 		Expect(GrafanaRoleTypeToString(unknown)).To(Equal(RoleStringViewer),
 			"unknown GrafanaRoleType should silently default to Viewer")
 	})
+})
+
+var _ = Describe("TruncateMessage", Label("unit"), func() {
+	DescribeTable("keeps a message within the limit, and cuts at a rune boundary",
+		func(msg string, limit int, want string) {
+			got := TruncateMessage(msg, limit)
+			Expect(len(got)).To(BeNumerically("<=", max(limit, len(want))))
+			Expect(utf8.ValidString(got)).To(BeTrue())
+			Expect(got).To(Equal(want))
+		},
+		Entry("short message", "abc", 100, "abc"),
+		Entry("exactly the limit", strings.Repeat("a", 60), 60, strings.Repeat("a", 60)),
+		// The note is 49 bytes, so a limit of 60 keeps 11 bytes of the message.
+		Entry("long message", strings.Repeat("a", 100), 60, strings.Repeat("a", 11)+TruncatedNote),
+		// "é" takes bytes 10 and 11; a cut after byte 11 would split it.
+		Entry("multi-byte rune at the cut", strings.Repeat("a", 10)+"é"+strings.Repeat("a", 100), 60, strings.Repeat("a", 10)+TruncatedNote),
+		Entry("limit below the note", strings.Repeat("a", 100), 10, TruncatedNote),
+	)
 })

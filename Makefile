@@ -139,7 +139,7 @@ PKGS     := $(shell go list ./... | grep -v /e2e)
 COVDATA  := $(shell go tool -n covdata 2>/dev/null)
 
 .PHONY: test
-test: manifests generate fmt vet envtest
+test: manifests generate fmt vet envtest test-chart
 ifdef COVDATA
 	# Full coverage path (works when covdata exists)
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
@@ -149,6 +149,10 @@ else
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 	go test $(PKGS) $(TEST_ARGS)
 endif
+
+.PHONY: test-chart  # Check the tenant-readers chart with helm; make test runs it, so CI does too
+test-chart: helm-bin
+	HELM=$(HELM_BIN) hack/test-chart.sh
 
 .PHONY: test-e2e  # Run e2e tests with guaranteed cleanup even on failure
 test-e2e: 
@@ -455,7 +459,11 @@ HELM ?= $(shell command -v helm || echo $(LOCALBIN)/helm)
 HELMIFY ?= $(LOCALBIN)/helmify
 KIND ?= $(LOCALBIN)/kind
 
+# helm from the PATH (CI runners have it), else bin/helm.
+HELM_BIN ?= $(shell command -v helm 2>/dev/null || echo $(LOCALBIN)/helm)
+
 ## Tool Versions
+HELM_BIN_VERSION ?= v3.16.4
 KUSTOMIZE_VERSION ?= v5.4.3
 #CONTROLLER_TOOLS_VERSION ?= v0.16.1
 CONTROLLER_TOOLS_VERSION ?= v0.19.0
@@ -700,6 +708,12 @@ mv $(1) $(1)-$(3) ;\
 } ;\
 ln -sf $(1)-$(3) $(1)
 endef
+
+.PHONY: helm-bin
+helm-bin: $(LOCALBIN) ## Use helm from the PATH, or install it into bin/ when it is missing.
+ifeq (,$(shell command -v helm 2>/dev/null))
+	$(call go-install-tool,$(LOCALBIN)/helm,helm.sh/helm/v3/cmd/helm,$(HELM_BIN_VERSION))
+endif
 
 .PHONY: operator-sdk
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk

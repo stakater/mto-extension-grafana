@@ -22,6 +22,7 @@ import (
 
 	extv1alpha1 "github.com/stakater-ab/mto-extension-grafana/api/v1alpha1"
 	api "github.com/stakater-ab/mto-extension-grafana/internal/client"
+	utils "github.com/stakater-ab/mto-extension-grafana/internal/utils"
 )
 
 // sharedReconcileInput carries the shared-dashboard discovery results into the
@@ -187,24 +188,7 @@ func (r *AggregatedViewsReconciler) reconcileOneUser(
 	protectShared := shared.enabled && !shared.complete
 	r.cleanupOrphanMirrorContent(ctx, crKey, aggregatedOrgID, expectedDSUIDs, expectedDashUIDs, expectedFolderUIDs, inputsTrustworthy, protectShared)
 
-	phase := extv1alpha1.AggregatedViewPhaseActive
-	var errMsg string
-	if len(pushErrs) > 0 {
-		phase = extv1alpha1.AggregatedViewPhasePartialMirror
-		errMsg = errors.Join(pushErrs...).Error()
-	}
-	if !inputsTrustworthy {
-		phase = extv1alpha1.AggregatedViewPhasePartialMirror
-		if errMsg == "" {
-			errMsg = incompleteBundlesError(userTenants)
-		}
-	}
-	if protectShared {
-		phase = extv1alpha1.AggregatedViewPhasePartialMirror
-		if errMsg == "" {
-			errMsg = incompleteSharedError(shared.bundles)
-		}
-	}
+	phase, errMsg := viewPhase(pushErrs, inputsTrustworthy, userTenants, protectShared, shared.bundles)
 
 	tenantNames := make([]string, 0, len(userTenants))
 	for _, t := range userTenants {
@@ -276,6 +260,38 @@ func incompleteBundlesError(userTenants []*tenantBundle) string {
 	}
 	return "incomplete tenant source reads (cleanup skipped): " + errors.Join(errs...).Error()
 }
+
+// viewPhase returns the phase and error message of a user's aggregated view.
+// Every cause goes into the message: a push error, for example a tenant
+// without a reader token, must not hide that orphan cleanup was skipped, and
+// why.
+func viewPhase(
+	pushErrs []error,
+	inputsTrustworthy bool,
+	userTenants []*tenantBundle,
+	protectShared bool,
+	sharedBundles map[string]*sharedBundle,
+) (extv1alpha1.AggregatedViewPhase, string) {
+	var causes []string
+	if len(pushErrs) > 0 {
+		causes = append(causes, errors.Join(pushErrs...).Error())
+	}
+	if !inputsTrustworthy {
+		causes = append(causes, incompleteBundlesError(userTenants))
+	}
+	if protectShared {
+		causes = append(causes, incompleteSharedError(sharedBundles))
+	}
+	if len(causes) == 0 {
+		return extv1alpha1.AggregatedViewPhaseActive, ""
+	}
+	return extv1alpha1.AggregatedViewPhasePartialMirror, utils.TruncateMessage(strings.Join(causes, "; "), maxViewErrorLength)
+}
+
+// maxViewErrorLength bounds the error of one user's aggregated view. The status
+// holds one entry per user, and the API server refuses a status update above
+// its request size limit.
+const maxViewErrorLength = 1024
 
 // zeroTenantKey namespaces the zero-tenant debounce timers per CR and login.
 func zeroTenantKey(crKey, login string) string {
@@ -381,6 +397,14 @@ func (r *AggregatedViewsReconciler) pushAllBundles(
 		}
 		for _, d := range b.dashboards {
 			expectedDashUIDs[d.mirrorUID] = struct{}{}
+		}
+	}
+	// One line per tenant: a user in many tenants would otherwise get one line
+	// per tenant and data source in the status. The stage log has each one.
+	for _, b := range userTenants {
+		if len(b.readerErrs) > 0 {
+			pushErrs = append(pushErrs, fmt.Errorf("tenant %s: %d mirror data source(s) written without a token: %w",
+				b.tenant.Name, len(b.readerErrs), ErrTenantReaderNotReady))
 		}
 	}
 	for _, b := range userTenants {

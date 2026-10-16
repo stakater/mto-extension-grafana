@@ -13,6 +13,7 @@ package grafana
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/spyzhov/ajson"
@@ -119,6 +120,7 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 	log := logf.FromContext(ctx).WithName("AggregatedViews.phase1")
 	out := map[string]*tenantBundle{}
 	var errs []error
+	readers := tenantReaderPolicyFor(cr, vars)
 
 	// buildDatasourceModel is tenant-INDEPENDENT (it reads only the source CR and
 	// its ValuesFrom refs — one live apiserver Secret GET per ref). Build each base
@@ -137,7 +139,7 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 		if b, ok := baseModels[key]; ok {
 			return b
 		}
-		model, err := r.dsHelper.buildDatasourceModel(ctx, source)
+		model, err := r.dsHelper.modelFor(ctx, readers, source)
 		b := builtModel{model: model, err: err}
 		baseModels[key] = b
 		return b
@@ -216,12 +218,17 @@ func (r *AggregatedViewsReconciler) buildTenantBundles(
 			// tenant-suffixed ds.UID. We deliberately overwrite the UID below
 			// with the mirror UID — keep changeTenant's call for its other
 			// side effects, do not "simplify" this.
-			if changeErr := r.dsHelper.changeTenant(ctx, tenant, ds, source); changeErr != nil {
+			if changeErr := r.dsHelper.changeTenant(ctx, tenant, ds, source, readers); changeErr != nil {
 				e := fmt.Errorf("phase1 tenant %s changeTenant ds %s: %w", tenant.Name, source.Name, changeErr)
 				errs = append(errs, e)
-				bundle.complete = false
-				bundle.buildErrs = append(bundle.buildErrs, e)
-				continue
+				if !errors.Is(changeErr, ErrTenantReaderNotReady) {
+					bundle.complete = false
+					bundle.buildErrs = append(bundle.buildErrs, e)
+					continue
+				}
+				// Push the mirror with an empty Authorization value: a shared token
+				// stored from before must leave the view.
+				bundle.readerErrs = append(bundle.readerErrs, e)
 			}
 			baseUID := source.Spec.Datasource.UID
 			ds.UID = deriveMirrorUID(tenant.Name, baseUID)

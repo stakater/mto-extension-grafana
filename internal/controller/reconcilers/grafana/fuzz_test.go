@@ -2,6 +2,7 @@ package grafana
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -172,7 +173,7 @@ func FuzzChangeTenantUID(f *testing.F) {
 		org := extv1alpha1.NewTenantOrgStatus(tenantName, 2, extv1alpha1.TenantOrgStatusActive)
 
 		r := &DatasourcesReconciler{}
-		err := r.changeTenant(context.TODO(), org, ds, source)
+		err := r.changeTenant(context.TODO(), org, ds, source, tenantReaderPolicy{})
 
 		// --- Invariant: empty base UID must error ---
 		if baseUID == "" {
@@ -411,6 +412,50 @@ func FuzzGitOpsViewRefRewrite(f *testing.F) {
 		if strings.Contains(string(out), "m-u-") && !strings.Contains(body, "tempo") &&
 			!strings.Contains(body, "m-u-") {
 			t.Fatalf("rewriter invented a datasource UID: %s", string(out))
+		}
+	})
+}
+
+// FuzzApplyTenantReader checks the security invariants of the tenant reader
+// header: no Authorization slot ever keeps the shared value, and a missing
+// token always empties every slot.
+func FuzzApplyTenantReader(f *testing.F) {
+	f.Add("loki", "http://gw/api/logs/v1/x/", "tenant-a", "tok", "Authorization")
+	f.Add("tempo", "https://gw:8080/api/traces/v1/x/tempo", "tenant-a", "", "authorization")
+	f.Add("prometheus", "http://gw", "t", "tok", "X-Other")
+	f.Add("tempo", "http://[::1", "t", "tok", "Authorization")
+
+	f.Fuzz(func(t *testing.T, dsType, dsURL, tenant, token, headerName string) {
+		const shared = "Bearer shared-token"
+		jsonData := simplejson.New()
+		jsonData.Set("httpHeaderName1", "X-Scope-OrgID")
+		jsonData.Set("httpHeaderName2", headerName)
+		ds := &api.GrafanaDataSource{
+			Type: dsType, URL: dsURL, JsonData: jsonData,
+			SecureJsonData: map[string]string{"httpHeaderValue1": tenant, "httpHeaderValue2": shared},
+		}
+
+		err := applyTenantReader(ds, tenant, token)
+		isAuth := strings.EqualFold(headerName, "Authorization")
+
+		switch {
+		case err != nil && !errors.Is(err, ErrTenantReaderNotReady):
+			t.Fatalf("only a missing token may fail; got %v", err)
+		case isAuth && token == "":
+			if !errors.Is(err, ErrTenantReaderNotReady) || ds.SecureJsonData["httpHeaderValue2"] != "" {
+				t.Fatalf("no token: want ErrTenantReaderNotReady and an empty slot, got %v and %q", err, ds.SecureJsonData["httpHeaderValue2"])
+			}
+		case isAuth:
+			if err != nil || ds.SecureJsonData["httpHeaderValue2"] != "Bearer "+token {
+				t.Fatalf("want the tenant token in the slot, got %v and %q", err, ds.SecureJsonData["httpHeaderValue2"])
+			}
+		default:
+			if err != nil || ds.SecureJsonData["httpHeaderValue2"] != shared {
+				t.Fatalf("a header that is not Authorization must not change, got %v and %q", err, ds.SecureJsonData["httpHeaderValue2"])
+			}
+		}
+		if ds.SecureJsonData["httpHeaderValue1"] != tenant {
+			t.Fatal("the X-Scope-OrgID slot must not change")
 		}
 	})
 }

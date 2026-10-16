@@ -50,6 +50,16 @@ type OperatorReconcileVars struct {
 	TenantNamespaces map[string]string `json:"tenantNamespaces,omitempty"`
 	TenantErrors     map[string]string `json:"tenantErrors,omitempty"`
 	TenantLastSync   map[string]string `json:"tenantLastSync,omitempty"`
+	// TenantReaderTokens maps a tenant name to its reader token. The
+	// TenantReaders stage fills it. It holds credentials, so it is never
+	// serialized (vars are logged at V(1)).
+	TenantReaderTokens TenantReaderTokens `json:"-"`
+	// TenantReaderWarnings are the data source warnings of this reconcile,
+	// each in the form "GrafanaDatasource <namespace>/<name>: <warning>".
+	TenantReaderWarnings []string `json:"tenantReaderWarnings,omitempty"`
+	// TenantReaderWarningsChecked is true when SyncDatasources checked the
+	// data sources in this reconcile, so an empty warning list means "none".
+	TenantReaderWarningsChecked bool `json:"-"`
 }
 
 // --- Operator Spec Types ---
@@ -256,6 +266,9 @@ type ScaffoldingSpec struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
+// GrafanaSpec is the desired state of the Grafana extension. The OperatorConfig
+// stage checks the grafanaadmin rule again, for a CRD without this rule.
+// +kubebuilder:validation:XValidation:rule="!has(self.tenantReaders) || !has(self.tenantReaders.enabled) || !self.tenantReaders.enabled || !has(self.tenantRoleMapping) || ((!has(self.tenantRoleMapping.owner) || !has(self.tenantRoleMapping.owner.grafanaRole) || self.tenantRoleMapping.owner.grafanaRole != 'grafanaadmin') && (!has(self.tenantRoleMapping.editor) || !has(self.tenantRoleMapping.editor.grafanaRole) || self.tenantRoleMapping.editor.grafanaRole != 'grafanaadmin') && (!has(self.tenantRoleMapping.viewer) || !has(self.tenantRoleMapping.viewer.grafanaRole) || self.tenantRoleMapping.viewer.grafanaRole != 'grafanaadmin'))",message="with tenantReaders.enabled, tenantRoleMapping owner, editor and viewer must not be grafanaadmin: a Grafana server admin can open every tenant's org, and with it every tenant's reader token"
 type GrafanaSpec struct {
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	Server ServerSpec `json:"server,omitempty"`
@@ -278,6 +291,11 @@ type GrafanaSpec struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Aggregated Views"
 	AggregatedViews *AggregatedViewsSpec `json:"aggregatedViews,omitempty"`
+	// TenantReaders gives each tenant its own reader token in its data sources.
+	// Disabled by default.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Tenant Readers"
+	TenantReaders *TenantReadersSpec `json:"tenantReaders,omitempty"`
 }
 
 // AggregatedViewsSpec creates one "Aggregate View — <login>" org per Grafana
@@ -495,6 +513,16 @@ type GrafanaStatus struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	GitOpsViewDashboards []GitOpsViewDashboardStatus `json:"gitOpsViewDashboards,omitempty"`
+	// TenantReaderWarnings lists GrafanaDatasources that need a check while
+	// spec.tenantReaders is on, for example an unknown opt-out value or a
+	// secure value that every tenant org gets. Fix or accept each one; they
+	// do not change Ready. Only the SyncDatasources stage updates the list:
+	// while its condition is not True, the list can be out of date. It holds at
+	// most 50 entries and an entry that counts the rest.
+	// +optional
+	// +listType=set
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	TenantReaderWarnings []string `json:"tenantReaderWarnings,omitempty"`
 }
 
 // GitOpsViewDashboardStatus is the per-dashboard delivery report for one

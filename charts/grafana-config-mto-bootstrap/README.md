@@ -1,0 +1,73 @@
+# `grafana-config-mto-bootstrap`
+
+Gives every Multi-Tenant Operator `Tenant` its own Grafana organization,
+sign-in mapping, data sources and shared dashboards. The chart only renders
+resources; [`grafana-config-operator`](https://github.com/stakater-ab/grafana-config-operator)
+turns them into Grafana objects, and
+[template-operator-v2](https://github.com/stakater-ab/template-operator-v2)
+renders them per tenant.
+
+Install it once, into the namespace of the upstream `grafana-operator` `Grafana`
+resource:
+
+```bash
+helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
+  --namespace observability -f my-values.yaml
+```
+
+## Requirements
+
+- `grafana-config-operator`, with its CRDs.
+- template-operator-v2 with PR #91 (no finalizer on rendered resources) — a
+  build from `main` until a release contains it. `values.yaml`
+  `templateOperator` names its ServiceAccount.
+- The Multi-Tenant Operator `Tenant` CRD (`tenantoperator.stakater.com/v1beta3`).
+- `grafana-operator` v5.26 and Kubernetes 1.31 or later: its `GrafanaDashboard`
+  CRD doesn't install on Kubernetes 1.29.
+- The OAuth client secret in a Secret in this namespace (`sso.clientSecretRef`).
+
+## What it renders
+
+| From | What |
+|---|---|
+| every `Tenant` | `GrafanaOrganization <tenant>`, labelled `stakater.com/tenant: <tenant>`; ConfigMap `grafana-tenant-<tenant>` with the tenant header value |
+| every `Tenant` × eligible upstream `GrafanaDatasource` | `GrafanaOrgDatasource <datasource>-<tenant>`: same UID in every organization, the tenant in the `X-Scope-OrgID` header slot, the Loki path's last segment replaced by the tenant |
+| all `Tenant`s | one `GrafanaSSOSettings`: `org_mapping` from the role patterns, an exact server-admin match |
+| every eligible upstream `GrafanaDashboard` | `GrafanaOrgDashboard <dashboard>`, selecting the tenants' organizations |
+
+An upstream data source or dashboard is eligible when it is in this namespace
+with `allowCrossNamespaceImport: true`. With `scaffolding: OnAnnotation`,
+`mto.grafana/disabled: "true"` skips it and `mto.grafana/tenant: "a,b"` limits
+it to those tenants; a dashboard with `mto.grafana/aggregate-view: "true"`
+never goes to tenant organizations. A data source needs a
+`jsonData.httpHeaderName<N>: X-Scope-OrgID` slot.
+
+## How it works
+
+Two Template Operator `gotemplate` Templates (`files/parent.tpl`,
+`files/tenant.tpl`) and one parent `TemplateInstance`. The parent lists every
+`Tenant` and upstream dashboard and renders the sign-in settings, the shared
+dashboards and one child `TemplateInstance` per tenant; the child lists the
+upstream data sources and renders that tenant's organization and data sources.
+`sync.mode` is `revert`: `off` would freeze each instance after its first apply.
+
+Role patterns are translated with Sprig, not executed: `{{ .Tenant }}`,
+`{{ .Role }}`, `{{ .Tenant | upper }}`, `{{ .Tenant | lower }}`, and `||`
+between alternatives. Any other template syntax fails the render.
+
+`sso.settings.scopes` is enforced, not a default. A fresh Grafana reports its
+built-in `user:email` scope, which counts as a value, so a default would
+never be written, and an OpenID Connect provider then refuses the sign-in.
+
+## Switching from the current extension
+
+On a cluster that runs the current extension, use the scripts in
+[`hack/grafana-config-demo`](../../hack/grafana-config-demo/README.md). They
+stop the current extension, rename its clashing data sources, install the
+operator and this chart, and roll it all back again.
+
+## Not yet
+
+Aggregated views, folders and the "Default" folder, deleting a tenant's
+organization when the tenant goes (organizations are kept), per-tenant reader
+tokens, secure values of upstream data sources, the per-tenant chart over OCI.

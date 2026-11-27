@@ -1,0 +1,24 @@
+# Parent Template: the sign-in mapping, the shared dashboards, and one child
+# TemplateInstance per Tenant.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: grafana-config-mto-parent
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - {{ .Release.Namespace }}
+  {{- include "grafana-config-mto.sync" . | nindent 2 }}
+  parameters:
+    - name: tenants
+      type: array
+    - name: dashboards
+      type: array
+    - name: config
+      type: object
+      value: {{ include "grafana-config-mto.config" . }}
+  gotemplate: |
+{{ .Files.Get "files/parent.tpl" | indent 4 }}

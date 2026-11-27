@@ -1,0 +1,307 @@
+# Loki, its gateway, a log generator and Dex, in namespace observability.
+# Dex reads its configuration from Secret dex-config, which up.sh writes
+# (it holds the client secret and the users' password hashes).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+---
+# Loki, one binary, multi-tenant: every request needs X-Scope-OrgID.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki
+  namespace: observability
+data:
+  loki.yaml: |
+    auth_enabled: true
+    server:
+      http_listen_port: 3100
+    common:
+      path_prefix: /loki
+      replication_factor: 1
+      ring:
+        kvstore: {store: inmemory}
+      storage:
+        filesystem:
+          chunks_directory: /loki/chunks
+          rules_directory: /loki/rules
+    schema_config:
+      configs:
+        - from: "2024-01-01"
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index: {prefix: index_, period: 24h}
+    analytics:
+      reporting_enabled: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: loki}
+  template:
+    metadata:
+      labels: {app: loki}
+    spec:
+      containers:
+        - name: loki
+          image: grafana/loki:3.4.2
+          args: [-config.file=/etc/loki/loki.yaml]
+          ports: [{name: http, containerPort: 3100}]
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            initialDelaySeconds: 5
+          volumeMounts:
+            - {name: config, mountPath: /etc/loki}
+            - {name: data, mountPath: /loki}
+      volumes:
+        - name: config
+          configMap: {name: loki}
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: observability
+spec:
+  selector: {app: loki}
+  ports: [{name: http, port: 3100, targetPort: http}]
+---
+# The gateway: /api/logs/v1/<tenant>/<Loki path> goes to Loki with the tenant
+# from the path, whatever header the caller sent, as the real gateway does.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-gateway
+  namespace: observability
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location ~ ^/api/logs/v1/([a-z0-9-]+)/ {
+        set $tenant $1;
+        rewrite ^/api/logs/v1/[a-z0-9-]+/(.*)$ /$1 break;
+        proxy_set_header X-Scope-OrgID $tenant;
+        proxy_pass http://loki.observability.svc.cluster.local:3100;
+      }
+      location / {
+        return 404;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki-gateway
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: loki-gateway}
+  template:
+    metadata:
+      labels: {app: loki-gateway}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [{name: http, containerPort: 80}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/conf.d}
+      volumes:
+        - name: config
+          configMap: {name: loki-gateway}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-gateway
+  namespace: observability
+spec:
+  selector: {app: loki-gateway}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+# Tempo, one binary, multi-tenant: every request needs X-Scope-OrgID. Unlike
+# Loki here, nothing rewrites the URL: each organization's copy of the data
+# source sends its own tenant in the header, which the operator writes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tempo
+  namespace: observability
+data:
+  tempo.yaml: |
+    multitenancy_enabled: true
+    stream_over_http_enabled: true
+    server:
+      http_listen_port: 3200
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4318
+    ingester:
+      max_block_duration: 5m
+    compactor:
+      compaction:
+        block_retention: 2h
+    storage:
+      trace:
+        backend: local
+        wal: {path: /var/tempo/wal}
+        local: {path: /var/tempo/blocks}
+    usage_report:
+      reporting_enabled: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tempo
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: tempo}
+  template:
+    metadata:
+      labels: {app: tempo}
+    spec:
+      containers:
+        - name: tempo
+          image: grafana/tempo:2.7.2
+          args: [-config.file=/etc/tempo/tempo.yaml]
+          ports:
+            - {name: http, containerPort: 3200}
+            - {name: otlp-http, containerPort: 4318}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            initialDelaySeconds: 10
+          volumeMounts:
+            - {name: config, mountPath: /etc/tempo}
+            - {name: data, mountPath: /var/tempo}
+      volumes:
+        - name: config
+          configMap: {name: tempo}
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tempo
+  namespace: observability
+spec:
+  selector: {app: tempo}
+  ports:
+    - {name: http, port: 3200, targetPort: http}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http}
+---
+# A few log lines a second per tenant, each tenant with its own words, so the
+# dashboard shows whose data it reads.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: log-generator
+  namespace: observability
+data:
+  run.sh: |
+    #!/bin/sh
+    # Every 2 s, for each tenant: one log line to Loki and one trace (two
+    # spans) to Tempo, each sent with the tenant in X-Scope-OrgID.
+    set -u
+    hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+    n=0
+    while true; do
+      n=$((n + 1))
+      now=$(date +%s)
+      ts="${now}000000000"
+      for entry in "team-a|payments|payment accepted|POST /payments" "team-b|shipping|parcel shipped|POST /parcels" "team-c|billing|invoice created|POST /invoices"; do
+        t=${entry%%|*}; rest=${entry#*|}; app=${rest%%|*}; rest=${rest#*|}; msg=${rest%%|*}; route=${rest#*|}
+        level=info
+        [ $((n % 7)) -eq 0 ] && level=warn
+        [ $((n % 23)) -eq 0 ] && level=error
+        body="{\"streams\":[{\"stream\":{\"tenant\":\"$t\",\"app\":\"$app\",\"level\":\"$level\"},\"values\":[[\"$ts\",\"level=$level tenant=$t msg=\\\"$msg\\\" order=$n\"]]}]}"
+        curl -s -o /dev/null -H 'Content-Type: application/json' -H "X-Scope-OrgID: $t" \
+          --data "$body" http://loki.observability.svc:3100/loki/api/v1/push || true
+        trace=$(hex 16); root=$(hex 8); child=$(hex 8)
+        ms=$((20 + (n * 37) % 180))
+        end="${now}$(printf '%03d' "$ms")000000"
+        span="{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"$app\"}},{\"key\":\"tenant\",\"value\":{\"stringValue\":\"$t\"}}]},\"scopeSpans\":[{\"spans\":[
+          {\"traceId\":\"$trace\",\"spanId\":\"$root\",\"name\":\"$route\",\"kind\":2,\"startTimeUnixNano\":\"$ts\",\"endTimeUnixNano\":\"$end\"},
+          {\"traceId\":\"$trace\",\"spanId\":\"$child\",\"parentSpanId\":\"$root\",\"name\":\"$msg\",\"kind\":1,\"startTimeUnixNano\":\"${now}005000000\",\"endTimeUnixNano\":\"$end\"}]}]}]}"
+        curl -s -o /dev/null -H 'Content-Type: application/json' -H "X-Scope-OrgID: $t" \
+          --data "$span" http://tempo.observability.svc:4318/v1/traces || true
+      done
+      sleep 2
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-generator
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: log-generator}
+  template:
+    metadata:
+      labels: {app: log-generator}
+    spec:
+      containers:
+        - name: generator
+          image: curlimages/curl:8.11.1
+          command: [/bin/sh, /scripts/run.sh]
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+      volumes:
+        - name: scripts
+          configMap: {name: log-generator}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dex
+  namespace: observability
+spec:
+  replicas: 1
+  # Dex keeps sign-ins in memory: two pods during a rollout would split one
+  # sign-in between them, and it would fail.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: dex}
+  template:
+    metadata:
+      labels: {app: dex}
+    spec:
+      containers:
+        - name: dex
+          image: dexidp/dex:v2.46.1
+          args: [dex, serve, /etc/dex/cfg/config.yaml]
+          ports: [{name: http, containerPort: 5556}]
+          readinessProbe:
+            httpGet: {path: /dex/healthz, port: http}
+          volumeMounts:
+            - {name: config, mountPath: /etc/dex/cfg}
+      volumes:
+        - name: config
+          secret: {secretName: dex-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dex
+  namespace: observability
+spec:
+  type: NodePort
+  selector: {app: dex}
+  ports: [{name: http, port: 5556, targetPort: http, nodePort: 30556}]

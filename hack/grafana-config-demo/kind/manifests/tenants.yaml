@@ -1,0 +1,14 @@
+# The two tenants the demo starts with. The demo adds team-c by hand.
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata:
+  name: team-a
+spec:
+  quota: small
+---
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata:
+  name: team-b
+spec:
+  quota: small

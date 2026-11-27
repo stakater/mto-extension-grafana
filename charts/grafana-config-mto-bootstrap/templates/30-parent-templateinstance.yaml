@@ -1,0 +1,25 @@
+# The one parent instance: lists every Tenant and every upstream dashboard in
+# this namespace. Template Operator re-renders it when either changes.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata:
+  name: grafana-config-mto-parent
+  namespace: {{ .Release.Namespace }}
+spec:
+  templateRef:
+    name: grafana-config-mto-parent
+    namespace: {{ .Release.Namespace }}
+  parameters:
+    - name: tenants
+      valueFrom:
+        objectFieldRef:
+          apiVersion: tenantoperator.stakater.com/v1beta3
+          kind: Tenant
+          jsonPath: .items
+    - name: dashboards
+      valueFrom:
+        objectFieldRef:
+          apiVersion: grafana.integreatly.org/v1beta1
+          kind: GrafanaDashboard
+          namespace: {{ .Release.Namespace }}
+          jsonPath: .items

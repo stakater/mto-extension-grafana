@@ -1,0 +1,86 @@
+# grafana-config-mto-bootstrap values.
+#
+# Installed once, into the namespace of the upstream Grafana resource. It
+# installs two Template Operator v2 Templates and one parent TemplateInstance.
+# The parent lists every Tenant and renders, in this namespace, the sign-in
+# settings, one GrafanaOrgDashboard per shared upstream dashboard, and one
+# child TemplateInstance per tenant (its organization and data sources).
+# grafana-config-operator turns those resources into Grafana objects.
+
+# The upstream grafana-operator Grafana resource. Everything renders into its
+# namespace, which must be the namespace this chart is installed into.
+grafana:
+  name: grafana
+
+# Template Operator v2's ServiceAccount, which gets the RBAC below.
+templateOperator:
+  serviceAccountName: template-operator-v2-controller-manager
+  namespace: template-operator-v2-system
+
+# Template Operator sync mode. revert puts back what someone changed by hand;
+# off would freeze each instance after its first apply and ignore new tenants.
+sync:
+  mode: revert
+
+# The label each GrafanaOrganization carries with its tenant's name. Shared
+# dashboards select organizations by it.
+tenantLabelKey: stakater.com/tenant
+
+# Which upstream data sources and dashboards go to which tenant (parity P37).
+# OnAnnotation: all tenants, unless the annotations below say otherwise.
+# Always: every tenant, annotations ignored.
+scaffolding: OnAnnotation
+annotations:
+  tenant: mto.grafana/tenant              # allow-list: "team-a,team-b"; empty means nobody
+  disabled: mto.grafana/disabled          # "true" skips the resource
+  aggregateView: mto.grafana/aggregate-view   # "true": view-only dashboard, never in tenant organizations
+
+datasources:
+  enabled: true
+  # The header that carries the tenant. An upstream data source gets a copy per
+  # tenant only when one of its jsonData.httpHeaderName<N> is this header.
+  tenantHeader: X-Scope-OrgID
+
+dashboards:
+  enabled: true
+  tags: [mto-grafana-managed]
+
+sso:
+  enabled: true
+  name: generic-oauth
+  # JMESPath to the groups in the identity token.
+  attributePath: groups
+  # highest | lowest | deny, as tieBreakStrategy in the old extension.
+  onDuplicate: Highest
+  # Groups that make a person Grafana server admin (exact match).
+  serverAdminGroups: [cluster-admin]
+  # Role in the main organization for everyone else: deny (None), viewer,
+  # editor, admin.
+  fallbackRole: deny
+  # Group patterns per tenant role. Supported: {{ .Tenant }}, {{ .Role }},
+  # {{ .Tenant | upper }}, {{ .Tenant | lower }}, and "||" between alternatives.
+  rolePatterns:
+    owner:  {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Admin}
+    editor: {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Editor}
+    viewer: {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Viewer}
+  # The client secret, from a Secret in this namespace.
+  clientSecretRef: {name: grafana-oauth, key: client-secret}
+  # Enforced on every reconcile, with Grafana's field names.
+  settings:
+    enabled: true
+    allowSignUp: true
+    autoLogin: false
+    allowAssignGrafanaAdmin: true
+    useRefreshToken: true
+    roleAttributeStrict: false
+    skipOrgRoleSync: false
+    # Enforced, not a default: a fresh Grafana reports its built-in
+    # "user:email", which counts as a value, so a default would never be
+    # written and an OIDC provider refuses the sign-in (no "openid" scope).
+    scopes: openid email profile groups
+  # Written only when Grafana has no value (parity P14).
+  defaultSettings:
+    name: OAuth
+    emailAttributePath: email
+    loginAttributePath: email
+    nameAttributePath: name

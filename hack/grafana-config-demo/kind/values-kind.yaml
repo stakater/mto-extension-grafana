@@ -1,0 +1,15 @@
+# Bootstrap chart values for the kind demo. Everything not set here comes from
+# the chart's values.yaml.
+grafana:
+  name: grafana
+sso:
+  serverAdminGroups: [cluster-admin]
+  clientSecretRef: {name: grafana-oauth, key: client-secret}
+  settings:
+    name: Dex
+    clientId: grafana
+    # The browser goes to authUrl; Grafana calls the other two from inside
+    # the cluster.
+    authUrl: http://localhost:5556/dex/auth
+    tokenUrl: http://dex.observability.svc:5556/dex/token
+    apiUrl: http://dex.observability.svc:5556/dex/userinfo

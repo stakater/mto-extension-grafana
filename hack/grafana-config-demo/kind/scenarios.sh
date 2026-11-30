@@ -9,7 +9,7 @@
 #   ./scenarios.sh --disruptive    also membership, restarts and deleting the
 #                                  GrafanaAggregatedView
 #
-# Scenarios: isolation viewer clickops handmade sources churn; disruptive:
+# Scenarios: isolation viewer clickops handmade sources folders churn; disruptive:
 # membership restart-operator restart-grafana view-resource.
 
 # shellcheck source-path=SCRIPTDIR
@@ -29,7 +29,7 @@ OPERATOR_DEPLOY=grafana-config-operator-controller-manager
 TIMEOUT=60
 CHURN_SECONDS="${CHURN_SECONDS:-60}"
 
-SAFE="isolation viewer clickops handmade sources churn"
+SAFE="isolation viewer clickops handmade sources folders churn"
 DISRUPTIVE="membership restart-operator restart-grafana view-resource"
 selected=""
 for arg in "$@"; do
@@ -251,6 +251,32 @@ scenario_clickops() {
 	fi
 	gapi DELETE "/api/dashboards/uid/$uid" "$view"
 	converge "deleting the edited one brings the source's version back" dash_title_is "$view" "$uid" "Traces"
+}
+
+# org_id NAME prints an organization's ID.
+org_id() { ga GET /api/orgs | jq -r --arg n "$1" '.[] | select(.name == $n) | .id'; }
+folder_dashboards_are() { [[ $(ga GET "/api/search?type=dash-db&folderUIDs=$2" "$1" | jq -r '[.[].title] | sort | join(",")') == "$3" ]]; }
+
+scenario_folders() {
+	step "Folders in tenant organizations: changes in Grafana and upstream"
+	local a shop v
+	a=$(org_id team-a)
+	shop=$(k -n "$NS" get grafanaorgfolders.grafana.stakater.com folder-shop -o jsonpath='{.status.uid}')
+	if [[ -z $a || -z $shop ]]; then
+		blocker "no team-a organization ($a) or Shop folder ($shop)"
+		return
+	fi
+	v=$(ga GET "/api/folders/$shop" "$a" | jq -r .version)
+	gapi PUT "/api/folders/$shop" "$a" "{\"title\":\"renamed by hand\",\"version\":$v}"
+	converge "a folder renamed by hand gets its title back" folder_title_is "$a" "$shop" "Shop"
+	gapi DELETE "/api/folders/$shop" "$a"
+	expect "deleting Shop by hand (its dashboards go with it)" "$GAPI_CODE" 200
+	converge "the folder comes back" folder_title_is "$a" "$shop" "Shop"
+	converge "its dashboards come back into it" folder_dashboards_are "$a" "$shop" "Shop logs,Traces"
+	k -n "$NS" patch grafanafolders.grafana.integreatly.org shop --type merge -p '{"spec":{"title":"Shop v2"}}' >/dev/null
+	converge "an upstream rename reaches the tenant folder" folder_title_is "$a" "$shop" "Shop v2"
+	k -n "$NS" patch grafanafolders.grafana.integreatly.org shop --type merge -p '{"spec":{"title":"Shop"}}' >/dev/null
+	converge "and the old title comes back" folder_title_is "$a" "$shop" "Shop"
 }
 
 scenario_handmade() {

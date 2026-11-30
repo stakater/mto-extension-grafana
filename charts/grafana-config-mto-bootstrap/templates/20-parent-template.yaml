@@ -1,5 +1,5 @@
-# Parent Template: the sign-in mapping, the shared dashboards, and one child
-# TemplateInstance per Tenant.
+# Parent Template: the sign-in mapping, the shared dashboards and their
+# folders, and one child TemplateInstance per Tenant.
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: Template
 metadata:
@@ -16,6 +16,8 @@ spec:
     - name: tenants
       type: array
     - name: dashboards
+      type: array
+    - name: folders
       type: array
     - name: config
       type: object

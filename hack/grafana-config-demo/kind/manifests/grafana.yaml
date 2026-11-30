@@ -52,6 +52,18 @@ spec:
     url: http://loki-gateway.observability.svc/api/logs/v1/application/
     jsonData: {httpHeaderName1: X-Scope-OrgID, timeout: 60}
 ---
+# A folder platform teams define upstream: the shared Shop dashboards go into
+# it in every tenant organization, as the current extension copies folders.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaFolder
+metadata:
+  name: shop
+  namespace: observability
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  title: Shop
+---
 apiVersion: grafana.integreatly.org/v1beta1
 kind: GrafanaDashboard
 metadata:
@@ -59,6 +71,7 @@ metadata:
   namespace: observability
 spec:
   instanceSelector: {matchLabels: {dashboards: grafana}}
+  folderRef: shop
   allowCrossNamespaceImport: true
   json: |
     {
@@ -111,6 +124,7 @@ metadata:
   namespace: observability
 spec:
   instanceSelector: {matchLabels: {dashboards: grafana}}
+  folderRef: shop
   allowCrossNamespaceImport: true
   json: |
     {

@@ -11,13 +11,13 @@ rules:
     resources: ["tenants"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["grafana.integreatly.org"]
-    resources: ["grafanadatasources", "grafanadashboards"]
+    resources: ["grafanadatasources", "grafanadashboards", "grafanafolders"]
     verbs: ["get", "list", "watch"]
   # Orphan discovery lists every kind an instance renders across the cluster
   # (template-operator-v2 templateinstance_controller.go). List only; writes
   # are limited to this namespace by the Role below.
   - apiGroups: ["grafana.stakater.com"]
-    resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanassosettings", "grafanaaggregatedviews"]
+    resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanaorgfolders", "grafanassosettings", "grafanaaggregatedviews"]
     verbs: ["list"]
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -47,7 +47,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 rules:
   - apiGroups: ["grafana.stakater.com"]
-    resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanassosettings", "grafanaaggregatedviews"]
+    resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanaorgfolders", "grafanassosettings", "grafanaaggregatedviews"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["configmaps"]

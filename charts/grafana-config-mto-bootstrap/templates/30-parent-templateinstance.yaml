@@ -1,5 +1,5 @@
-# The one parent instance: lists every Tenant and every upstream dashboard in
-# this namespace. Template Operator re-renders it when either changes.
+# The one parent instance: lists every Tenant and every upstream dashboard and
+# folder in this namespace. Template Operator re-renders it when either changes.
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: TemplateInstance
 metadata:
@@ -21,5 +21,12 @@ spec:
         objectFieldRef:
           apiVersion: grafana.integreatly.org/v1beta1
           kind: GrafanaDashboard
+          namespace: {{ .Release.Namespace }}
+          jsonPath: .items
+    - name: folders
+      valueFrom:
+        objectFieldRef:
+          apiVersion: grafana.integreatly.org/v1beta1
+          kind: GrafanaFolder
           namespace: {{ .Release.Namespace }}
           jsonPath: .items

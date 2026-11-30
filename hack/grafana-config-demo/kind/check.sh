@@ -47,11 +47,14 @@ service_of() {
 	team-c) echo billing ;;
 	esac
 }
+# Each dashboard as "Title [Folder]": the shared ones in the upstream "Shop"
+# folder, the tenant-only ones in "Default", as the current extension places
+# them.
 dashboards_of() {
 	case $1 in
-	team-a) echo "Payments, Shop logs, Traces" ;;
-	team-b) echo "Shipping, Shop logs, Traces" ;;
-	*) echo "Shop logs, Traces" ;;
+	team-a) echo "Payments [Default], Shop logs [Shop], Traces [Shop]" ;;
+	team-b) echo "Shipping [Default], Shop logs [Shop], Traces [Shop]" ;;
+	*) echo "Shop logs [Shop], Traces [Shop]" ;;
 	esac
 }
 
@@ -73,7 +76,8 @@ services_seen() {
 # dashboards_seen EMAIL prints the managed dashboards (tag mto-grafana-managed)
 # in the user's current organization; dashboards made by hand are left out.
 dashboards_seen() {
-	as "$1" GET "/api/search?type=dash-db&tag=mto-grafana-managed" | jq -r '[.[].title] | sort | join(", ")'
+	as "$1" GET "/api/search?type=dash-db&tag=mto-grafana-managed" |
+		jq -r '[.[] | "\(.title) [\(.folderTitle // "General")]"] | sort | join(", ")'
 }
 
 # check_org EMAIL ORG_ID NAME switches the user to the organization and checks
@@ -212,6 +216,32 @@ else
 fi
 # Grafana makes a server admin Admin of the main organization.
 check olga@demo.local "Main Org.:Admin" true
+
+step "Folders in each tenant organization (as the admin)"
+# Today's extension gives every folder it fills Viewer View and Editor Edit,
+# and the "Default" folder the UID org-<id>-default.
+secret_json=$(kubectl --context "$CTX" -n observability get secret grafana-admin-credentials -o json)
+GF_USER=$(jq -r '.data.GF_SECURITY_ADMIN_USER' <<<"$secret_json" | base64 --decode)
+GF_PASS=$(jq -r '.data.GF_SECURITY_ADMIN_PASSWORD' <<<"$secret_json" | base64 --decode)
+secret_json=""
+GF_URL=$G
+while read -r id name; do
+	[[ -n $id ]] || continue
+	gapi GET /api/folders "$id"
+	folders=$(jq -r '[.[] | "\(.title)=\(.uid)"] | sort | join(" ")' <<<"$GAPI_BODY")
+	want="Default=org-$id-default"
+	[[ $name == team-c ]] && want=""
+	for f in $folders; do
+		title=${f%%=*} uid=${f#*=}
+		gapi GET "/api/folders/$uid/permissions" "$id"
+		perms=$(jq -r '[.[] | select(.inherited | not) | "\(.role // ("user" + (.userId | tostring))):\(.permission)"] | sort | join(",")' <<<"$GAPI_BODY")
+		[[ $perms == "Editor:2,Viewer:1" ]] || blocker "$name: folder $title has permissions [$perms], expected [Editor:2,Viewer:1]"
+	done
+	got=$(tr ' ' '\n' <<<"$folders" | grep -v '^Shop=' | tr '\n' ' ' | sed 's/ $//')
+	[[ $got == "$want" ]] || blocker "$name: folders other than Shop [$got], expected [$want]"
+	[[ $folders == *"Shop="* ]] || blocker "$name: no Shop folder"
+	ok "$name: folders $folders, each Viewer View and Editor Edit"
+done < <(gapi GET /api/orgs && jq -r '.[] | select(.name | test("^team-")) | "\(.id) \(.name)"' <<<"$GAPI_BODY")
 
 printf '\n%d problem(s)\n' "$BLOCKERS"
 [[ $BLOCKERS -eq 0 ]]

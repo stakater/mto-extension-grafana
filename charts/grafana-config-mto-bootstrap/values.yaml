@@ -44,6 +44,11 @@ datasources:
 dashboards:
   enabled: true
   tags: [mto-grafana-managed]
+  # Given to every folder the dashboards go into, replacing its list, as the
+  # current extension does. Empty leaves folder permissions alone.
+  folderPermissions:
+    - {role: Viewer, permission: View}
+    - {role: Editor, permission: Edit}
 
 # Aggregated views, as today's spec.aggregatedViews: one extra organization per
 # person, "Aggregate View — <login>", showing every tenant they belong to, with

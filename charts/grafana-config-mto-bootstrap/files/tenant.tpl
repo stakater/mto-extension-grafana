@@ -5,46 +5,51 @@
   header value, and one GrafanaOrgDatasource per eligible upstream
   GrafanaDatasource. Must render on empty lists: Template Operator dry-runs
   every Template with an empty "datasources" and "test-value" as the tenant.
+  Template Operator renders with missingkey=error, so every field of a
+  cluster object is read with get or index, which tolerate a missing key.
 */ -}}
-{{- $c := .parameters.config }}
-{{- $ns := $c.grafana.namespace }}
-{{- $t := .parameters.tenant }}
-{{- $ann := $c.annotations }}
+{{- $c := index .parameters "config" | default dict }}
+{{- $grafana := get $c "grafana" | default dict }}
+{{- $ns := get $grafana "namespace" | toString }}
+{{- $t := index .parameters "tenant" | toString }}
+{{- $ann := get $c "annotations" | default dict }}
+{{- $label := get $c "tenantLabelKey" | toString }}
+{{- $dsc := get $c "datasources" | default dict }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
 kind: GrafanaOrganization
 metadata:
   name: {{ $t }}
   namespace: {{ $ns }}
-  labels: {{ dict $c.tenantLabelKey $t | toJson }}
+  labels: {{ dict $label $t | toJson }}
 spec:
-  instanceRef: {name: {{ $c.grafana.name }}}
-{{- if $c.datasources.enabled }}
+  instanceRef: {name: {{ get $grafana "name" }}}
+{{- if get $dsc "enabled" }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: grafana-tenant-{{ $t }}
   namespace: {{ $ns }}
-  labels: {{ dict $c.tenantLabelKey $t | toJson }}
+  labels: {{ dict $label $t | toJson }}
 data:
   tenant: {{ $t | quote }}
-{{- range $u := (default list .parameters.datasources) }}
-{{- $meta := default dict $u.metadata }}
-{{- $spec := default dict $u.spec }}
-{{- $a := default dict $meta.annotations }}
-{{- $ds := default dict $spec.datasource }}
-{{- $jd := default dict $ds.jsonData }}
+{{- range $u := (index .parameters "datasources" | default list) }}
+{{- $meta := get $u "metadata" | default dict }}
+{{- $spec := get $u "spec" | default dict }}
+{{- $a := get $meta "annotations" | default dict }}
+{{- $ds := get $spec "datasource" | default dict }}
+{{- $jd := get $ds "jsonData" | default dict }}
 {{- $uid := default (get $ds "uid") (get $spec "uid") | toString }}
 {{- /* Eligible: in the Grafana's namespace and opted in to cross-namespace
        import (P22, P54); with OnAnnotation, not disabled and — when the
        allow-list annotation is present — listed in it (P37). */ -}}
-{{- $eligible := and (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") }}
-{{- if and $eligible (eq $c.scaffolding "OnAnnotation") }}
-{{- if eq (get $a $ann.disabled | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
-{{- if hasKey $a $ann.tenant }}
+{{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") }}
+{{- if and $eligible (eq (get $c "scaffolding" | toString) "OnAnnotation") }}
+{{- if eq (get $a (get $ann "disabled" | toString) | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
+{{- if hasKey $a (get $ann "tenant" | toString) }}
 {{- $listed := false }}
-{{- range $x := regexSplit `[\s,]+` (get $a $ann.tenant | toString | lower | trim) -1 }}
+{{- range $x := regexSplit `[\s,]+` (get $a (get $ann "tenant" | toString) | toString | lower | trim) -1 }}
 {{- if eq $x $t }}{{ $listed = true }}{{ end }}
 {{- end }}
 {{- if not $listed }}{{ $eligible = false }}{{ end }}
@@ -53,7 +58,7 @@ data:
 {{- /* The header slot that carries the tenant (P23): no slot, no copy. */ -}}
 {{- $slot := "" }}
 {{- range $k, $v := $jd }}
-{{- if and (hasPrefix "httpHeaderName" $k) (eq (toString $v) $c.datasources.tenantHeader) }}{{ $slot = trimPrefix "httpHeaderName" $k }}{{ end }}
+{{- if and (hasPrefix "httpHeaderName" $k) (eq (toString $v) (get $dsc "tenantHeader" | toString)) }}{{ $slot = trimPrefix "httpHeaderName" $k }}{{ end }}
 {{- end }}
 {{- if and $eligible $slot $uid }}
 {{- $url := get $ds "url" | toString }}
@@ -62,15 +67,18 @@ data:
 {{- $p := urlParse $url }}
 {{- $url = urlJoin (set $p "path" (printf "%s/%s/" (dir (clean (get $p "path" | toString))) $t)) }}
 {{- end }}
+{{- /* <data source>-<tenant> alone can clash (tempo-eu in dev, tempo in
+       eu-dev): a short hash of both keeps every name its own. */ -}}
+{{- $dsName := get $meta "name" | toString }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
 kind: GrafanaOrgDatasource
 metadata:
-  name: {{ get $meta "name" }}-{{ $t }}
+  name: {{ $dsName }}-{{ $t }}-{{ printf "%s/%s" $dsName $t | sha1sum | trunc 6 }}
   namespace: {{ $ns }}
-  labels: {{ dict $c.tenantLabelKey $t | toJson }}
+  labels: {{ dict $label $t | toJson }}
 spec:
-  instanceRef: {name: {{ $c.grafana.name }}}
+  instanceRef: {name: {{ get $grafana "name" }}}
   orgRef: {name: {{ $t }}}
   datasource:
     uid: {{ $uid | quote }}

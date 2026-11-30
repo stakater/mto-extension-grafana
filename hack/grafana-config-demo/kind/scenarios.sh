@@ -404,8 +404,14 @@ scenario_churn() {
 	[[ -z $changed ]] && ok "no mirror dashboard or folder changed" || blocker "pushed again: $changed"
 	writes=$(join "$WORK/before" "$WORK/after" | awk '$1 ~ /^datasource/ {n++; d += $3 - $2} END {printf "%.1f", n ? d / n : 0}')
 	info "each mirror data source was written $writes times (written every poll, as today)"
-	local errors
-	errors=$(k -n "$OPERATOR_NS" logs "deploy/$OPERATOR_DEPLOY" --since="$((CHURN_SECONDS + 5))s" | grep -c '"level":"error"' || true)
+	local errors logs
+	if ! logs=$(k -n "$OPERATOR_NS" logs "deploy/$OPERATOR_DEPLOY" --since="$((CHURN_SECONDS + 5))s"); then
+		blocker "reading the operator's log failed"
+		return
+	fi
+	# The operator logs in console format (zap's development mode): the level
+	# is a tab-separated ERROR field. "level":"error" covers --zap-encoder=json.
+	errors=$(grep -cE $'\tERROR\t|"level":"error"' <<<"$logs" || true)
 	expect "operator errors in the window" "$errors" 0
 }
 

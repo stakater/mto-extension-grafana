@@ -92,7 +92,7 @@ if k -n "$OP_NS" get deployment "$OP_DEPLOY" >/dev/null 2>&1; then
 	run k -n "$OP_NS" scale deployment "$OP_DEPLOY" --replicas=0 >/dev/null
 	ok "operator $OP_NS/$OP_DEPLOY scaled to 0 (still installed; switch-over.sh starts it again)"
 fi
-for kind in grafanaorganizations grafanaorgdashboards grafanassosettings; do
+for kind in grafanaorganizations grafanaorgfolders grafanaorgdashboards grafanassosettings grafanaaggregatedviews; do
 	[[ $DRY_RUN -eq 0 ]] || break
 	left=$(k -n "$NS" get "$kind.grafana.stakater.com" -o name 2>/dev/null || true)
 	[[ -z $left ]] || warn "left in $NS (not made by the chart?): $(echo "$left" | tr '\n' ' ')"

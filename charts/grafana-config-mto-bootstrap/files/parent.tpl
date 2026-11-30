@@ -7,15 +7,22 @@
   per folder those dashboards go into, and the
   GrafanaAggregatedView when aggregated views are on. Must render on empty
   lists: Template Operator dry-runs every Template with empty "tenants",
-  "dashboards" and "folders".
+  "dashboards" and "folders". Template Operator renders with
+  missingkey=error, so every field of a cluster object (and every optional
+  value) is read with get or index, which tolerate a missing key: one object
+  without annotations must not stop every tenant's render.
 */ -}}
-{{- $c := .parameters.config }}
-{{- $ns := $c.grafana.namespace }}
-{{- $label := $c.tenantLabelKey }}
-{{- $ann := $c.annotations }}
+{{- $c := index .parameters "config" | default dict }}
+{{- $grafana := get $c "grafana" | default dict }}
+{{- $ns := get $grafana "namespace" | toString }}
+{{- $label := get $c "tenantLabelKey" | toString }}
+{{- $ann := get $c "annotations" | default dict }}
+{{- $sso := get $c "sso" | default dict }}
+{{- $dsh := get $c "dashboards" | default dict }}
 {{- $tenants := list }}
-{{- range $tn := (default list .parameters.tenants) }}
-{{- $tenants = append $tenants (get (default dict $tn.metadata) "name" | toString) }}
+{{- range $tn := (index .parameters "tenants" | default list) }}
+{{- $name := get (get $tn "metadata" | default dict) "name" | toString }}
+{{- if $name }}{{ $tenants = append $tenants $name }}{{ end }}
 {{- end }}
 {{- $tenants = $tenants | sortAlpha }}
 
@@ -25,12 +32,12 @@
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: TemplateInstance
 metadata:
-  name: grafana-config-mto-{{ $t }}
+  name: grafana-config-mto-tenant-{{ $t }}
   namespace: {{ $ns }}
   labels: {{ dict $label $t | toJson }}
 spec:
   templateRef:
-    name: {{ $c.tenantTemplate }}
+    name: {{ get $c "tenantTemplate" }}
     namespace: {{ $ns }}
   parameters:
     - name: tenant
@@ -47,11 +54,10 @@ spec:
 {{- /* Sign-in: the org mapping for every tenant (P18), and an exact
        server-admin match (P16). Patterns are translated with Sprig; any
        template syntax beyond the documented forms fails the render (X8). */ -}}
-{{- if $c.sso.enabled }}
-{{- $sso := $c.sso }}
+{{- if get $sso "enabled" }}
 {{- $entries := list }}
 {{- range $t := $tenants }}
-{{- range $roleName, $rp := (default dict $sso.rolePatterns) }}
+{{- range $roleName, $rp := (get $sso "rolePatterns" | default dict) }}
 {{- range $alt := splitList "||" (get $rp "pattern" | toString) }}
 {{- $g := trim $alt }}
 {{- $g = regexReplaceAllLiteral `\{\{-?\s*\.Tenant\s*\|\s*upper\s*-?\}\}` $g (upper $t) }}
@@ -67,10 +73,11 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $fallback := get (dict "deny" "None" "allow" "Viewer" "viewer" "Viewer" "editor" "Editor" "admin" "Admin") (default "deny" $sso.fallbackRole | toString | lower) }}
+{{- $fallback := get (dict "deny" "None" "allow" "Viewer" "viewer" "Viewer" "editor" "Editor" "admin" "Admin") (get $sso "fallbackRole" | default "deny" | toString | lower) }}
+{{- $attributePath := get $sso "attributePath" | default "groups" | toString }}
 {{- $checks := list }}
-{{- range $g := (default list $sso.serverAdminGroups) }}
-{{- $checks = append $checks (printf "contains(%s[*], '%s')" $sso.attributePath $g) }}
+{{- range $g := (get $sso "serverAdminGroups" | default list) }}
+{{- $checks = append $checks (printf "contains(%s[*], '%s')" $attributePath $g) }}
 {{- end }}
 {{- $rap := printf "'%s'" (default "None" $fallback) }}
 {{- if $checks }}
@@ -80,22 +87,26 @@ spec:
 apiVersion: grafana.stakater.com/v1alpha1
 kind: GrafanaSSOSettings
 metadata:
-  name: {{ default "generic-oauth" $sso.name }}
+  name: {{ get $sso "name" | default "generic-oauth" }}
   namespace: {{ $ns }}
 spec:
-  instanceRef: {name: {{ $c.grafana.name }}}
+  instanceRef: {name: {{ get $grafana "name" }}}
   provider: generic_oauth
-  settings: {{ merge (deepCopy (default dict $sso.settings)) (dict "roleAttributePath" $rap) | toJson }}
-  {{- with $sso.defaultSettings }}
+  settings: {{ merge (deepCopy (get $sso "settings" | default dict)) (dict "roleAttributePath" $rap) | toJson }}
+  {{- with get $sso "defaultSettings" }}
   defaultSettings: {{ toJson . }}
   {{- end }}
-  {{- with $sso.clientSecretRef }}
+  {{- with get $sso "clientSecretRef" }}
   secretRefs:
     clientSecret: {{ toJson . }}
   {{- end }}
   orgMapping:
-    attributePath: {{ $sso.attributePath | quote }}
-    onDuplicate: {{ get (dict "highest" "Highest" "lowest" "Lowest" "deny" "Deny") (default "highest" $sso.onDuplicate | toString | lower) | default "Highest" }}
+    attributePath: {{ $attributePath | quote }}
+    {{- /* The chart refuses an unknown value at install; one that slips past
+           goes through as written, and the CRD's enum refuses it, instead of
+           becoming the most permissive choice. */}}
+    {{- $od := get $sso "onDuplicate" | default "highest" | toString }}
+    onDuplicate: {{ get (dict "highest" "Highest" "lowest" "Lowest" "deny" "Deny") (lower $od) | default $od | quote }}
     entries: {{ toJson $entries }}
 {{- end }}
 
@@ -106,28 +117,28 @@ spec:
        "Default" folder (today's UID org-<id>-default in each organization).
        A folder is made in the tenants its dashboards go to, with Viewer View
        and Editor Edit (P34). */ -}}
-{{- if $c.dashboards.enabled }}
+{{- if get $dsh "enabled" }}
 {{- $upstreamFolders := dict }}
-{{- range $f := (default list (index .parameters "folders")) }}
-{{- $fm := default dict $f.metadata }}
+{{- range $f := (index .parameters "folders" | default list) }}
+{{- $fm := get $f "metadata" | default dict }}
 {{- if eq (get $fm "namespace" | toString) $ns }}
 {{- $_ := set $upstreamFolders (get $fm "name" | toString) true }}
 {{- end }}
 {{- end }}
 {{- $folders := dict }}
 {{- $dashes := list }}
-{{- range $d := (default list .parameters.dashboards) }}
-{{- $meta := default dict $d.metadata }}
-{{- $spec := default dict $d.spec }}
-{{- $a := default dict $meta.annotations }}
-{{- $eligible := and (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") (ne (get $a $ann.aggregateView | toString | lower) "true") }}
+{{- range $d := (index .parameters "dashboards" | default list) }}
+{{- $meta := get $d "metadata" | default dict }}
+{{- $spec := get $d "spec" | default dict }}
+{{- $a := get $meta "annotations" | default dict }}
+{{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") (ne (get $a (get $ann "aggregateView" | toString) | toString | lower) "true") }}
 {{- $allowed := list }}
 {{- $restricted := false }}
-{{- if and $eligible (eq $c.scaffolding "OnAnnotation") }}
-{{- if eq (get $a $ann.disabled | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
-{{- if hasKey $a $ann.tenant }}
+{{- if and $eligible (eq (get $c "scaffolding" | toString) "OnAnnotation") }}
+{{- if eq (get $a (get $ann "disabled" | toString) | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
+{{- if hasKey $a (get $ann "tenant" | toString) }}
 {{- $restricted = true }}
-{{- range $x := regexSplit `[\s,]+` (get $a $ann.tenant | toString | lower | trim) -1 }}
+{{- range $x := regexSplit `[\s,]+` (get $a (get $ann "tenant" | toString) | toString | lower | trim) -1 }}
 {{- if $x }}{{ $allowed = append $allowed $x }}{{ end }}
 {{- end }}
 {{- if not $allowed }}{{ $eligible = false }}{{ end }}
@@ -136,7 +147,8 @@ spec:
 {{- if $eligible }}
 {{- $fuid := get $spec "folderUID" | toString }}
 {{- $fref := get $spec "folderRef" | toString }}
-{{- $folder := dict "name" "folder-default" "uid" "org-$(orgId)-default" "title" "Default" }}
+{{- /* default-folder can't clash with folder-<name> or folder-uid-<hash>. */ -}}
+{{- $folder := dict "name" "default-folder" "uid" "org-$(orgId)-default" "title" "Default" }}
 {{- if $fuid }}
 {{- $folder = dict "name" (printf "folder-uid-%s" (sha1sum $fuid | trunc 12)) "fromOrg1" $fuid }}
 {{- else if and $fref (hasKey $upstreamFolders $fref) }}
@@ -166,7 +178,7 @@ metadata:
   name: {{ $fname }}
   namespace: {{ $ns }}
 spec:
-  instanceRef: {name: {{ $c.grafana.name }}}
+  instanceRef: {name: {{ get $grafana "name" }}}
   orgSelector:
     matchExpressions:
       - key: {{ $label | quote }}
@@ -186,7 +198,7 @@ spec:
   uid: {{ get $f "uid" | quote }}
   title: {{ get $f "title" | quote }}
   {{- end }}
-  {{- with $c.dashboards.folderPermissions }}
+  {{- with get $dsh "folderPermissions" }}
   permissions: {{ toJson . }}
   {{- end }}
 {{- end }}
@@ -198,7 +210,7 @@ metadata:
   name: {{ get $d "name" }}
   namespace: {{ $ns }}
 spec:
-  instanceRef: {name: {{ $c.grafana.name }}}
+  instanceRef: {name: {{ get $grafana "name" }}}
   orgSelector:
     matchExpressions:
       - key: {{ $label | quote }}
@@ -211,7 +223,7 @@ spec:
   source:
     grafanaDashboardRef: {name: {{ get $d "name" }}}
   folderRef: {name: {{ get $d "folder" }}}
-  {{- with $c.dashboards.tags }}
+  {{- with get $dsh "tags" }}
   tags: {{ toJson . }}
   {{- end }}
 {{- end }}
@@ -220,8 +232,8 @@ spec:
 {{- /* Aggregated views (P38–P43): one resource; the operator finds the people.
        Today's settings: everyone with a tenant gets a view, Viewer unless
        useMinTenantRole, the view becomes the current organization once. */ -}}
-{{- $av := default dict $c.aggregatedViews }}
-{{- if $av.enabled }}
+{{- $av := get $c "aggregatedViews" | default dict }}
+{{- if get $av "enabled" }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
 kind: GrafanaAggregatedView
@@ -229,17 +241,17 @@ metadata:
   name: aggregated-views
   namespace: {{ $ns }}
 spec:
-  instanceRef: {name: {{ $c.grafana.name }}}
+  instanceRef: {name: {{ get $grafana "name" }}}
   orgSelector:
     matchExpressions:
       - {key: {{ $label | quote }}, operator: Exists}
   dataTenantFrom: {organizationLabel: {{ $label | quote }}}
   minimumMemberships: 1
-  role: {{ if $av.useMinTenantRole }}MinimumOfMemberships{{ else }}Viewer{{ end }}
-  orgFolderTitle: {{ regexReplaceAllLiteral `\{\{\s*\.Tenant\s*\}\}` (default "[{{ .Tenant }}] " $av.folderPrefix | toString) "$(org)" | quote }}
+  role: {{ if get $av "useMinTenantRole" }}MinimumOfMemberships{{ else }}Viewer{{ end }}
+  orgFolderTitle: {{ regexReplaceAllLiteral `\{\{\s*\.Tenant\s*\}\}` (get $av "folderPrefix" | default "[{{ .Tenant }}] " | toString) "$(org)" | quote }}
   landOnSignIn: true
-  {{- if (default dict $av.unionTraceDatasource).enabled }}
+  {{- if get (get $av "unionTraceDatasource" | default dict) "enabled" }}
   unionDatasources:
-    - {type: tempo, header: {{ $c.datasources.tenantHeader | quote }}, separator: "|"}
+    - {type: tempo, header: {{ get (get $c "datasources" | default dict) "tenantHeader" | toString | quote }}, separator: "|"}
   {{- end }}
 {{- end }}

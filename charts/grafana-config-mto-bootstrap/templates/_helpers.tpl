@@ -5,6 +5,21 @@
 {{- if not (has $mode (list "OnAnnotation" "Always")) -}}
 {{- fail (printf "scaffolding must be OnAnnotation or Always, got %q" $mode) -}}
 {{- end -}}
+{{- /* A typo must not quietly become another setting (the templates read these
+       with a fallback). */ -}}
+{{- $sso := .Values.sso | default dict -}}
+{{- $od := get $sso "onDuplicate" | default "highest" | toString -}}
+{{- if not (has (lower $od) (list "highest" "lowest" "deny")) -}}
+{{- fail (printf "sso.onDuplicate must be highest, lowest or deny, got %q" $od) -}}
+{{- end -}}
+{{- $fr := get $sso "fallbackRole" | default "deny" | toString -}}
+{{- if not (has (lower $fr) (list "deny" "allow" "viewer" "editor" "admin")) -}}
+{{- fail (printf "sso.fallbackRole must be deny, allow, viewer, editor or admin, got %q" $fr) -}}
+{{- end -}}
+{{- $fp := get (.Values.aggregatedViews | default dict) "folderPrefix" | default "" | toString -}}
+{{- if contains "{{" (regexReplaceAll `\{\{\s*\.Tenant\s*\}\}` $fp "") -}}
+{{- fail (printf "aggregatedViews.folderPrefix %q may use only {{ .Tenant }}: other template syntax is not translated" $fp) -}}
+{{- end -}}
 {{- dict
   "grafana" (dict "name" .Values.grafana.name "namespace" $ns)
   "tenantTemplate" "grafana-config-mto-tenant"

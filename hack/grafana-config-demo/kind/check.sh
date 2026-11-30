@@ -225,10 +225,23 @@ GF_USER=$(jq -r '.data.GF_SECURITY_ADMIN_USER' <<<"$secret_json" | base64 --deco
 GF_PASS=$(jq -r '.data.GF_SECURITY_ADMIN_PASSWORD' <<<"$secret_json" | base64 --decode)
 secret_json=""
 GF_URL=$G
+tenant_orgs=""
+gapi GET /api/orgs
+if [[ $GAPI_CODE != 200 ]]; then
+	blocker "listing organizations as the admin: HTTP $GAPI_CODE"
+else
+	tenant_orgs=$(jq -r '.[] | select(.name | test("^team-")) | "\(.id) \(.name)"' <<<"$GAPI_BODY")
+	[[ -n $tenant_orgs ]] || blocker "no tenant organization (team-*) in Grafana"
+fi
 while read -r id name; do
 	[[ -n $id ]] || continue
 	gapi GET /api/folders "$id"
-	folders=$(jq -r '[.[] | "\(.title)=\(.uid)"] | sort | join(" ")' <<<"$GAPI_BODY")
+	if [[ $GAPI_CODE != 200 ]]; then
+		blocker "$name: listing folders: HTTP $GAPI_CODE"
+		continue
+	fi
+	folders_json=$GAPI_BODY
+	folders=$(jq -r '[.[] | "\(.title)=\(.uid)"] | sort | join(" ")' <<<"$folders_json")
 	want="Default=org-$id-default"
 	[[ $name == team-c ]] && want=""
 	for f in $folders; do
@@ -237,11 +250,13 @@ while read -r id name; do
 		perms=$(jq -r '[.[] | select(.inherited | not) | "\(.role // ("user" + (.userId | tostring))):\(.permission)"] | sort | join(",")' <<<"$GAPI_BODY")
 		[[ $perms == "Editor:2,Viewer:1" ]] || blocker "$name: folder $title has permissions [$perms], expected [Editor:2,Viewer:1]"
 	done
-	got=$(tr ' ' '\n' <<<"$folders" | grep -v '^Shop=' | tr '\n' ' ' | sed 's/ $//')
+	# jq, not grep -v: grep fails when Shop is the only folder (team-c),
+	# which stops the script under set -e.
+	got=$(jq -r '[.[] | select(.title != "Shop") | "\(.title)=\(.uid)"] | sort | join(" ")' <<<"$folders_json")
 	[[ $got == "$want" ]] || blocker "$name: folders other than Shop [$got], expected [$want]"
 	[[ $folders == *"Shop="* ]] || blocker "$name: no Shop folder"
-	ok "$name: folders $folders, each Viewer View and Editor Edit"
-done < <(gapi GET /api/orgs && jq -r '.[] | select(.name | test("^team-")) | "\(.id) \(.name)"' <<<"$GAPI_BODY")
+	ok "$name: folders $folders"
+done <<<"$tenant_orgs"
 
 printf '\n%d problem(s)\n' "$BLOCKERS"
 [[ $BLOCKERS -eq 0 ]]

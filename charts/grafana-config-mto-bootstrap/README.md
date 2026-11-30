@@ -31,10 +31,10 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 | From | What |
 |---|---|
 | every `Tenant` | `GrafanaOrganization <tenant>`, labelled `stakater.com/tenant: <tenant>`; ConfigMap `grafana-tenant-<tenant>` with the tenant header value |
-| every `Tenant` × eligible upstream `GrafanaDatasource` | `GrafanaOrgDatasource <datasource>-<tenant>`: same UID in every organization, the tenant in the `X-Scope-OrgID` header slot, the Loki path's last segment replaced by the tenant |
+| every `Tenant` × eligible upstream `GrafanaDatasource` | `GrafanaOrgDatasource <datasource>-<tenant>-<hash>` (the hash keeps `tempo-eu` in `dev` apart from `tempo` in `eu-dev`): same UID in every organization, the tenant in the `X-Scope-OrgID` header slot, the Loki path's last segment replaced by the tenant |
 | all `Tenant`s | one `GrafanaSSOSettings`: `org_mapping` from the role patterns, an exact server-admin match |
 | every eligible upstream `GrafanaDashboard` | `GrafanaOrgDashboard <dashboard>`, selecting the tenants' organizations, in its folder |
-| every folder those dashboards go into | `GrafanaOrgFolder`: `folder-<name>` for an upstream `GrafanaFolder` (`folderRef`), `folder-uid-<hash>` for a `folderUID` (title read from the main organization), `folder-default` for the rest; made in the tenants its dashboards go to, with `dashboards.folderPermissions` (Viewer View, Editor Edit) |
+| every folder those dashboards go into | `GrafanaOrgFolder`: `folder-<name>` for an upstream `GrafanaFolder` (`folderRef`), `folder-uid-<hash>` for a `folderUID` (title read from the main organization), `default-folder` for the rest; made in the tenants its dashboards go to, with `dashboards.folderPermissions` (Viewer View, Editor Edit) |
 
 An upstream data source or dashboard is eligible when it is in this namespace
 with `allowCrossNamespaceImport: true`. With `scaffolding: OnAnnotation`,
@@ -53,13 +53,22 @@ Two Template Operator `gotemplate` Templates (`files/parent.tpl`,
 `files/tenant.tpl`) and one parent `TemplateInstance`. The parent lists every
 `Tenant`, upstream dashboard and upstream folder and renders the sign-in
 settings, the shared dashboards and their folders, and one child
-`TemplateInstance` per tenant; the child lists the
+`TemplateInstance` per tenant, `grafana-config-mto-tenant-<tenant>`; the child lists the
 upstream data sources and renders that tenant's organization and data sources.
 `sync.mode` is `revert`: `off` would freeze each instance after its first apply.
+Template Operator renders with `missingkey=error`, so the templates read every
+field of a listed object with `get`: an object without annotations, `spec` or
+`jsonData` is skipped or rendered, never a failed render for every tenant.
+`make test-chart` renders both templates the way Template Operator v2 does
+(needs `helm`).
 
 Role patterns are translated with Sprig, not executed: `{{ .Tenant }}`,
 `{{ .Role }}`, `{{ .Tenant | upper }}`, `{{ .Tenant | lower }}`, and `||`
 between alternatives. Any other template syntax fails the render.
+`sso.onDuplicate` (highest, lowest, deny), `sso.fallbackRole` (deny, allow,
+viewer, editor, admin) and `aggregatedViews.folderPrefix` (only
+`{{ .Tenant }}`) are checked at install: a typo fails `helm install` instead
+of becoming another setting.
 
 `sso.settings.scopes` is enforced, not a default. A fresh Grafana reports its
 built-in `user:email` scope, which counts as a value, so a default would

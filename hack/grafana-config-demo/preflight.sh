@@ -116,13 +116,14 @@ fi
 
 step "Current extension"
 ext_count=0
+ext_list=$(current_extension_or_die)
 while read -r ns name; do
 	[[ -n $ns ]] || continue
 	ext_count=$((ext_count + 1))
 	csv=$(csv_of "$ns" "$name")
 	replicas=$(k -n "$ns" get deployment "$name" -o jsonpath='{.spec.replicas}')
 	info "$ns/$name, replicas $replicas, ${csv:+installed by OLM (CSV $csv)}${csv:-not OLM-managed}"
-done < <(current_extension)
+done <<<"$ext_list"
 [[ $ext_count -gt 0 ]] || info "none running"
 
 ext_crs='{"items":[]}'
@@ -285,7 +286,8 @@ if [[ -n $VALUES ]]; then
 			blocker "templateOperator is ${vns:-<default>}/${vsa:-<default>}; Template Operator runs as $tov2_ns/$tov2_sa"
 		fi
 	fi
-	if [[ $(v .sso.enabled) != false ]]; then
+	# Not v: yq's // treats false as missing, which would read "off" as "on".
+	if [[ $(yq -r '.sso.enabled' "$WORK/values.yaml") != false ]]; then
 		sname=$(v .sso.clientSecretRef.name)
 		skey=$(v .sso.clientSecretRef.key)
 		has=$(k -n "$NS" get secret "${sname:-grafana-oauth}" -o json 2>/dev/null |

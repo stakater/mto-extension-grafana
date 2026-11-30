@@ -14,6 +14,7 @@
   "datasources" .Values.datasources
   "dashboards" .Values.dashboards
   "sso" .Values.sso
+  "aggregatedViews" (.Values.aggregatedViews | default dict)
   | toJson -}}
 {{- end -}}
 

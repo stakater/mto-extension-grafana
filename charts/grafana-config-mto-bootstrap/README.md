@@ -59,6 +59,17 @@ between alternatives. Any other template syntax fails the render.
 built-in `user:email` scope, which counts as a value, so a default would
 never be written, and an OpenID Connect provider then refuses the sign-in.
 
+## Aggregated views
+
+With `aggregatedViews.enabled`, the parent renders one
+`GrafanaAggregatedView`, with today's settings: everyone with a tenant gets an
+organization `Aggregate View — <login>` showing all their tenants, as Viewer
+(or the lowest of their tenant roles with `useMinTenantRole`), one top folder
+per tenant titled by `folderPrefix`, and with `unionTraceDatasource.enabled`
+one Tempo data source that searches all their tenants. The operator must run
+with `--enable-aggregated-views`; it knows organizations and logins, not
+tenants.
+
 ## Switching from the current extension
 
 On a cluster that runs the current extension, use the scripts in
@@ -68,6 +79,9 @@ operator and this chart, and roll it all back again.
 
 ## Not yet
 
-Aggregated views, folders and the "Default" folder, deleting a tenant's
-organization when the tenant goes (organizations are kept), per-tenant reader
-tokens, secure values of upstream data sources, the per-tenant chart over OCI.
+Shared, view-only and hand-made dashboards in aggregated views, folders and
+the "Default" folder, deleting a tenant's
+organization when the tenant goes (organizations are kept), removing a deleted
+upstream dashboard's copies from the tenant organizations (they stay; the
+aggregated views do drop it), per-tenant reader tokens, secure values of
+upstream data sources, the per-tenant chart over OCI.

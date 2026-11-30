@@ -139,9 +139,11 @@ wait_until "Template Operator to be available" available template-operator-v2-sy
 ok "template-operator-v2-system/template-operator-v2-controller-manager"
 
 step "grafana-config-operator"
+# Aggregated views are opt-in in the operator; the demo shows them.
 k kustomize "$OPERATOR_REPO/config/default" |
 	yq "(select(.kind == \"Deployment\") | .spec.template.spec.containers[0].image) = \"$OPERATOR_IMAGE\" |
-	    (select(.kind == \"Deployment\") | .spec.template.spec.containers[0].imagePullPolicy) = \"IfNotPresent\"" |
+	    (select(.kind == \"Deployment\") | .spec.template.spec.containers[0].imagePullPolicy) = \"IfNotPresent\" |
+	    (select(.kind == \"Deployment\") | .spec.template.spec.containers[0].args) += [\"--enable-aggregated-views\"]" |
 	k apply --server-side --force-conflicts -f - >/dev/null
 wait_until "grafana-config-operator to be available" available grafana-config-operator-system grafana-config-operator-controller-manager ||
 	die "grafana-config-operator is not available"

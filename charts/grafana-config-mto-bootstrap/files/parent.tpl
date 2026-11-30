@@ -3,7 +3,8 @@
   TemplateInstance, which lists every Tenant and every upstream GrafanaDashboard.
   Renders, in the Grafana's namespace: one child TemplateInstance per tenant,
   the GrafanaSSOSettings with every tenant's org mapping, and one
-  GrafanaOrgDashboard per eligible upstream dashboard. Must render on empty
+  GrafanaOrgDashboard per eligible upstream dashboard, and the
+  GrafanaAggregatedView when aggregated views are on. Must render on empty
   lists: Template Operator dry-runs every Template with empty "tenants" and
   "dashboards".
 */ -}}
@@ -142,4 +143,31 @@ spec:
   {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
+
+{{- /* Aggregated views (P38–P43): one resource; the operator finds the people.
+       Today's settings: everyone with a tenant gets a view, Viewer unless
+       useMinTenantRole, the view becomes the current organization once. */ -}}
+{{- $av := default dict $c.aggregatedViews }}
+{{- if $av.enabled }}
+---
+apiVersion: grafana.stakater.com/v1alpha1
+kind: GrafanaAggregatedView
+metadata:
+  name: aggregated-views
+  namespace: {{ $ns }}
+spec:
+  instanceRef: {name: {{ $c.grafana.name }}}
+  orgSelector:
+    matchExpressions:
+      - {key: {{ $label | quote }}, operator: Exists}
+  dataTenantFrom: {organizationLabel: {{ $label | quote }}}
+  minimumMemberships: 1
+  role: {{ if $av.useMinTenantRole }}MinimumOfMemberships{{ else }}Viewer{{ end }}
+  orgFolderTitle: {{ regexReplaceAllLiteral `\{\{\s*\.Tenant\s*\}\}` (default "[{{ .Tenant }}] " $av.folderPrefix | toString) "$(org)" | quote }}
+  landOnSignIn: true
+  {{- if (default dict $av.unionTraceDatasource).enabled }}
+  unionDatasources:
+    - {type: tempo, header: {{ $c.datasources.tenantHeader | quote }}, separator: "|"}
+  {{- end }}
 {{- end }}

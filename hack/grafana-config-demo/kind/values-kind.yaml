@@ -13,3 +13,9 @@ sso:
     authUrl: http://localhost:5556/dex/auth
     tokenUrl: http://dex.observability.svc:5556/dex/token
     apiUrl: http://dex.observability.svc:5556/dex/userinfo
+# Aggregated views, as today: one "Aggregate View — <login>" organization per
+# person, with a Tempo data source across all their tenants.
+aggregatedViews:
+  enabled: true
+  unionTraceDatasource:
+    enabled: true

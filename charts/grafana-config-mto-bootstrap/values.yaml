@@ -45,6 +45,22 @@ dashboards:
   enabled: true
   tags: [mto-grafana-managed]
 
+# Aggregated views, as today's spec.aggregatedViews: one extra organization per
+# person, "Aggregate View — <login>", showing every tenant they belong to, with
+# one top folder per tenant. Needs grafana-config-operator running with
+# --enable-aggregated-views.
+aggregatedViews:
+  enabled: false
+  # Viewer in the view, as today; true gives the lowest of the person's
+  # tenant roles.
+  useMinTenantRole: false
+  # Title of each tenant's top folder; {{ .Tenant }} is the tenant.
+  folderPrefix: "[{{ .Tenant }}] "
+  # One Tempo data source per view whose X-Scope-OrgID is all the person's
+  # tenants, so one trace search covers them.
+  unionTraceDatasource:
+    enabled: false
+
 sso:
   enabled: true
   name: generic-oauth

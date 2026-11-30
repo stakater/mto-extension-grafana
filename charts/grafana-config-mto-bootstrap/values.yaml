@@ -85,7 +85,9 @@ sso:
   settings:
     enabled: true
     allowSignUp: true
-    autoLogin: false
+    # As the current extension enforces: Grafana goes straight to the identity
+    # provider. The admin form stays at /login?disableAutoLogin=true.
+    autoLogin: true
     allowAssignGrafanaAdmin: true
     useRefreshToken: true
     roleAttributeStrict: false

@@ -76,7 +76,8 @@ browser.
      grafanaorganizations,grafanaorgdatasources,grafanaorgdashboards,grafanassosettings
    ```
 
-1. **`eli` signs in** ("Sign in with Dex"): she is in two tenants. In
+1. **`eli` signs in**: Grafana goes straight to Dex (`autoLogin`, as today;
+   the admin form is at `/login?disableAutoLogin=true`). She is in two tenants. In
    `team-a` she is Editor; open Dashboards → "Shop logs": only `tenant=team-a`
    lines ("payment accepted"). Switch organization (top left) to `team-b`:
    she is Viewer there, and the same dashboard shows only `tenant=team-b`

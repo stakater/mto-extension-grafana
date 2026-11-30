@@ -108,24 +108,38 @@ view_of() {
 # checks its data sources, cross-tenant traces and dashboards; it sets
 # ORG_LINE.
 check_view() {
-	local email=$1 id=$2 name=$3 list ds union traces="" boards want
+	local email=$1 id=$2 name=$3 want start=$SECONDS
+	want=$(view_of "$email")
+	# On a new cluster the first pass adds the person before it fills the
+	# view: wait for the content as for the membership.
+	view_content "$email" "$id"
+	while [[ $VIEW != "$want" ]] && ((SECONDS - start < 60)); do
+		sleep 3
+		view_content "$email" "$id"
+	done
+	[[ $VIEW == "$want" ]] || blocker "$email's view: $VIEW_LINE; expected $want"
+	ORG_LINE="view: $VIEW_LINE"
+}
+
+# view_content EMAIL ORG_ID reads the person's view: data sources, the
+# services the union Tempo data source finds, and how many dashboards. It
+# sets VIEW ("ds|traces|count") and VIEW_LINE.
+view_content() {
+	local email=$1 id=$2 list ds union traces="" boards now
 	as "$email" POST "/api/user/using/$id" >/dev/null
 	list=$(as "$email" GET /api/datasources)
-	ds=$(jq -r '[.[].name] | sort | join(", ")' <<<"$list")
-	union=$(jq -r '.[] | select(.name | endswith("(all tenants)")) | .uid' <<<"$list")
+	ds=$(jq -r '[.[].name] | sort | join(", ")' <<<"$list" 2>/dev/null)
+	union=$(jq -r '.[] | select(.name | endswith("(all tenants)")) | .uid' <<<"$list" 2>/dev/null)
 	if [[ -n $union ]]; then
 		# The last minute only: with a small limit one tenant's traces fill the
 		# whole result.
-		local now
 		now=$(date +%s)
 		traces=$(as "$email" GET "/api/datasources/proxy/uid/$union/api/search?limit=1000&start=$((now - 60))&end=$now" |
 			jq -r '[.traces[]?.rootServiceName] | unique | join(",")')
 	fi
 	boards=$(as "$email" GET "/api/search?type=dash-db" | jq -r 'length')
-	want=$(view_of "$email")
-	[[ "$ds|$traces|$boards" == "$want" ]] ||
-		blocker "$email's view: data sources [$ds], union traces [$traces], $boards dashboards; expected $want"
-	ORG_LINE="view: data sources [$ds], union traces [${traces:-none}], $boards dashboards"
+	VIEW="$ds|$traces|$boards"
+	VIEW_LINE="data sources [$ds], union traces [${traces:-none}], $boards dashboards"
 }
 
 # orgs_of EMAIL prints the person's organizations with a role, "name:Role ..."

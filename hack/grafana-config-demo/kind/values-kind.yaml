@@ -2,6 +2,11 @@
 # the chart's values.yaml.
 grafana:
   name: grafana
+# A deleted tenant's organization goes after one minute in the demo (the
+# operator's floor), so the presenter can show it.
+organizations:
+  deletionPolicy: Delete
+  deletionGracePeriod: 1m
 sso:
   serverAdminGroups: [cluster-admin]
   clientSecretRef: {name: grafana-oauth, key: client-secret}

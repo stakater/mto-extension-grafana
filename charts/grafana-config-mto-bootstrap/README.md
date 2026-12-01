@@ -85,6 +85,23 @@ one Tempo data source that searches all their tenants. The operator must run
 with `--enable-aggregated-views`; it knows organizations and logins, not
 tenants.
 
+## Deleting a tenant
+
+Each `GrafanaOrganization` renders with `organizations.deletionPolicy`
+(default `Delete`) and `organizations.deletionGracePeriod` (default `5m`; the
+kind demo uses `1m`). When a tenant goes, its data sources go at once; its
+organization, with everything in it, goes after the grace, unless the tenant
+comes back first (then it keeps its ID and content). The operator never waits
+less than its `--min-purge-grace` (default `1m`), and its purge record shows
+what waits (`kubectl -n <operator namespace> get configmap -l
+grafana.stakater.com/purge-record -o yaml`).
+
+There is no hold on a mass deletion: deleting the parent TemplateInstance or a
+Template, or uninstalling this chart, deletes every tenant's organization after
+the grace. Before an uninstall, set Template Operator's `deletion-policy:
+Orphan` (uninstall runbook). To stop all purges of a Grafana at once, annotate
+its purge record with `grafana.stakater.com/pause-purges=true`.
+
 ## Switching from the current extension
 
 On a cluster that runs the current extension, use the scripts in
@@ -95,8 +112,7 @@ operator and this chart, and roll it all back again.
 ## Not yet
 
 Shared, view-only and hand-made dashboards in aggregated views, sub-folders
-in aggregated views, nested folders, deleting folders (they are kept), deleting a tenant's
-organization when the tenant goes (organizations are kept), removing a deleted
+in aggregated views, nested folders, deleting folders (they are kept), removing a deleted
 upstream dashboard's copies from the tenant organizations (they stay; the
 aggregated views do drop it), per-tenant reader tokens, secure values of
 upstream data sources, the per-tenant chart over OCI.

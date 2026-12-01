@@ -20,8 +20,18 @@
 {{- if contains "{{" (regexReplaceAll `\{\{\s*\.Tenant\s*\}\}` $fp "") -}}
 {{- fail (printf "aggregatedViews.folderPrefix %q may use only {{ .Tenant }}: other template syntax is not translated" $fp) -}}
 {{- end -}}
+{{- $orgs := .Values.organizations | default dict -}}
+{{- $policy := get $orgs "deletionPolicy" | default "Delete" | toString -}}
+{{- if not (has $policy (list "Retain" "Delete")) -}}
+{{- fail (printf "organizations.deletionPolicy must be Retain or Delete, got %q" $policy) -}}
+{{- end -}}
+{{- $grace := get $orgs "deletionGracePeriod" | default "5m" | toString -}}
+{{- if not (regexMatch `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$` $grace) -}}
+{{- fail (printf "organizations.deletionGracePeriod must be a duration such as 5m or 1h30m, got %q" $grace) -}}
+{{- end -}}
 {{- dict
   "grafana" (dict "name" .Values.grafana.name "namespace" $ns)
+  "organizations" (dict "deletionPolicy" $policy "deletionGracePeriod" $grace)
   "tenantTemplate" "grafana-config-mto-tenant"
   "tenantLabelKey" .Values.tenantLabelKey
   "scaffolding" $mode

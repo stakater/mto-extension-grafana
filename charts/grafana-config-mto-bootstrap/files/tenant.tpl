@@ -10,6 +10,7 @@
 */ -}}
 {{- $c := index .parameters "config" | default dict }}
 {{- $grafana := get $c "grafana" | default dict }}
+{{- $orgs := get $c "organizations" | default dict }}
 {{- $ns := get $grafana "namespace" | toString }}
 {{- $t := index .parameters "tenant" | toString }}
 {{- $ann := get $c "annotations" | default dict }}
@@ -24,6 +25,9 @@ metadata:
   labels: {{ dict $label $t | toJson }}
 spec:
   instanceRef: {name: {{ get $grafana "name" }}}
+  {{- /* Retain when the chart sends nothing: the fail-safe direction. */}}
+  deletionPolicy: {{ get $orgs "deletionPolicy" | default "Retain" }}
+  deletionGracePeriod: {{ get $orgs "deletionGracePeriod" | default "5m" | quote }}
 {{- if get $dsc "enabled" }}
 ---
 apiVersion: v1

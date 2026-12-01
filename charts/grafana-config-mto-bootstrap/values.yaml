@@ -26,6 +26,20 @@ sync:
 # dashboards select organizations by it.
 tenantLabelKey: stakater.com/tenant
 
+# What deleting a tenant does to its Grafana organization (design §7, D8).
+# Delete: the organization, with everything in it (dashboards, folders,
+# alert rules, service accounts), is deleted after deletionGracePeriod,
+# unless the tenant comes back first; then it keeps its ID and content.
+# Retain: the organization stays in Grafana.
+# A mass deletion is not held back: before an uninstall, set Template
+# Operator's deletion-policy to Orphan (uninstall runbook), or every tenant's
+# organization is deleted after the grace.
+organizations:
+  deletionPolicy: Delete
+  # A Go duration, 0s to 720h. grafana-config-operator never waits less than
+  # its --min-purge-grace flag (default 1m).
+  deletionGracePeriod: 5m
+
 # Which upstream data sources and dashboards go to which tenant (parity P37).
 # OnAnnotation: all tenants, unless the annotations below say otherwise.
 # Always: every tenant, annotations ignored.

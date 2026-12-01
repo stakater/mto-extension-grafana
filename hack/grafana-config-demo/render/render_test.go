@@ -330,3 +330,71 @@ func TestTenantDatasourceNamesDontClash(t *testing.T) {
 		t.Fatalf("tempo-eu in dev and tempo in eu-dev both render %s", a)
 	}
 }
+
+// helmTemplate renders the chart with the chart's own values plus sets.
+func helmTemplate(sets ...string) (string, error) {
+	args := []string{"template", "grafana-config-mto", chartDir, "--namespace", "observability"}
+	for _, s := range sets {
+		args = append(args, "--set", s)
+	}
+	out, err := exec.Command("helm", args...).CombinedOutput()
+	return string(out), err
+}
+
+func TestTenantOrganizationCarriesTheDeletionPolicyAndGrace(t *testing.T) {
+	org := func(cfg map[string]any) map[string]any {
+		t.Helper()
+		docs := render(t, "tenant.tpl", map[string]any{"config": cfg, "tenant": "team-a", "datasources": []any{}})
+		orgs := ofKind(docs, "GrafanaOrganization")
+		if len(orgs) != 1 {
+			t.Fatalf("want one organization, got %v", sortedKeys(orgs))
+		}
+		return orgs["team-a"]
+	}
+	kind := org(helmConfig(t))
+	if dig(kind, "spec", "deletionPolicy") != "Delete" || dig(kind, "spec", "deletionGracePeriod") != "1m" {
+		t.Fatalf("kind demo: got %v and %v, want Delete and 1m", dig(kind, "spec", "deletionPolicy"), dig(kind, "spec", "deletionGracePeriod"))
+	}
+	cfg := helmConfig(t)
+	delete(cfg, "organizations")
+	bare := org(cfg)
+	if dig(bare, "spec", "deletionPolicy") != "Retain" || dig(bare, "spec", "deletionGracePeriod") != "5m" {
+		t.Fatalf("without the setting: got %v and %v, want the fail-safe Retain and 5m",
+			dig(bare, "spec", "deletionPolicy"), dig(bare, "spec", "deletionGracePeriod"))
+	}
+}
+
+func TestChartDeletionValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		sets    []string
+		want    string
+		wantErr string
+	}{
+		{name: "defaults", want: `"organizations":{"deletionGracePeriod":"5m","deletionPolicy":"Delete"}`},
+		{name: "retain", sets: []string{"organizations.deletionPolicy=Retain"},
+			want: `"organizations":{"deletionGracePeriod":"5m","deletionPolicy":"Retain"}`},
+		{name: "mixed_units", sets: []string{"organizations.deletionGracePeriod=1h30m"},
+			want: `"organizations":{"deletionGracePeriod":"1h30m","deletionPolicy":"Delete"}`},
+		{name: "policy_case_matters", sets: []string{"organizations.deletionPolicy=delete"},
+			wantErr: "organizations.deletionPolicy must be Retain or Delete"},
+		{name: "words_are_no_duration", sets: []string{"organizations.deletionGracePeriod=5 minutes"},
+			wantErr: "organizations.deletionGracePeriod must be a duration"},
+		{name: "negative", sets: []string{"organizations.deletionGracePeriod=-1s"},
+			wantErr: "organizations.deletionGracePeriod must be a duration"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := helmTemplate(tc.sets...)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(out, tc.wantErr) {
+					t.Fatalf("want %q, got %v:\n%s", tc.wantErr, err, out)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %s in the output (%v)", tc.want, err)
+			}
+		})
+	}
+}

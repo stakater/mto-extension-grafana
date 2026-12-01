@@ -97,10 +97,18 @@ what waits (`kubectl -n <operator namespace> get configmap -l
 grafana.stakater.com/purge-record -o yaml`).
 
 There is no hold on a mass deletion: deleting the parent TemplateInstance or a
-Template, or uninstalling this chart, deletes every tenant's organization after
-the grace. Before an uninstall, set Template Operator's `deletion-policy:
-Orphan` (uninstall runbook). To stop all purges of a Grafana at once, annotate
-its purge record with `grafana.stakater.com/pause-purges=true`.
+Template deletes every tenant's organization after the grace. So `helm
+uninstall` leaves the two Templates and the parent TemplateInstance in place
+(`helm.sh/resource-policy: keep`); delete them by hand only to remove every
+tenant's organization. To stop all purges of a Grafana at once, annotate its
+purge record with `grafana.stakater.com/pause-purges=true`. An entry that stays
+paused (or failing) more than an hour past its due time is dropped and its
+organization kept; the record and a `PurgeRefused` event say so. To cancel one
+purge, bring its tenant back (or claim the organization); don't edit entries.
+
+The values are checked at install: `deletionPolicy` must be `Retain` or
+`Delete` (an empty or null value is refused, never read as `Delete`), and
+`deletionGracePeriod` a quoted Go duration from `"0s"` to `"720h"`.
 
 ## Switching from the current extension
 

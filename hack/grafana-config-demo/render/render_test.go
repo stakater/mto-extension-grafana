@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -377,11 +378,27 @@ func TestChartDeletionValues(t *testing.T) {
 		{name: "mixed_units", sets: []string{"organizations.deletionGracePeriod=1h30m"},
 			want: `"organizations":{"deletionGracePeriod":"1h30m","deletionPolicy":"Delete"}`},
 		{name: "policy_case_matters", sets: []string{"organizations.deletionPolicy=delete"},
-			wantErr: "organizations.deletionPolicy must be Retain or Delete"},
+			wantErr: `organizations.deletionPolicy must be one of the following: "Retain", "Delete"`},
 		{name: "words_are_no_duration", sets: []string{"organizations.deletionGracePeriod=5 minutes"},
-			wantErr: "organizations.deletionGracePeriod must be a duration"},
+			wantErr: "organizations.deletionGracePeriod: Does not match pattern"},
 		{name: "negative", sets: []string{"organizations.deletionGracePeriod=-1s"},
-			wantErr: "organizations.deletionGracePeriod must be a duration"},
+			wantErr: "organizations.deletionGracePeriod: Does not match pattern"},
+		{name: "the_crd_maximum", sets: []string{"organizations.deletionGracePeriod=720h"},
+			want: `"organizations":{"deletionGracePeriod":"720h","deletionPolicy":"Delete"}`},
+		{name: "over_the_crd_maximum", sets: []string{"organizations.deletionGracePeriod=800h"},
+			wantErr: "must be at most 720h"},
+		{name: "over_the_maximum_in_minutes", sets: []string{"organizations.deletionGracePeriod=43201m"},
+			wantErr: "must be at most 720h"},
+		{name: "empty_policy_is_no_delete", sets: []string{"organizations.deletionPolicy="},
+			wantErr: `organizations.deletionPolicy must be one of the following: "Retain", "Delete"`},
+		{name: "misspelled_key", sets: []string{"organizations.deletionpolicy=Retain"},
+			wantErr: "Additional property deletionpolicy is not allowed"},
+		{name: "null_organizations", sets: []string{"organizations=null"},
+			wantErr: "organizations must set deletionPolicy"},
+		{name: "uk_spelling", sets: []string{"organisations.deletionPolicy=Retain"},
+			wantErr: "not organisations"},
+		{name: "a_number_is_no_duration", sets: []string{"organizations.deletionGracePeriod=0"},
+			wantErr: "organizations.deletionGracePeriod: Invalid type. Expected: string"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,5 +413,24 @@ func TestChartDeletionValues(t *testing.T) {
 				t.Fatalf("want %s in the output (%v)", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestHelmUninstallKeepsWhatWouldDeleteEveryOrganization(t *testing.T) {
+	out, err := helmTemplate()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	kept := map[string]bool{}
+	for _, d := range splitDocs(t, out) {
+		if dig(d, "metadata", "annotations", "helm.sh/resource-policy") == "keep" {
+			kept[fmt.Sprint(d["kind"], "/", dig(d, "metadata", "name"))] = true
+		}
+	}
+	for _, want := range []string{"Template/grafana-config-mto-tenant", "Template/grafana-config-mto-parent",
+		"TemplateInstance/grafana-config-mto-parent"} {
+		if !kept[want] {
+			t.Fatalf("%s has no helm.sh/resource-policy: keep (kept: %v)", want, kept)
+		}
 	}
 }

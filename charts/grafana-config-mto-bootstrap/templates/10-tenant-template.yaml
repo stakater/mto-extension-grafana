@@ -5,6 +5,11 @@ kind: Template
 metadata:
   name: grafana-config-mto-tenant
   namespace: {{ .Release.Namespace }}
+  # helm uninstall leaves this in place: deleting it would make Template
+  # Operator delete every tenant's resources, and every organization would
+  # be purged after the grace. Delete it by hand to remove everything.
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   targetNamespaces:
     explicit:

@@ -53,8 +53,10 @@ Two Template Operator `gotemplate` Templates (`files/parent.tpl`,
 `files/tenant.tpl`) and one parent `TemplateInstance`. The parent lists every
 `Tenant`, upstream dashboard and upstream folder and renders the sign-in
 settings, the shared dashboards and their folders, and one child
-`TemplateInstance` per tenant, `grafana-config-mto-tenant-<tenant>`; the child lists the
-upstream data sources and renders that tenant's organization and data sources.
+`TemplateInstance` per tenant, `grafana-config-mto-tenant-<tenant>` (a name over 63
+characters is cut to 56 and ends in a hash of the tenant, because Template
+Operator copies it into a label); the child lists the upstream data sources
+and renders that tenant's organization and data sources.
 `sync.mode` is `revert`: `off` would freeze each instance after its first apply.
 Template Operator renders with `missingkey=error`, so the templates read every
 field of a listed object with `get`: an object without annotations, `spec` or

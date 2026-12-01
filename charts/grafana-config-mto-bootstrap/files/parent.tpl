@@ -26,13 +26,21 @@
 {{- end }}
 {{- $tenants = $tenants | sortAlpha }}
 
-{{- /* One child instance per tenant: its organization and data sources. */ -}}
+{{- /* One child instance per tenant: its organization and data sources.
+       Template Operator puts the instance name in a label on every object it
+       makes, and a label value holds at most 63 characters: a longer name is
+       cut to 56 and ends in a hash of the tenant, so it stays unique. Names
+       that fit are kept as they are, so no existing instance is renamed. */ -}}
 {{- range $t := $tenants }}
+{{- $child := printf "grafana-config-mto-tenant-%s" $t }}
+{{- if gt (len $child) 63 }}
+{{- $child = printf "%s-%s" (trunc 56 $child) (sha1sum $t | trunc 6) }}
+{{- end }}
 ---
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: TemplateInstance
 metadata:
-  name: grafana-config-mto-tenant-{{ $t }}
+  name: {{ $child }}
   namespace: {{ $ns }}
   labels: {{ dict $label $t | toJson }}
 spec:

@@ -264,6 +264,42 @@ func TestParentChildNamesCantClashWithTheParent(t *testing.T) {
 	}
 }
 
+// Template Operator copies the child instance's name into a label on every
+// object it makes; a name over 63 characters fails every apply.
+func TestParentChildNamesFitALabelValue(t *testing.T) {
+	long63 := "edge-" + strings.Repeat("a", 58)
+	long63b := "edge-" + strings.Repeat("a", 57) + "b"
+	tests := []struct {
+		name   string
+		tenant string
+		want   string // "" when only the length and the uniqueness matter
+	}{
+		{name: "short_name_is_kept", tenant: "team-a", want: "grafana-config-mto-tenant-team-a"},
+		{name: "a_name_of_exactly_63_is_kept", tenant: strings.Repeat("a", 37),
+			want: "grafana-config-mto-tenant-" + strings.Repeat("a", 37)},
+		{name: "a_38_character_tenant_is_shortened", tenant: strings.Repeat("a", 38)},
+		{name: "a_63_character_tenant_is_shortened", tenant: long63},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := render(t, "parent.tpl", map[string]any{"config": helmConfig(t), "tenants": tenants(tc.tenant), "dashboards": []any{}})
+			names := sortedKeys(ofKind(docs, "TemplateInstance"))
+			if len(names) != 1 {
+				t.Fatalf("child instances %v, want one", names)
+			}
+			if got := names[0]; len(got) > 63 || (tc.want != "" && got != tc.want) {
+				t.Fatalf("child instance %q (%d characters), want %q and at most 63", got, len(got), tc.want)
+			}
+		})
+	}
+	t.Run("two_long_names_with_the_same_start_differ", func(t *testing.T) {
+		docs := render(t, "parent.tpl", map[string]any{"config": helmConfig(t), "tenants": tenants(long63, long63b), "dashboards": []any{}})
+		if names := sortedKeys(ofKind(docs, "TemplateInstance")); len(names) != 2 || names[0] == names[1] {
+			t.Fatalf("child instances %v, want two different names", names)
+		}
+	})
+}
+
 func TestParentPassesAnUnknownOnDuplicateToTheCRD(t *testing.T) {
 	cfg := helmConfig(t)
 	sso := cfg["sso"].(map[string]any)

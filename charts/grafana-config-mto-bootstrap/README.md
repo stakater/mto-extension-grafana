@@ -42,9 +42,10 @@ with `allowCrossNamespaceImport: true`. With `scaffolding: OnAnnotation`,
 it to those tenants. A dashboard goes into its upstream folder, as today:
 `spec.folderUID`, else `spec.folderRef` when that `GrafanaFolder` exists in
 this namespace, else a "Default" folder whose UID in each organization is
-today's `org-<id>-default`, so existing folders are kept, not duplicated. A
-dashboard with `mto.grafana/aggregate-view: "true"`
-never goes to tenant organizations. A data source needs a
+today's `org-<id>-default`, so existing folders are kept, not duplicated.
+With `aggregatedViews.gitOpsViewDashboards`, a dashboard with
+`mto.grafana/aggregate-view: "true"` never goes to tenant organizations (see
+below); without it, it is placed like any other, as today. A data source needs a
 `jsonData.httpHeaderName<N>: X-Scope-OrgID` slot.
 
 ## How it works
@@ -87,6 +88,21 @@ one Tempo data source that searches all their tenants. The operator must run
 with `--enable-aggregated-views`; it knows organizations and logins, not
 tenants.
 
+Each tenant's folders show as sub-folders of its top folder (every depth
+flattened, as today); dashboards in a tenant's "Default" folder go straight
+into the top folder. The options, all off by default, as today:
+
+| Value | What it does |
+|---|---|
+| `mirrorManualDashboards` | Also mirrors dashboards made by hand in tenant organizations. A dashboard resource wins its UID. |
+| `shareUserDashboards` | Copies a dashboard someone makes in their view into the views of colleagues who may read every tenant it reads, in a folder `Shared — <login>`. One that reads something they can't, uses a library panel, or a variable that is no data source variable is withheld; the author's status says why. |
+| `gitOpsViewDashboards` | Upstream dashboards annotated `mto.grafana/aggregate-view: "true"` go only into views, in a folder named by `mto.grafana/aggregate-view-folder` (default "Platform Dashboards"). Each reader's copy reads their own tenant's data source, or their union data source when the dashboard's tenants give them two or more; a reference they can't read withholds the whole dashboard. `mto.grafana/tenant` and `mto.grafana/disabled` still decide whose views get it. |
+
+A person who leaves every tenant loses their view's mirrors at once; the view
+itself goes after `aggregatedViews.deletionGracePeriod` (default `5m`), unless
+it holds a dashboard they made by hand. A disabled user's view is kept as it
+is. Turning the feature off keeps every view (`deletionPolicy: Retain`).
+
 ## Deleting a tenant
 
 Each `GrafanaOrganization` renders with `organizations.deletionPolicy`
@@ -121,8 +137,7 @@ operator and this chart, and roll it all back again.
 
 ## Not yet
 
-Shared, view-only and hand-made dashboards in aggregated views, sub-folders
-in aggregated views, nested folders, deleting folders (they are kept), removing a deleted
+Nested folders in tenant organizations, deleting folders (they are kept), removing a deleted
 upstream dashboard's copies from the tenant organizations (they stay; the
 aggregated views do drop it), per-tenant reader tokens, secure values of
 upstream data sources, the per-tenant chart over OCI.

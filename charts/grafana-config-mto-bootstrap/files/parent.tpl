@@ -19,6 +19,7 @@
 {{- $ann := get $c "annotations" | default dict }}
 {{- $sso := get $c "sso" | default dict }}
 {{- $dsh := get $c "dashboards" | default dict }}
+{{- $av := get $c "aggregatedViews" | default dict }}
 {{- $tenants := list }}
 {{- range $tn := (index .parameters "tenants" | default list) }}
 {{- $name := get (get $tn "metadata" | default dict) "name" | toString }}
@@ -139,7 +140,10 @@ spec:
 {{- $meta := get $d "metadata" | default dict }}
 {{- $spec := get $d "spec" | default dict }}
 {{- $a := get $meta "annotations" | default dict }}
-{{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") (ne (get $a (get $ann "aggregateView" | toString) | toString | lower) "true") }}
+{{- /* View-only: annotated "true" (trimmed, any case, as today) while
+       gitOpsViewDashboards is on; otherwise placed like any other (P42). */ -}}
+{{- $viewOnly := and (get $av "gitOpsViewDashboards") (eq (get $a (get $ann "aggregateView" | toString) | toString | trim | lower) "true") }}
+{{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") }}
 {{- $allowed := list }}
 {{- $restricted := false }}
 {{- if and $eligible (eq (get $c "scaffolding" | toString) "OnAnnotation") }}
@@ -152,7 +156,10 @@ spec:
 {{- if not $allowed }}{{ $eligible = false }}{{ end }}
 {{- end }}
 {{- end }}
-{{- if $eligible }}
+{{- if and $eligible $viewOnly }}
+{{- $vf := get $a (get $ann "aggregateViewFolder" | toString) | toString | trim }}
+{{- $dashes = append $dashes (dict "name" (get $meta "name") "restricted" $restricted "allowed" $allowed "viewFolder" ($vf | default "Platform Dashboards")) }}
+{{- else if $eligible }}
 {{- $fuid := get $spec "folderUID" | toString }}
 {{- $fref := get $spec "folderRef" | toString }}
 {{- /* default-folder can't clash with folder-<name> or folder-uid-<hash>. */ -}}
@@ -230,7 +237,11 @@ spec:
         {{- end }}
   source:
     grafanaDashboardRef: {name: {{ get $d "name" }}}
+  {{- if hasKey $d "viewFolder" }}
+  aggregatedViewOnly: {folderTitle: {{ get $d "viewFolder" | quote }}}
+  {{- else }}
   folderRef: {name: {{ get $d "folder" }}}
+  {{- end }}
   {{- with get $dsh "tags" }}
   tags: {{ toJson . }}
   {{- end }}
@@ -240,7 +251,6 @@ spec:
 {{- /* Aggregated views (P38–P43): one resource; the operator finds the people.
        Today's settings: everyone with a tenant gets a view, Viewer unless
        useMinTenantRole, the view becomes the current organization once. */ -}}
-{{- $av := get $c "aggregatedViews" | default dict }}
 {{- if get $av "enabled" }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
@@ -258,6 +268,13 @@ spec:
   role: {{ if get $av "useMinTenantRole" }}MinimumOfMemberships{{ else }}Viewer{{ end }}
   orgFolderTitle: {{ regexReplaceAllLiteral `\{\{\s*\.Tenant\s*\}\}` (get $av "folderPrefix" | default "[{{ .Tenant }}] " | toString) "$(org)" | quote }}
   landOnSignIn: true
+  {{- /* As today: removing the feature keeps every view (P60). A leaver's
+         view goes after the grace, unless it holds work made by hand (P44). */}}
+  deletionPolicy: Retain
+  deletionGracePeriod: {{ get $av "deletionGracePeriod" | default "5m" | toString | quote }}
+  sourceDefaultFolderUID: "org-$(orgId)-default"
+  mirrorUnmanagedDashboards: {{ get $av "mirrorManualDashboards" | default false }}
+  shareAuthoredDashboards: {{ get $av "shareUserDashboards" | default false }}
   {{- if get (get $av "unionTraceDatasource" | default dict) "enabled" }}
   unionDatasources:
     - {type: tempo, header: {{ get (get $c "datasources" | default dict) "tenantHeader" | toString | quote }}, separator: "|"}

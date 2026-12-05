@@ -48,7 +48,10 @@ scaffolding: OnAnnotation
 annotations:
   tenant: mto.grafana/tenant              # allow-list: "team-a,team-b"; empty means nobody
   disabled: mto.grafana/disabled          # "true" skips the resource
-  aggregateView: mto.grafana/aggregate-view   # "true": view-only dashboard, never in tenant organizations
+  # "true" with aggregatedViews.gitOpsViewDashboards: a view-only dashboard,
+  # in no tenant organization, only in the views of the tenants' members.
+  aggregateView: mto.grafana/aggregate-view
+  aggregateViewFolder: mto.grafana/aggregate-view-folder   # its folder in each view; default "Platform Dashboards"
 
 datasources:
   enabled: true
@@ -80,6 +83,19 @@ aggregatedViews:
   # tenants, so one trace search covers them.
   unionTraceDatasource:
     enabled: false
+  # Also mirror dashboards made by hand in tenant organizations.
+  mirrorManualDashboards: false
+  # Copy a dashboard someone makes in their view to the views of colleagues
+  # who may read every tenant it reads.
+  shareUserDashboards: false
+  # Dashboards annotated mto.grafana/aggregate-view: "true" go only into
+  # views, wired to what each reader may read.
+  gitOpsViewDashboards: false
+  # How long the view of a person who left every tenant waits before it is
+  # deleted (its mirrors go at once), and how long a shared copy that is no
+  # longer expected stays. A view with a dashboard made by hand is kept.
+  # Deleting this chart's GrafanaAggregatedView keeps every view (Retain).
+  deletionGracePeriod: 5m
 
 sso:
   enabled: true

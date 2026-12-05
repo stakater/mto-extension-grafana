@@ -449,6 +449,12 @@ func TestChartDeletionValues(t *testing.T) {
 			wantErr: "aggregatedViews.deletionGracePeriod must be at most 720h"},
 		{name: "view_grace_words_are_no_duration", sets: []string{"aggregatedViews.deletionGracePeriod=5 minutes"},
 			wantErr: "aggregatedViews.deletionGracePeriod: Does not match pattern"},
+		{name: "misspelled_view_option", sets: []string{"aggregatedViews.gitopsViewDashboards=true"},
+			wantErr: "Additional property gitopsViewDashboards is not allowed"},
+		{name: "misspelled_union_option", sets: []string{"aggregatedViews.unionTraceDatasource.enable=true"},
+			wantErr: "Additional property enable is not allowed"},
+		{name: "union_trace_datasource_is_known", sets: []string{"aggregatedViews.unionTraceDatasource.enabled=true"},
+			want: `"unionTraceDatasource":{"enabled":true}`},
 		{name: "view_grace_null_keeps_the_default", sets: []string{"aggregatedViews.deletionGracePeriod=null"},
 			want: `"aggregatedViews":{"enabled"`},
 	}

@@ -50,7 +50,7 @@ data:
        allow-list annotation is present — listed in it (P37). */ -}}
 {{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") }}
 {{- if and $eligible (eq (get $c "scaffolding" | toString) "OnAnnotation") }}
-{{- if eq (get $a (get $ann "disabled" | toString) | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
+{{- if eq (get $a (get $ann "disabled" | toString) | toString | trim | lower) "true" }}{{ $eligible = false }}{{ end }}
 {{- if hasKey $a (get $ann "tenant" | toString) }}
 {{- $listed := false }}
 {{- range $x := regexSplit `[\s,]+` (get $a (get $ann "tenant" | toString) | toString | lower | trim) -1 }}

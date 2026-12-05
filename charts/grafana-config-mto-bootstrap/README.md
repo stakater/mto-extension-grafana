@@ -17,7 +17,10 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 
 ## Requirements
 
-- `grafana-config-operator`, with its CRDs.
+- `grafana-config-operator`, with its CRDs, at a version that has
+  `GrafanaOrgDashboard.spec.aggregatedViewOnly` (its PR #8) when
+  `aggregatedViews.gitOpsViewDashboards` is on. An older CRD drops the field,
+  and a view-only dashboard then goes into every tenant organization.
 - template-operator-v2 with PR #91 (no finalizer on rendered resources) — a
   build from `main` until a release contains it. `values.yaml`
   `templateOperator` names its ServiceAccount.
@@ -96,7 +99,7 @@ into the top folder. The options, all off by default, as today:
 |---|---|
 | `mirrorManualDashboards` | Also mirrors dashboards made by hand in tenant organizations. A dashboard resource wins its UID. |
 | `shareUserDashboards` | Copies a dashboard someone makes in their view into the views of colleagues who may read every tenant it reads, in a folder `Shared — <login>`. One that reads something they can't, uses a library panel, or a variable that is no data source variable is withheld; the author's status says why. |
-| `gitOpsViewDashboards` | Upstream dashboards annotated `mto.grafana/aggregate-view: "true"` go only into views, in a folder named by `mto.grafana/aggregate-view-folder` (default "Platform Dashboards"). Each reader's copy reads their own tenant's data source, or their union data source when the dashboard's tenants give them two or more; a reference they can't read withholds the whole dashboard. `mto.grafana/tenant` and `mto.grafana/disabled` still decide whose views get it. |
+| `gitOpsViewDashboards` | Upstream dashboards annotated `mto.grafana/aggregate-view: "true"` go only into views, in a folder named by `mto.grafana/aggregate-view-folder` (default "Platform Dashboards"). Each reader's copy reads their own tenant's data source, or their union data source when the dashboard's tenants give them two or more; a reference they can't read withholds the whole dashboard. `mto.grafana/tenant` and `mto.grafana/disabled` still decide whose views get it. A dashboard whose folder annotation is longer than 189 bytes is left out: Grafana refuses such a folder title. |
 
 A person who leaves every tenant loses their view's mirrors at once; the view
 itself goes after `aggregatedViews.deletionGracePeriod` (default `5m`; checked

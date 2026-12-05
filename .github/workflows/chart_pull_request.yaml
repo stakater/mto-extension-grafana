@@ -1,0 +1,26 @@
+name: Chart Pull Request
+
+# Renders the bootstrap chart's gotemplates as Template Operator v2 does.
+# It runs for every base branch, so a stacked pull request is checked too.
+on:
+  pull_request:
+    paths:
+      - 'charts/grafana-config-mto-bootstrap/**'
+      - 'hack/grafana-config-demo/**'
+      - 'Makefile'
+      - '.github/workflows/chart_pull_request.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  test-chart:
+    name: Render the bootstrap chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hack/grafana-config-demo/render/go.mod
+      - uses: azure/setup-helm@v4
+      - run: make test-chart

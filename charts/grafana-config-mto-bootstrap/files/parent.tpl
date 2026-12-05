@@ -150,7 +150,7 @@ spec:
 {{- $allowed := list }}
 {{- $restricted := false }}
 {{- if and $eligible (eq (get $c "scaffolding" | toString) "OnAnnotation") }}
-{{- if eq (get $a (get $ann "disabled" | toString) | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
+{{- if eq (get $a (get $ann "disabled" | toString) | toString | trim | lower) "true" }}{{ $eligible = false }}{{ end }}
 {{- if hasKey $a (get $ann "tenant" | toString) }}
 {{- $restricted = true }}
 {{- range $x := regexSplit `[\s,]+` (get $a (get $ann "tenant" | toString) | toString | lower | trim) -1 }}
@@ -161,7 +161,12 @@ spec:
 {{- end }}
 {{- if and $eligible $viewOnly }}
 {{- $vf := get $a (get $ann "aggregateViewFolder" | toString) | toString | trim }}
+{{- /* Grafana refuses a longer title, and so does the CRD. Refused, the
+       resource would stop this whole instance, so the dashboard is left out:
+       today too it reaches nobody, and the others are not affected. */ -}}
+{{- if le (len $vf) 189 }}
 {{- $dashes = append $dashes (dict "name" (get $meta "name") "restricted" $restricted "allowed" $allowed "viewFolder" ($vf | default "Platform Dashboards")) }}
+{{- end }}
 {{- else if $eligible }}
 {{- $fuid := get $spec "folderUID" | toString }}
 {{- $fref := get $spec "folderRef" | toString }}

@@ -2,6 +2,7 @@ package render
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -30,15 +31,19 @@ func TestParentRendersViewOnlyDashboardsWhenGitOpsViewIsOn(t *testing.T) {
 			dash("platform", map[string]any{"mto.grafana/aggregate-view": " TRUE "}),
 			dash("ops-view", map[string]any{"mto.grafana/aggregate-view": "true", "mto.grafana/aggregate-view-folder": "Ops",
 				"mto.grafana/tenant": "team-b"}),
-			dash("off", map[string]any{"mto.grafana/aggregate-view": "true", "mto.grafana/disabled": "true"}),
+			dash("off", map[string]any{"mto.grafana/aggregate-view": "true", "mto.grafana/disabled": " True "}),
 			dash("not-view", map[string]any{"mto.grafana/aggregate-view": "yes"}),
+			dash("longest-folder", map[string]any{"mto.grafana/aggregate-view": "true",
+				"mto.grafana/aggregate-view-folder": strings.Repeat("f", 189)}),
+			dash("folder-too-long", map[string]any{"mto.grafana/aggregate-view": "true",
+				"mto.grafana/aggregate-view-folder": strings.Repeat("f", 190)}),
 		},
 		"folders": []any{object("shop", "observability", nil, map[string]any{"title": "Shop"})},
 	}
 	docs := render(t, "parent.tpl", params)
 	dashes := ofKind(docs, "GrafanaOrgDashboard")
-	if got := sortedKeys(dashes); !reflect.DeepEqual(got, []string{"not-view", "ops-view", "platform"}) {
-		t.Fatalf("dashboards %v: a disabled one is left out", got)
+	if got := sortedKeys(dashes); !reflect.DeepEqual(got, []string{"longest-folder", "not-view", "ops-view", "platform"}) {
+		t.Fatalf("dashboards %v: a disabled one and one with a folder title over 189 bytes are left out", got)
 	}
 	for name, title := range map[string]string{"platform": "Platform Dashboards", "ops-view": "Ops"} {
 		spec := dashes[name]["spec"].(map[string]any)

@@ -95,6 +95,7 @@ aggregatedViews:
   # deleted (its mirrors go at once), and how long a shared copy that is no
   # longer expected stays. A view with a dashboard made by hand is kept.
   # Deleting this chart's GrafanaAggregatedView keeps every view (Retain).
+  # A quoted Go duration, "0s" to "720h".
   deletionGracePeriod: 5m
 
 sso:

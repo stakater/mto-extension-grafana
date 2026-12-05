@@ -20,6 +20,9 @@
 {{- $sso := get $c "sso" | default dict }}
 {{- $dsh := get $c "dashboards" | default dict }}
 {{- $av := get $c "aggregatedViews" | default dict }}
+{{- /* Today's "Default" folder UID; the view puts that folder's dashboards
+       straight into the tenant's top folder. */ -}}
+{{- $defaultFolderUID := "org-$(orgId)-default" }}
 {{- $tenants := list }}
 {{- range $tn := (index .parameters "tenants" | default list) }}
 {{- $name := get (get $tn "metadata" | default dict) "name" | toString }}
@@ -163,7 +166,7 @@ spec:
 {{- $fuid := get $spec "folderUID" | toString }}
 {{- $fref := get $spec "folderRef" | toString }}
 {{- /* default-folder can't clash with folder-<name> or folder-uid-<hash>. */ -}}
-{{- $folder := dict "name" "default-folder" "uid" "org-$(orgId)-default" "title" "Default" }}
+{{- $folder := dict "name" "default-folder" "uid" $defaultFolderUID "title" "Default" }}
 {{- if $fuid }}
 {{- $folder = dict "name" (printf "folder-uid-%s" (sha1sum $fuid | trunc 12)) "fromOrg1" $fuid }}
 {{- else if and $fref (hasKey $upstreamFolders $fref) }}
@@ -272,7 +275,7 @@ spec:
          view goes after the grace, unless it holds work made by hand (P44). */}}
   deletionPolicy: Retain
   deletionGracePeriod: {{ get $av "deletionGracePeriod" | default "5m" | toString | quote }}
-  sourceDefaultFolderUID: "org-$(orgId)-default"
+  sourceDefaultFolderUID: {{ $defaultFolderUID | quote }}
   mirrorUnmanagedDashboards: {{ get $av "mirrorManualDashboards" | default false }}
   shareAuthoredDashboards: {{ get $av "shareUserDashboards" | default false }}
   {{- if get (get $av "unionTraceDatasource" | default dict) "enabled" }}

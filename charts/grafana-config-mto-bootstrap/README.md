@@ -99,9 +99,10 @@ into the top folder. The options, all off by default, as today:
 | `gitOpsViewDashboards` | Upstream dashboards annotated `mto.grafana/aggregate-view: "true"` go only into views, in a folder named by `mto.grafana/aggregate-view-folder` (default "Platform Dashboards"). Each reader's copy reads their own tenant's data source, or their union data source when the dashboard's tenants give them two or more; a reference they can't read withholds the whole dashboard. `mto.grafana/tenant` and `mto.grafana/disabled` still decide whose views get it. |
 
 A person who leaves every tenant loses their view's mirrors at once; the view
-itself goes after `aggregatedViews.deletionGracePeriod` (default `5m`), unless
-it holds a dashboard they made by hand. A disabled user's view is kept as it
-is. Turning the feature off keeps every view (`deletionPolicy: Retain`).
+itself goes after `aggregatedViews.deletionGracePeriod` (default `5m`; checked
+at install, from `"0s"` to `"720h"`), unless it holds a dashboard they made by
+hand. A disabled user's view is kept as it is. Turning the feature off keeps
+every view (`deletionPolicy: Retain`).
 
 ## Deleting a tenant
 

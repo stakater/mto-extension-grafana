@@ -149,6 +149,12 @@ On a cluster that runs the current extension, use the scripts in
 stop the current extension, rename its clashing data sources, install the
 operator and this chart, and roll it all back again.
 
+Known differences from the current extension:
+
+- **No OLM bundle.** The current extension has an OLM bundle and catalog. The
+  operator and this chart install with Helm only in this first version, so an
+  install through OperatorHub changes to a Helm install.
+
 ## Deleted dashboards and folders
 
 With `dashboards.deletionPolicy: Delete` (the default), the tenant

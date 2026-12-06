@@ -261,11 +261,14 @@ func TestChartReaderTokenValues(t *testing.T) {
 		{name: "a_lifetime_under_ten_minutes", sets: []string{"datasources.readerTokens.expirationSeconds=60"},
 			wantErr: "expirationSeconds"},
 		{name: "a_misspelled_option", sets: []string{"datasources.readerTokens.audiences=x"},
-			wantErr: "Additional property audiences is not allowed"},
+			// The schema refuses it. Helm words a schema error differently
+			// from version to version, so only the parts every version
+			// prints are compared, here and for two_audiences.
+			wantErr: "audiences"},
 		// A comma separates audiences in the operator's flag and in the
 		// ServiceAccount's annotation: such an audience is never allowed.
 		{name: "two_audiences", sets: []string{`datasources.readerTokens.audience=a\,b`},
-			wantErr: "audience: Does not match pattern"},
+			wantErr: "oes not match pattern"},
 		{name: "on_with_authorization_as_the_tenant_header",
 			sets: []string{"datasources.readerTokens.enabled=true", "datasources.readerTokens.audience=mto-gateways",
 				"datasources.tenantHeader=authorization"},

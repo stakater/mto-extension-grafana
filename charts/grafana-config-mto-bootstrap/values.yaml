@@ -120,6 +120,9 @@ sso:
   fallbackRole: deny
   # Group patterns per tenant role. Supported: {{ .Tenant }}, {{ .Role }},
   # {{ .Tenant | upper }}, {{ .Tenant | lower }}, and "||" between alternatives.
+  # role is the role in the tenant's organization: admin, editor, viewer or
+  # none, in any case. grafanaadmin is accepted as today and gives Viewer (the
+  # install warns); use serverAdminGroups for server admins.
   rolePatterns:
     owner:  {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Admin}
     editor: {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Editor}

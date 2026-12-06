@@ -71,6 +71,16 @@ field of a listed object with `get`: an object without annotations, `spec` or
 Role patterns are translated with Sprig, not executed: `{{ .Tenant }}`,
 `{{ .Role }}`, `{{ .Tenant | upper }}`, `{{ .Tenant | lower }}`, and `||`
 between alternatives. Any other template syntax fails the render.
+A pattern's `role` is the role in the tenant's organization: `admin`,
+`editor`, `viewer` or `none`, as the current extension names them, in any
+case. `grafanaadmin` is accepted too. It is no role of an organization: the
+current extension writes `GrafanaAdmin` into `org_mapping` and Grafana then
+gives Viewer, so the chart writes `Viewer` and the install notes warn. Any
+other role fails `helm install`. Server admins come from
+`sso.serverAdminGroups`. `helm template` and GitOps tools do not show the
+notes, so check the role there yourself. One difference from today: when two
+patterns give one group in one tenant, `sso.onDuplicate` compares
+`grafanaadmin` as Viewer; the current extension ranks it above Admin.
 `sso.onDuplicate` (highest, lowest, deny), `sso.fallbackRole` (deny, allow,
 viewer, editor, admin) and `aggregatedViews.folderPrefix` (only
 `{{ .Tenant }}`) are checked at install: a typo fails `helm install` instead

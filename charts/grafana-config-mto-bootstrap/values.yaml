@@ -62,6 +62,14 @@ datasources:
 dashboards:
   enabled: true
   tags: [mto-grafana-managed]
+  # What happens to a dashboard's copies in the tenant organizations when the
+  # upstream GrafanaDashboard is deleted, or no longer goes to a tenant.
+  # Delete: the copies are removed, as the current extension does; a folder
+  # is removed only when it is empty. Retain: they stay in Grafana.
+  # With Delete, "enabled: false" removes every copy. Earlier chart versions
+  # kept the copies; an upgrade changes that to Delete. helm uninstall keeps
+  # the parent TemplateInstance, so it removes nothing.
+  deletionPolicy: Delete
   # Given to every folder the dashboards go into, replacing its list, as the
   # current extension does. Empty leaves folder permissions alone.
   folderPermissions:

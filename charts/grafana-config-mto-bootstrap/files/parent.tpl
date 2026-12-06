@@ -224,6 +224,7 @@ spec:
   {{- with get $dsh "folderPermissions" }}
   permissions: {{ toJson . }}
   {{- end }}
+  deletionPolicy: {{ get $dsh "deletionPolicy" | default "Delete" }}
 {{- end }}
 {{- range $d := $dashes }}
 ---
@@ -253,6 +254,7 @@ spec:
   {{- with get $dsh "tags" }}
   tags: {{ toJson . }}
   {{- end }}
+  deletionPolicy: {{ get $dsh "deletionPolicy" | default "Delete" }}
 {{- end }}
 {{- end }}
 

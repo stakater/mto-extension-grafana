@@ -41,6 +41,18 @@
 {{- if and (hasKey $views "deletionGracePeriod") (not (kindIs "invalid" (get $views "deletionGracePeriod"))) -}}
 {{- $_ := include "grafana-config-mto.checkGrace" (dict "name" "aggregatedViews.deletionGracePeriod" "value" (get $views "deletionGracePeriod")) -}}
 {{- end -}}
+{{- /* A misspelled policy must stop the install. An absent one (values kept
+       from an older chart, which kept the copies) becomes Delete, the current
+       extension's behaviour; the README says so. */ -}}
+{{- $dashboards := .Values.dashboards | default dict -}}
+{{- $contentPolicy := "Delete" -}}
+{{- if and (hasKey $dashboards "deletionPolicy") (not (kindIs "invalid" (get $dashboards "deletionPolicy"))) -}}
+{{- $contentPolicy = get $dashboards "deletionPolicy" | toString -}}
+{{- end -}}
+{{- if not (has $contentPolicy (list "Retain" "Delete")) -}}
+{{- fail (printf "dashboards.deletionPolicy must be Retain or Delete, got %q" $contentPolicy) -}}
+{{- end -}}
+{{- $dashboards = set (deepCopy $dashboards) "deletionPolicy" $contentPolicy -}}
 {{- dict
   "grafana" (dict "name" .Values.grafana.name "namespace" $ns)
   "organizations" (dict "deletionPolicy" $policy "deletionGracePeriod" $grace)
@@ -49,7 +61,7 @@
   "scaffolding" $mode
   "annotations" .Values.annotations
   "datasources" .Values.datasources
-  "dashboards" .Values.dashboards
+  "dashboards" $dashboards
   "sso" .Values.sso
   "aggregatedViews" (.Values.aggregatedViews | default dict)
   | toJson -}}

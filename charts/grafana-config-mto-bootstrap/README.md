@@ -139,9 +139,39 @@ On a cluster that runs the current extension, use the scripts in
 stop the current extension, rename its clashing data sources, install the
 operator and this chart, and roll it all back again.
 
+## Deleted dashboards and folders
+
+With `dashboards.deletionPolicy: Delete` (the default), the tenant
+organizations follow the upstream resources, as with the current extension:
+
+- When an upstream `GrafanaDashboard` is deleted, its copies are removed from
+  every tenant organization.
+- When a dashboard no longer goes to a tenant (its `mto.grafana/tenant` list
+  changed, or it got `mto.grafana/disabled`), the copy is removed from that
+  tenant's organization.
+- A folder that no dashboard of the chart uses any more is removed only when
+  it is empty. A folder that holds a dashboard made by hand stays.
+- `dashboards.enabled: false` removes every copy, and each folder that is
+  then empty.
+- A tenant that is deleted keeps the content of its organization, when
+  `organizations.deletionPolicy` keeps the organization.
+- `helm uninstall` keeps the parent TemplateInstance, so it removes nothing.
+
+`Retain` keeps the copies and the folders in Grafana.
+
+`grafana.name` can't change for an installed release: the operator refuses a
+new `instanceRef` on a dashboard or a folder resource. Uninstall the chart
+and install it again for another Grafana.
+
+Earlier versions of this chart kept the copies. An upgrade changes that to
+`Delete`, also with `--reuse-values`; set `dashboards.deletionPolicy: Retain`
+to keep the earlier behaviour. This needs the
+`deletionPolicy` field of `GrafanaOrgDashboard` and `GrafanaOrgFolder` in
+grafana-config-operator. Update the operator's CRDs before this chart
+version: with an older CRD the API server refuses the field, and Template
+Operator applies nothing of the parent instance.
+
 ## Not yet
 
-Nested folders in tenant organizations, deleting folders (they are kept), removing a deleted
-upstream dashboard's copies from the tenant organizations (they stay; the
-aggregated views do drop it), per-tenant reader tokens, secure values of
+Nested folders in tenant organizations, per-tenant reader tokens, secure values of
 upstream data sources, the per-tenant chart over OCI.

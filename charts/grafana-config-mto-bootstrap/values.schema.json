@@ -64,6 +64,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "datasources": {
+      "description": "Tenant data sources.",
+      "type": "object",
+      "properties": {
+        "readerTokens": {
+          "description": "One reader ServiceAccount and token per tenant.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "audience": {
+              "description": "One audience: no comma and no space, which separate audiences in the operator's flag and in the ServiceAccount's annotation.",
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[^,\\s]*$"
+            },
+            "expirationSeconds": {
+              "type": "integer",
+              "minimum": 600,
+              "maximum": 86400
+            }
+          }
+        }
+      }
     }
   }
 }

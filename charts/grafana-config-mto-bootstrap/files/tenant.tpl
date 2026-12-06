@@ -2,9 +2,10 @@
   Per-tenant gotemplate, rendered by Template Operator v2 once per Tenant
   through a child TemplateInstance the parent emits. Renders, in the Grafana's
   namespace: the tenant's GrafanaOrganization, a ConfigMap with the tenant's
-  header value, and one GrafanaOrgDatasource per eligible upstream
-  GrafanaDatasource. Must render on empty lists: Template Operator dry-runs
-  every Template with an empty "datasources" and "test-value" as the tenant.
+  header value, the tenant's reader ServiceAccount (with readerTokens), and
+  one GrafanaOrgDatasource per eligible upstream GrafanaDatasource. Must
+  render on empty lists: Template Operator dry-runs every Template with an
+  empty "datasources" and "test-value" as the tenant.
   Template Operator renders with missingkey=error, so every field of a
   cluster object is read with get or index, which tolerate a missing key.
 */ -}}
@@ -16,6 +17,9 @@
 {{- $ann := get $c "annotations" | default dict }}
 {{- $label := get $c "tenantLabelKey" | toString }}
 {{- $dsc := get $c "datasources" | default dict }}
+{{- $rt := get $dsc "readerTokens" | default dict }}
+{{- $tokens := and (get $rt "enabled") (get $rt "audience") }}
+{{- $reader := printf "grafana-reader-%s" $t }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
 kind: GrafanaOrganization
@@ -38,6 +42,21 @@ metadata:
   labels: {{ dict $label $t | toJson }}
 data:
   tenant: {{ $t | quote }}
+{{- if $tokens }}
+---
+{{- /* The tenant's own reader: grafana-config-operator makes its data sources
+       a token of it, so no two tenants hold the same token. The annotation is
+       this ServiceAccount's consent to tokens for that audience only. */}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $reader }}
+  namespace: {{ $ns }}
+  labels: {{ dict $label $t | toJson }}
+  annotations:
+    grafana.stakater.com/token-audiences: {{ get $rt "audience" | toString | quote }}
+automountServiceAccountToken: false
+{{- end }}
 {{- range $u := (index .parameters "datasources" | default list) }}
 {{- $meta := get $u "metadata" | default dict }}
 {{- $spec := get $u "spec" | default dict }}
@@ -74,6 +93,27 @@ data:
 {{- /* <data source>-<tenant> alone can clash (tempo-eu in dev, tempo in
        eu-dev): a short hash of both keeps every name its own. */ -}}
 {{- $dsName := get $meta "name" | toString }}
+{{- /* The token goes in the Authorization header: in the slot that names it
+       already, else in the first free slot. Grafana reads slots 1, 2, 3 and
+       so on and stops at the first one without a name, so a slot past a gap,
+       or one whose suffix isn't such a number, is never sent. The tenant's
+       slot is never the token's: two values for one slot are refused. */ -}}
+{{- $authSlot := "" }}
+{{- if $tokens }}
+{{- range $k, $v := $jd }}
+{{- $n := trimPrefix "httpHeaderName" $k }}
+{{- if and (hasPrefix "httpHeaderName" $k) (ne $n $slot) (regexMatch "^[1-9][0-9]*$" $n) (eq (toString $v | lower) "authorization") }}{{ $authSlot = $n }}{{ end }}
+{{- end }}
+{{- if not $authSlot }}
+{{- /* At most len($jd) slots are taken, so that many steps reach a free one. */ -}}
+{{- $free := 1 }}
+{{- range until (len $jd) }}
+{{- if or (get $jd (printf "httpHeaderName%d" $free)) (eq (toString $free) $slot) }}{{ $free = add1 $free }}{{ end }}
+{{- end }}
+{{- $authSlot = toString $free }}
+{{- $jd = set (deepCopy $jd) (printf "httpHeaderName%s" $authSlot) "Authorization" }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
 kind: GrafanaOrgDatasource
@@ -108,6 +148,15 @@ spec:
     - targetPath: secureJsonData.httpHeaderValue{{ $slot }}
       valueFrom:
         configMapKeyRef: {name: grafana-tenant-{{ $t }}, key: tenant}
+    {{- if $tokens }}
+    - targetPath: secureJsonData.httpHeaderValue{{ $authSlot }}
+      prefix: "Bearer "
+      valueFrom:
+        serviceAccountToken:
+          name: {{ $reader }}
+          audience: {{ get $rt "audience" | toString | quote }}
+          expirationSeconds: {{ get $rt "expirationSeconds" | default 3600 | int }}
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

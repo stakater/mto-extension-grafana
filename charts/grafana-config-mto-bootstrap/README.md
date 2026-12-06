@@ -33,7 +33,7 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 
 | From | What |
 |---|---|
-| every `Tenant` | `GrafanaOrganization <tenant>`, labelled `stakater.com/tenant: <tenant>`; ConfigMap `grafana-tenant-<tenant>` with the tenant header value |
+| every `Tenant` | `GrafanaOrganization <tenant>`, labelled `stakater.com/tenant: <tenant>`; ConfigMap `grafana-tenant-<tenant>` with the tenant header value; with `datasources.readerTokens`, ServiceAccount `grafana-reader-<tenant>` |
 | every `Tenant` × eligible upstream `GrafanaDatasource` | `GrafanaOrgDatasource <datasource>-<tenant>-<hash>` (the hash keeps `tempo-eu` in `dev` apart from `tempo` in `eu-dev`): same UID in every organization, the tenant in the `X-Scope-OrgID` header slot, the Loki path's last segment replaced by the tenant |
 | all `Tenant`s | one `GrafanaSSOSettings`: `org_mapping` from the role patterns, an exact server-admin match |
 | every eligible upstream `GrafanaDashboard` | `GrafanaOrgDashboard <dashboard>`, selecting the tenants' organizations, in its folder |
@@ -107,6 +107,52 @@ at install, from `"0s"` to `"720h"`), unless it holds a dashboard they made by
 hand. A disabled user's view is kept as it is. Turning the feature off keeps
 every view (`deletionPolicy: Retain`).
 
+## One reader token per tenant
+
+With `datasources.readerTokens.enabled: true`, every tenant gets its own
+ServiceAccount, `grafana-reader-<tenant>`, in this namespace. Each data source
+of the tenant then sends `Authorization: Bearer <token>`, with a short-lived
+token of that ServiceAccount. No two tenants hold the same token. A gateway
+that checks tokens can so refuse a data source whose tenant header someone
+changed to another tenant.
+
+```yaml
+datasources:
+  readerTokens:
+    enabled: true
+    audience: mto-gateways     # the audience the gateways check
+    expirationSeconds: 3600    # 600 to 86400; a new token after 80% of it
+```
+
+What it needs:
+
+- `grafana-config-operator` with `valuesFrom.serviceAccountToken` (its PR
+  #11), running with `--allowed-token-audiences=<audience>`. Without the flag
+  the operator makes no token, and the tenant's data sources report
+  `CredentialsMissing` and are not written.
+- The gateways must allow each reader to read its own tenant only. This chart
+  doesn't render that RBAC: it belongs to the gateways.
+
+The token goes into the header slot that already names `Authorization`, or
+into the first free slot. Grafana reads the slots `httpHeaderName1`, `2`, `3`
+and stops at the first one that is missing, so a gap is filled first.
+`datasources.tenantHeader` can't be `Authorization` with reader tokens: the
+install fails.
+
+In an aggregated view, the copy of a tenant's data source carries that
+tenant's token. The union data source reads several tenants, so it carries no
+token: a gateway that requires a token refuses it.
+
+Template Operator may list ServiceAccounts in the cluster and write them in
+this namespace, also with reader tokens off. It keeps listing a kind that it
+rendered once, and needs the rights to delete the readers again.
+
+Turning reader tokens off deletes the reader ServiceAccounts, and the API
+server then refuses their tokens. `grafana-config-operator` keeps what a
+resource no longer names: each data source in Grafana keeps the
+`Authorization` header name and the last token until someone removes them
+there. A gateway that still checks tokens refuses that token.
+
 ## Deleting a tenant
 
 Each `GrafanaOrganization` renders with `organizations.deletionPolicy`
@@ -143,5 +189,5 @@ operator and this chart, and roll it all back again.
 
 Nested folders in tenant organizations, deleting folders (they are kept), removing a deleted
 upstream dashboard's copies from the tenant organizations (they stay; the
-aggregated views do drop it), per-tenant reader tokens, secure values of
+aggregated views do drop it), secure values of
 upstream data sources, the per-tenant chart over OCI.

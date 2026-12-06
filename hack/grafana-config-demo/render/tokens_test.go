@@ -294,3 +294,98 @@ func TestChartReaderTokenValues(t *testing.T) {
 		})
 	}
 }
+
+func TestTenantNamesTheUpstreamDatasourceForItsSecureValues(t *testing.T) {
+	t.Parallel()
+	slot := map[string]any{"httpHeaderName1": "X-Scope-OrgID"}
+	secret := map[string]any{"targetPath": "secureJsonData.password",
+		"valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "pg-creds", "key": "PASSWORD"}}}
+	withValuesFrom := datasource("with-values-from", nil, map[string]any{"uid": "a", "name": "A", "type": "postgres", "jsonData": slot})
+	withValuesFrom["spec"].(map[string]any)["valuesFrom"] = []any{secret}
+	tests := []struct {
+		name     string
+		upstream map[string]any
+		wantRef  any
+	}{
+		{name: "inline_secure_values", upstream: datasource("with-inline", nil, map[string]any{"uid": "a", "name": "A", "type": "postgres",
+			"jsonData": slot, "secureJsonData": map[string]any{"password": "${PASSWORD}"}}), wantRef: "with-inline"},
+		{name: "values_from", upstream: withValuesFrom, wantRef: "with-values-from"},
+		{name: "neither_names_nothing", upstream: datasource("plain", nil, map[string]any{"uid": "a", "name": "A", "type": "postgres",
+			"jsonData": slot})},
+		{name: "empty_secure_values_name_nothing", upstream: datasource("empty", nil, map[string]any{"uid": "a", "name": "A",
+			"type": "postgres", "jsonData": slot, "secureJsonData": map[string]any{}})},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			docs := render(t, "tenant.tpl", map[string]any{"config": helmConfig(t), "tenant": "team-a", "datasources": []any{tc.upstream}})
+			sources := ofKind(docs, "GrafanaOrgDatasource")
+			if len(sources) != 1 {
+				t.Fatalf("data sources %v", sortedKeys(sources))
+			}
+			for _, ds := range sources {
+				if got := dig(ds, "spec", "grafanaDatasourceRef", "name"); got != tc.wantRef {
+					t.Fatalf("grafanaDatasourceRef %v, want %v", got, tc.wantRef)
+				}
+				if raw := fmt.Sprint(ds); strings.Contains(raw, "PASSWORD") || strings.Contains(raw, "pg-creds") {
+					t.Fatalf("the copy holds a part of the upstream secure values: %s", raw)
+				}
+			}
+		})
+	}
+}
+
+func TestTenantMakesNoCopyOfALokiWhoseURLComesFromValuesFrom(t *testing.T) {
+	t.Parallel()
+	slot := map[string]any{"httpHeaderName1": "X-Scope-OrgID"}
+	urlFrom := func(target string) []any {
+		return []any{map[string]any{"targetPath": target,
+			"valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "loki-creds", "key": "HOST"}}}}
+	}
+	upstream := func(kind, url string, valuesFrom []any) map[string]any {
+		u := datasource("logs", nil, map[string]any{"uid": "a", "name": "A", "type": kind, "url": url, "jsonData": slot})
+		if valuesFrom != nil {
+			u["spec"].(map[string]any)["valuesFrom"] = valuesFrom
+		}
+		return u
+	}
+	tests := []struct {
+		name     string
+		upstream map[string]any
+		wantURL  any
+	}{
+		// urlParse refuses this url: without the rule the tenant renders nothing.
+		{name: "loki_with_a_placeholder_in_the_host", upstream: upstream("loki", "http://${HOST}:3100/loki/main", urlFrom("url"))},
+		{name: "loki_with_the_whole_url_from_a_secret", upstream: upstream("loki", "${HOST}", urlFrom("url"))},
+		{name: "loki_with_another_target_keeps_its_copy",
+			upstream: upstream("loki", "http://loki:3100/loki/main", urlFrom("secureJsonData.password")), wantURL: "http://loki:3100/loki/team-a/"},
+		{name: "another_type_keeps_its_copy_and_its_placeholder",
+			upstream: upstream("tempo", "http://${HOST}:3200", urlFrom("url")), wantURL: "http://${HOST}:3200"},
+		{name: "a_values_from_entry_that_is_no_object_is_passed_over",
+			upstream: upstream("loki", "http://loki:3100/loki/main", []any{"text"}), wantURL: "http://loki:3100/loki/team-a/"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			docs := render(t, "tenant.tpl", map[string]any{"config": helmConfig(t), "tenant": "team-a", "datasources": []any{tc.upstream}})
+			if len(ofKind(docs, "GrafanaOrganization")) != 1 {
+				t.Fatal("the tenant's organization must render whatever its data sources hold")
+			}
+			sources := ofKind(docs, "GrafanaOrgDatasource")
+			if tc.wantURL == nil {
+				if len(sources) != 0 {
+					t.Fatalf("data sources %v, want none", sortedKeys(sources))
+				}
+				return
+			}
+			if len(sources) != 1 {
+				t.Fatalf("data sources %v, want one", sortedKeys(sources))
+			}
+			for _, ds := range sources {
+				if got := dig(ds, "spec", "datasource", "url"); got != tc.wantURL {
+					t.Fatalf("url %v, want %v", got, tc.wantURL)
+				}
+			}
+		})
+	}
+}

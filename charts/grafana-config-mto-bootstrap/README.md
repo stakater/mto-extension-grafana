@@ -19,8 +19,12 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 
 - `grafana-config-operator`, with its CRDs, at a version that has
   `GrafanaOrgDashboard.spec.aggregatedViewOnly` (its PR #8) when
-  `aggregatedViews.gitOpsViewDashboards` is on. An older CRD drops the field,
-  and a view-only dashboard then goes into every tenant organization.
+  `aggregatedViews.gitOpsViewDashboards` is on. With an older CRD the API
+  server refuses the field, and Template Operator applies nothing of the
+  parent instance until the CRD is updated. Update the operator's CRDs first.
+- `grafana-config-operator`'s CRDs with
+  `GrafanaOrgDatasource.spec.grafanaDatasourceRef` (its PR #12), installed
+  before this chart: see "Secure values of upstream data sources".
 - template-operator-v2 with PR #91 (no finalizer on rendered resources) — a
   build from `main` until a release contains it. `values.yaml`
   `templateOperator` names its ServiceAccount.
@@ -107,6 +111,47 @@ at install, from `"0s"` to `"720h"`), unless it holds a dashboard they made by
 hand. A disabled user's view is kept as it is. Turning the feature off keeps
 every view (`deletionPolicy: Retain`).
 
+## Secure values of upstream data sources
+
+A tenant's copy of an upstream `GrafanaDatasource` gets that data source's
+secure values, as grafana-operator computes them and as the current extension
+copies them:
+
+- its inline `secureJsonData`;
+- its `valuesFrom`: the value of a Secret or ConfigMap key replaces `${KEY}`
+  or `$KEY` in the target field (`secureJsonData.<key>`, `jsonData.<key>`,
+  `url`, `user`, `basicAuthUser` or `database`).
+
+The chart copies no secret. It names the upstream data source in the copy
+(`grafanaDatasourceRef`), and `grafana-config-operator` reads the values from
+it and from its Secrets, which are in this namespace.
+
+This needs the CRDs of `grafana-config-operator` with `grafanaDatasourceRef`
+(its PR #12). Install them before this chart version. An older CRD doesn't
+know the field, and Template Operator's server-side apply then refuses the
+copy (`field not declared in schema`). Template Operator checks every
+resource of a tenant before it applies one, so it applies nothing of that
+tenant until the CRD is there. What the tenant has already stays. Only a
+tenant that gets a copy of an upstream data source with `secureJsonData` or
+`valuesFrom` is held up. An older operator with the new CRD ignores the field,
+and the copies have no upstream secure values.
+
+The tenant header, and the reader token when it is on, win over an upstream
+value in the same header slot.
+
+Limits:
+
+- A Loki data source whose `valuesFrom` has the target `url` gets no copy. The
+  tenant replaces the last path segment of the final `url`, and the chart
+  can't know that `url`. The current extension makes such a copy.
+- A target `name`, `type`, `uid`, `access`, or a nested `jsonData` path is
+  not supported: the copy reports `InvalidSpec` and is not written.
+- A key with an empty value is `CredentialsMissing`.
+- A change of the upstream data source's Secret or ConfigMap reaches Grafana
+  within the operator's resync interval, not at once. A copy that is not
+  `Ready` looks again after one minute (`CredentialsMissing`) or five minutes
+  (`SourceNotFound`, `InvalidSpec`).
+
 ## One reader token per tenant
 
 With `datasources.readerTokens.enabled: true`, every tenant gets its own
@@ -189,5 +234,4 @@ operator and this chart, and roll it all back again.
 
 Nested folders in tenant organizations, deleting folders (they are kept), removing a deleted
 upstream dashboard's copies from the tenant organizations (they stay; the
-aggregated views do drop it), secure values of
-upstream data sources, the per-tenant chart over OCI.
+aggregated views do drop it), the per-tenant chart over OCI.

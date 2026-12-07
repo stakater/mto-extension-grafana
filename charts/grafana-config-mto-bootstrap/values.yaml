@@ -48,17 +48,43 @@ scaffolding: OnAnnotation
 annotations:
   tenant: mto.grafana/tenant              # allow-list: "team-a,team-b"; empty means nobody
   disabled: mto.grafana/disabled          # "true" skips the resource
-  aggregateView: mto.grafana/aggregate-view   # "true": view-only dashboard, never in tenant organizations
+  # "true" with aggregatedViews.gitOpsViewDashboards: a view-only dashboard,
+  # in no tenant organization, only in the views of the tenants' members.
+  aggregateView: mto.grafana/aggregate-view
+  aggregateViewFolder: mto.grafana/aggregate-view-folder   # its folder in each view; default "Platform Dashboards"
 
 datasources:
   enabled: true
   # The header that carries the tenant. An upstream data source gets a copy per
   # tenant only when one of its jsonData.httpHeaderName<N> is this header.
   tenantHeader: X-Scope-OrgID
+  # One reader ServiceAccount per tenant, grafana-reader-<tenant>, in this
+  # namespace. Each data source of the tenant sends a short-lived token of it
+  # as "Authorization: Bearer ...", so no two tenants hold the same token, and
+  # a gateway that checks tokens can refuse a tenant header that was changed.
+  # Needs grafana-config-operator with serviceAccountToken support, running
+  # with --allowed-token-audiences=<audience>. The gateways must let each
+  # reader read its own tenant only; this chart doesn't render that RBAC.
+  # tenantHeader can't be Authorization when this is on.
+  readerTokens:
+    enabled: false
+    # The audience the gateways check: one, with no comma and no space. Never
+    # an audience of the Kubernetes API server. Required when enabled.
+    audience: ""
+    # A token's lifetime, 600 to 86400. A new one is sent after 80% of it.
+    expirationSeconds: 3600
 
 dashboards:
   enabled: true
   tags: [mto-grafana-managed]
+  # What happens to a dashboard's copies in the tenant organizations when the
+  # upstream GrafanaDashboard is deleted, or no longer goes to a tenant.
+  # Delete: the copies are removed, as the current extension does; a folder
+  # is removed only when it is empty. Retain: they stay in Grafana.
+  # With Delete, "enabled: false" removes every copy. Earlier chart versions
+  # kept the copies; an upgrade changes that to Delete. helm uninstall keeps
+  # the parent TemplateInstance, so it removes nothing.
+  deletionPolicy: Delete
   # Given to every folder the dashboards go into, replacing its list, as the
   # current extension does. Empty leaves folder permissions alone.
   folderPermissions:
@@ -80,6 +106,20 @@ aggregatedViews:
   # tenants, so one trace search covers them.
   unionTraceDatasource:
     enabled: false
+  # Also mirror dashboards made by hand in tenant organizations.
+  mirrorManualDashboards: false
+  # Copy a dashboard someone makes in their view to the views of colleagues
+  # who may read every tenant it reads.
+  shareUserDashboards: false
+  # Dashboards annotated mto.grafana/aggregate-view: "true" go only into
+  # views, wired to what each reader may read.
+  gitOpsViewDashboards: false
+  # How long the view of a person who left every tenant waits before it is
+  # deleted (its mirrors go at once), and how long a shared copy that is no
+  # longer expected stays. A view with a dashboard made by hand is kept.
+  # Deleting this chart's GrafanaAggregatedView keeps every view (Retain).
+  # A quoted Go duration, "0s" to "720h".
+  deletionGracePeriod: 5m
 
 sso:
   enabled: true
@@ -95,6 +135,9 @@ sso:
   fallbackRole: deny
   # Group patterns per tenant role. Supported: {{ .Tenant }}, {{ .Role }},
   # {{ .Tenant | upper }}, {{ .Tenant | lower }}, and "||" between alternatives.
+  # role is the role in the tenant's organization: admin, editor, viewer or
+  # none, in any case. grafanaadmin is accepted as today and gives Viewer (the
+  # install warns); use serverAdminGroups for server admins.
   rolePatterns:
     owner:  {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Admin}
     editor: {pattern: "tenant-{{ .Tenant }}-{{ .Role }}s", role: Editor}

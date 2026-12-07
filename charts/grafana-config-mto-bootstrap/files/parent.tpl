@@ -19,6 +19,10 @@
 {{- $ann := get $c "annotations" | default dict }}
 {{- $sso := get $c "sso" | default dict }}
 {{- $dsh := get $c "dashboards" | default dict }}
+{{- $av := get $c "aggregatedViews" | default dict }}
+{{- /* Today's "Default" folder UID; the view puts that folder's dashboards
+       straight into the tenant's top folder. */ -}}
+{{- $defaultFolderUID := "org-$(orgId)-default" }}
 {{- $tenants := list }}
 {{- range $tn := (index .parameters "tenants" | default list) }}
 {{- $name := get (get $tn "metadata" | default dict) "name" | toString }}
@@ -63,6 +67,11 @@ spec:
        server-admin match (P16). Patterns are translated with Sprig; any
        template syntax beyond the documented forms fails the render (X8). */ -}}
 {{- if get $sso "enabled" }}
+{{- /* The current extension's role names, in any case. It writes GrafanaAdmin
+       for grafanaadmin, which is no organization role: Grafana then gives
+       Viewer, so Viewer is written here (P18; the chart's notes warn). A
+       value the chart let through goes on as written, for the CRD to refuse. */ -}}
+{{- $roleNames := dict "none" "None" "viewer" "Viewer" "editor" "Editor" "admin" "Admin" "grafanaadmin" "Viewer" }}
 {{- $entries := list }}
 {{- range $t := $tenants }}
 {{- range $roleName, $rp := (get $sso "rolePatterns" | default dict) }}
@@ -76,7 +85,8 @@ spec:
 {{- fail (printf "role pattern %q uses template syntax other than {{ .Tenant }}, {{ .Role }}, upper and lower" (get $rp "pattern")) }}
 {{- end }}
 {{- if $g }}
-{{- $entries = append $entries (dict "group" $g "org" $t "role" (get $rp "role")) }}
+{{- $role := get $rp "role" | toString }}
+{{- $entries = append $entries (dict "group" $g "org" $t "role" (get $roleNames (lower $role) | default $role)) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -139,11 +149,14 @@ spec:
 {{- $meta := get $d "metadata" | default dict }}
 {{- $spec := get $d "spec" | default dict }}
 {{- $a := get $meta "annotations" | default dict }}
-{{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") (ne (get $a (get $ann "aggregateView" | toString) | toString | lower) "true") }}
+{{- /* View-only: annotated "true" (trimmed, any case, as today) while
+       gitOpsViewDashboards is on; otherwise placed like any other (P42). */ -}}
+{{- $viewOnly := and (get $av "gitOpsViewDashboards") (eq (get $a (get $ann "aggregateView" | toString) | toString | trim | lower) "true") }}
+{{- $eligible := and (get $meta "name") (eq (get $meta "namespace" | toString) $ns) (eq (get $spec "allowCrossNamespaceImport" | toString) "true") }}
 {{- $allowed := list }}
 {{- $restricted := false }}
 {{- if and $eligible (eq (get $c "scaffolding" | toString) "OnAnnotation") }}
-{{- if eq (get $a (get $ann "disabled" | toString) | toString | lower) "true" }}{{ $eligible = false }}{{ end }}
+{{- if eq (get $a (get $ann "disabled" | toString) | toString | trim | lower) "true" }}{{ $eligible = false }}{{ end }}
 {{- if hasKey $a (get $ann "tenant" | toString) }}
 {{- $restricted = true }}
 {{- range $x := regexSplit `[\s,]+` (get $a (get $ann "tenant" | toString) | toString | lower | trim) -1 }}
@@ -152,11 +165,19 @@ spec:
 {{- if not $allowed }}{{ $eligible = false }}{{ end }}
 {{- end }}
 {{- end }}
-{{- if $eligible }}
+{{- if and $eligible $viewOnly }}
+{{- $vf := get $a (get $ann "aggregateViewFolder" | toString) | toString | trim }}
+{{- /* Grafana refuses a longer title, and so does the CRD. Refused, the
+       resource would stop this whole instance, so the dashboard is left out:
+       today too it reaches nobody, and the others are not affected. */ -}}
+{{- if le (len $vf) 189 }}
+{{- $dashes = append $dashes (dict "name" (get $meta "name") "restricted" $restricted "allowed" $allowed "viewFolder" ($vf | default "Platform Dashboards")) }}
+{{- end }}
+{{- else if $eligible }}
 {{- $fuid := get $spec "folderUID" | toString }}
 {{- $fref := get $spec "folderRef" | toString }}
 {{- /* default-folder can't clash with folder-<name> or folder-uid-<hash>. */ -}}
-{{- $folder := dict "name" "default-folder" "uid" "org-$(orgId)-default" "title" "Default" }}
+{{- $folder := dict "name" "default-folder" "uid" $defaultFolderUID "title" "Default" }}
 {{- if $fuid }}
 {{- $folder = dict "name" (printf "folder-uid-%s" (sha1sum $fuid | trunc 12)) "fromOrg1" $fuid }}
 {{- else if and $fref (hasKey $upstreamFolders $fref) }}
@@ -209,6 +230,7 @@ spec:
   {{- with get $dsh "folderPermissions" }}
   permissions: {{ toJson . }}
   {{- end }}
+  deletionPolicy: {{ get $dsh "deletionPolicy" | default "Delete" }}
 {{- end }}
 {{- range $d := $dashes }}
 ---
@@ -230,17 +252,21 @@ spec:
         {{- end }}
   source:
     grafanaDashboardRef: {name: {{ get $d "name" }}}
+  {{- if hasKey $d "viewFolder" }}
+  aggregatedViewOnly: {folderTitle: {{ get $d "viewFolder" | quote }}}
+  {{- else }}
   folderRef: {name: {{ get $d "folder" }}}
+  {{- end }}
   {{- with get $dsh "tags" }}
   tags: {{ toJson . }}
   {{- end }}
+  deletionPolicy: {{ get $dsh "deletionPolicy" | default "Delete" }}
 {{- end }}
 {{- end }}
 
 {{- /* Aggregated views (P38–P43): one resource; the operator finds the people.
        Today's settings: everyone with a tenant gets a view, Viewer unless
        useMinTenantRole, the view becomes the current organization once. */ -}}
-{{- $av := get $c "aggregatedViews" | default dict }}
 {{- if get $av "enabled" }}
 ---
 apiVersion: grafana.stakater.com/v1alpha1
@@ -258,6 +284,13 @@ spec:
   role: {{ if get $av "useMinTenantRole" }}MinimumOfMemberships{{ else }}Viewer{{ end }}
   orgFolderTitle: {{ regexReplaceAllLiteral `\{\{\s*\.Tenant\s*\}\}` (get $av "folderPrefix" | default "[{{ .Tenant }}] " | toString) "$(org)" | quote }}
   landOnSignIn: true
+  {{- /* As today: removing the feature keeps every view (P60). A leaver's
+         view goes after the grace, unless it holds work made by hand (P44). */}}
+  deletionPolicy: Retain
+  deletionGracePeriod: {{ get $av "deletionGracePeriod" | default "5m" | toString | quote }}
+  sourceDefaultFolderUID: {{ $defaultFolderUID | quote }}
+  mirrorUnmanagedDashboards: {{ get $av "mirrorManualDashboards" | default false }}
+  shareAuthoredDashboards: {{ get $av "shareUserDashboards" | default false }}
   {{- if get (get $av "unionTraceDatasource" | default dict) "enabled" }}
   unionDatasources:
     - {type: tempo, header: {{ get (get $c "datasources" | default dict) "tenantHeader" | toString | quote }}, separator: "|"}

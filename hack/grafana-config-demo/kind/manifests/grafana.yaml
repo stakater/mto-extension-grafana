@@ -14,6 +14,11 @@ spec:
     server: {root_url: "http://localhost:3000"}
     log: {mode: console}
     users: {default_theme: light}
+    # Grafana 13 updates its bundled plugins from grafana.com at every start.
+    # The update stops the old plugin and then can't replace it (read-only
+    # plugin directory), so Tempo vanished after a restart (2026-12-04). The
+    # demo keeps the plugins its image ships.
+    plugins: {preinstall_disabled: "true"}
   service:
     spec:
       type: NodePort
@@ -136,6 +141,40 @@ spec:
       "panels": [
         {
           "type": "table", "title": "Recent traces",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 16},
+          "datasource": {"type": "tempo", "uid": "tempo"},
+          "targets": [{"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"},
+                       "queryType": "traceql", "query": "{}", "limit": 20, "tableType": "traces"}]
+        }
+      ]
+    }
+---
+# View-only (aggregatedViews.gitOpsViewDashboards): in no tenant organization,
+# only in the views of team-a's and team-b's members. Each reader's copy
+# searches their own traces: eli's the union Tempo (team-a and team-b), bob's
+# team-b's Tempo.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: platform-overview
+  namespace: observability
+  annotations:
+    mto.grafana/aggregate-view: "true"
+    mto.grafana/aggregate-view-folder: Platform Dashboards
+    mto.grafana/tenant: team-a,team-b
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  json: |
+    {
+      "uid": "platform-overview",
+      "title": "Platform overview",
+      "tags": ["platform"],
+      "time": {"from": "now-15m", "to": "now"},
+      "refresh": "30s",
+      "panels": [
+        {
+          "type": "table", "title": "Traces of every service you may read",
           "gridPos": {"x": 0, "y": 0, "w": 24, "h": 16},
           "datasource": {"type": "tempo", "uid": "tempo"},
           "targets": [{"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"},

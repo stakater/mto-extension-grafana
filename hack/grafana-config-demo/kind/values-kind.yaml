@@ -24,3 +24,5 @@ aggregatedViews:
   enabled: true
   unionTraceDatasource:
     enabled: true
+  # The "Platform overview" dashboard goes only into views.
+  gitOpsViewDashboards: true

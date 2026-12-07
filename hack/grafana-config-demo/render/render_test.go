@@ -183,7 +183,9 @@ func TestParentToleratesObjectsWithMissingFields(t *testing.T) {
 }
 
 func TestParentPutsDashboardsInFoldersAsToday(t *testing.T) {
-	cfg := helmConfig(t)
+	t.Parallel()
+	// The kind values turn gitOpsViewDashboards on; this test needs it off.
+	cfg := withViews(t, func(av map[string]any) { av["gitOpsViewDashboards"] = false })
 	dash := func(name string, ann map[string]any, extra map[string]any) map[string]any {
 		spec := map[string]any{"allowCrossNamespaceImport": true}
 		for k, v := range extra {
@@ -243,10 +245,13 @@ func TestParentPutsDashboardsInFoldersAsToday(t *testing.T) {
 		t.Fatalf("permissions %v, want Viewer View and Editor Edit", perms)
 	}
 	dashes := ofKind(docs, "GrafanaOrgDashboard")
+	// With gitOpsViewDashboards off, an annotated dashboard is placed like
+	// any other, as today (P42).
 	want := map[string]string{"shop-logs": "folder-shop", "traces": "folder-shop", "payments": "default-folder",
-		"shipping": "default-folder", "ops": uidFolder, "broken": "default-folder", "named-default": "folder-default"}
+		"shipping": "default-folder", "ops": uidFolder, "broken": "default-folder", "named-default": "folder-default",
+		"view-only": "folder-shop"}
 	if len(dashes) != len(want) {
-		t.Fatalf("dashboards %v: view-only and other-namespace ones must be left out", sortedKeys(dashes))
+		t.Fatalf("dashboards %v: other-namespace ones must be left out", sortedKeys(dashes))
 	}
 	for name, folder := range want {
 		if got := dig(dashes[name], "spec", "folderRef", "name"); got != folder {
@@ -402,11 +407,17 @@ func TestTenantOrganizationCarriesTheDeletionPolicyAndGrace(t *testing.T) {
 }
 
 func TestChartDeletionValues(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
-		name    string
-		sets    []string
-		want    string
+		name string
+		sets []string
+		want string
+		// wantErr is a message of the chart's own templates.
 		wantErr string
+		// wantSchemaErr is the value that values.schema.json must refuse. Helm
+		// words a schema error differently from version to version, so only
+		// the refusal and the value's name are checked.
+		wantSchemaErr string
 	}{
 		{name: "defaults", want: `"organizations":{"deletionGracePeriod":"5m","deletionPolicy":"Delete"}`},
 		{name: "retain", sets: []string{"organizations.deletionPolicy=Retain"},
@@ -414,11 +425,11 @@ func TestChartDeletionValues(t *testing.T) {
 		{name: "mixed_units", sets: []string{"organizations.deletionGracePeriod=1h30m"},
 			want: `"organizations":{"deletionGracePeriod":"1h30m","deletionPolicy":"Delete"}`},
 		{name: "policy_case_matters", sets: []string{"organizations.deletionPolicy=delete"},
-			wantErr: `organizations.deletionPolicy must be one of the following: "Retain", "Delete"`},
+			wantSchemaErr: "deletionPolicy"},
 		{name: "words_are_no_duration", sets: []string{"organizations.deletionGracePeriod=5 minutes"},
-			wantErr: "organizations.deletionGracePeriod: Does not match pattern"},
+			wantSchemaErr: "deletionGracePeriod"},
 		{name: "negative", sets: []string{"organizations.deletionGracePeriod=-1s"},
-			wantErr: "organizations.deletionGracePeriod: Does not match pattern"},
+			wantSchemaErr: "deletionGracePeriod"},
 		{name: "the_crd_maximum", sets: []string{"organizations.deletionGracePeriod=720h"},
 			want: `"organizations":{"deletionGracePeriod":"720h","deletionPolicy":"Delete"}`},
 		{name: "over_the_crd_maximum", sets: []string{"organizations.deletionGracePeriod=800h"},
@@ -426,19 +437,43 @@ func TestChartDeletionValues(t *testing.T) {
 		{name: "over_the_maximum_in_minutes", sets: []string{"organizations.deletionGracePeriod=43201m"},
 			wantErr: "must be at most 720h"},
 		{name: "empty_policy_is_no_delete", sets: []string{"organizations.deletionPolicy="},
-			wantErr: `organizations.deletionPolicy must be one of the following: "Retain", "Delete"`},
+			wantSchemaErr: "deletionPolicy"},
 		{name: "misspelled_key", sets: []string{"organizations.deletionpolicy=Retain"},
-			wantErr: "Additional property deletionpolicy is not allowed"},
+			wantSchemaErr: "deletionpolicy"},
 		{name: "null_organizations", sets: []string{"organizations=null"},
 			wantErr: "organizations must set deletionPolicy"},
 		{name: "uk_spelling", sets: []string{"organisations.deletionPolicy=Retain"},
 			wantErr: "not organisations"},
 		{name: "a_number_is_no_duration", sets: []string{"organizations.deletionGracePeriod=0"},
-			wantErr: "organizations.deletionGracePeriod: Invalid type. Expected: string"},
+			wantSchemaErr: "deletionGracePeriod"},
+		// The view's grace has the same CRD limit (0s to 720h).
+		{name: "view_grace_default", want: `"aggregatedViews":{"deletionGracePeriod":"5m"`},
+		{name: "view_grace_the_crd_maximum", sets: []string{"aggregatedViews.deletionGracePeriod=720h"},
+			want: `"aggregatedViews":{"deletionGracePeriod":"720h"`},
+		{name: "view_grace_over_the_crd_maximum", sets: []string{"aggregatedViews.deletionGracePeriod=721h"},
+			wantErr: "aggregatedViews.deletionGracePeriod must be at most 720h"},
+		{name: "view_grace_words_are_no_duration", sets: []string{"aggregatedViews.deletionGracePeriod=5 minutes"},
+			wantSchemaErr: "deletionGracePeriod"},
+		{name: "misspelled_view_option", sets: []string{"aggregatedViews.gitopsViewDashboards=true"},
+			wantSchemaErr: "gitopsViewDashboards"},
+		{name: "misspelled_union_option", sets: []string{"aggregatedViews.unionTraceDatasource.enable=true"},
+			wantSchemaErr: "enable"},
+		{name: "union_trace_datasource_is_known", sets: []string{"aggregatedViews.unionTraceDatasource.enabled=true"},
+			want: `"unionTraceDatasource":{"enabled":true}`},
+		{name: "view_grace_null_keeps_the_default", sets: []string{"aggregatedViews.deletionGracePeriod=null"},
+			want: `"aggregatedViews":{"enabled"`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, err := helmTemplate(tc.sets...)
+			if tc.wantSchemaErr != "" {
+				const refused = "values don't meet the specifications of the schema"
+				if err == nil || !strings.Contains(out, refused) || !strings.Contains(out, tc.wantSchemaErr) {
+					t.Fatalf("want the schema to refuse %q, got %v:\n%s", tc.wantSchemaErr, err, out)
+				}
+				return
+			}
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(out, tc.wantErr) {
 					t.Fatalf("want %q, got %v:\n%s", tc.wantErr, err, out)

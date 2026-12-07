@@ -6,17 +6,89 @@
       "description": "What deleting a tenant does to its Grafana organization (design §7, D8).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["deletionPolicy", "deletionGracePeriod"],
+      "required": [
+        "deletionPolicy",
+        "deletionGracePeriod"
+      ],
       "properties": {
         "deletionPolicy": {
           "description": "Delete purges the organization after the grace; Retain keeps it.",
           "type": "string",
-          "enum": ["Retain", "Delete"]
+          "enum": [
+            "Retain",
+            "Delete"
+          ]
         },
         "deletionGracePeriod": {
           "description": "A Go duration from 0s to 720h.",
           "type": "string",
           "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"
+        }
+      }
+    },
+    "aggregatedViews": {
+      "description": "Aggregated views (design §11).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "useMinTenantRole": {
+          "type": "boolean"
+        },
+        "folderPrefix": {
+          "type": "string"
+        },
+        "unionTraceDatasource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "mirrorManualDashboards": {
+          "type": "boolean"
+        },
+        "shareUserDashboards": {
+          "type": "boolean"
+        },
+        "gitOpsViewDashboards": {
+          "type": "boolean"
+        },
+        "deletionGracePeriod": {
+          "description": "A Go duration from 0s to 720h.",
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "datasources": {
+      "description": "Tenant data sources.",
+      "type": "object",
+      "properties": {
+        "readerTokens": {
+          "description": "One reader ServiceAccount and token per tenant.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "audience": {
+              "description": "One audience: no comma and no space, which separate audiences in the operator's flag and in the ServiceAccount's annotation.",
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[^,\\s]*$"
+            },
+            "expirationSeconds": {
+              "type": "integer",
+              "minimum": 600,
+              "maximum": 86400
+            }
+          }
         }
       }
     }

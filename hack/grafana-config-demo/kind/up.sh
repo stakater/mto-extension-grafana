@@ -140,7 +140,7 @@ wait_until "grafana-operator to be available" available "$gop_ns" "$gop_name" ||
 ok "$gop_ns/$gop_name"
 
 step "Tenant CRD"
-k apply --server-side -f "$REPO_ROOT/hack/e2e/tenant-crd.yaml" >/dev/null
+k apply --server-side -f "$KIND_DIR/manifests/tenant-crd.yaml" >/dev/null
 wait_crd tenants.tenantoperator.stakater.com
 ok "tenants.tenantoperator.stakater.com"
 

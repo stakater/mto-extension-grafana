@@ -1,6 +1,0 @@
-{
-  "datasource": "{{PAYLOAD}}",
-  "id": 3,
-  "message": "Datasource added",
-  "name": "mimir-datasource-mytenant"
-}

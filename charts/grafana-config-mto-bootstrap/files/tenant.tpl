@@ -83,8 +83,17 @@ automountServiceAccountToken: false
 {{- range $k, $v := $jd }}
 {{- if and (hasPrefix "httpHeaderName" $k) (eq (toString $v) (get $dsc "tenantHeader" | toString)) }}{{ $slot = trimPrefix "httpHeaderName" $k }}{{ end }}
 {{- end }}
-{{- if and $eligible $slot $uid }}
 {{- $url := get $ds "url" | toString }}
+{{- /* A Loki url that takes a value from valuesFrom gets no copy: the tenant
+       must replace the last path segment of the final url, which only
+       grafana-config-operator knows. urlParse fails on a placeholder in the
+       host, and that would stop every resource of the tenant. */ -}}
+{{- if eq (get $ds "type" | toString) "loki" }}
+{{- range $v := (get $spec "valuesFrom" | default list) }}
+{{- if and (kindIs "map" $v) (eq (get $v "targetPath" | toString) "url") }}{{ $eligible = false }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if and $eligible $slot $uid }}
 {{- if and $url (eq (get $ds "type" | toString) "loki") }}
 {{- /* Loki: the tenant replaces the last path segment (P24). */ -}}
 {{- $p := urlParse $url }}
@@ -144,6 +153,12 @@ spec:
     database: {{ toString . | quote }}
     {{- end }}
     jsonData: {{ toJson $jd }}
+  {{- /* The upstream data source's own secure values and valuesFrom (P26):
+         grafana-config-operator reads them from it, so no secret passes
+         through this template. The entries below win over them. */}}
+  {{- if or (get $ds "secureJsonData") (get $spec "valuesFrom") }}
+  grafanaDatasourceRef: {name: {{ $dsName | quote }}}
+  {{- end }}
   valuesFrom:
     - targetPath: secureJsonData.httpHeaderValue{{ $slot }}
       valueFrom:

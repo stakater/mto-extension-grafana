@@ -808,16 +808,20 @@ var _ = Describe("SSO orgMapping cleanup on tenant deletion", Ordered, Label("e2
 		_, ssoErr := api.GetSsoSettings(ctx, "generic_oauth")
 		skipIfSSONotAvailable(ssoErr)
 
-		// This spec asserts orgMapping is EMPTY once its own tenant is gone, so the
-		// clean-state guard has to cover every fixture tenant the suite shares —
-		// not just this one. A leftover tenant-b org from an earlier spec put its
-		// roles in orgMapping and failed the assertion.
-		By("ensuring clean state: removing any leftover fixture tenants")
-		for _, t := range []string{cleanupTenantName, "tenant-b"} {
+		// This spec asserts orgMapping is EMPTY once its own tenant is gone, so no
+		// other tenant may exist when it starts. Specs run in random order and some
+		// keep their tenant on purpose (dashboard_datasource_refs keeps mytenant),
+		// so a fixed list of names failed twice: first on tenant-b, then on mytenant.
+		By("ensuring clean state: removing every tenant")
+		out, err := exec.Command("kubectl", "get", "tenants",
+			"-o", "jsonpath={.items[*].metadata.name}").CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), "listing tenants: %s", out)
+		leftover := strings.Fields(string(out))
+		for _, t := range leftover {
 			_, _ = k8sCli.Delete("tenant", t).Do()
 		}
 		Eventually(func(g Gomega) {
-			for _, t := range []string{cleanupTenantName, "tenant-b"} {
+			for _, t := range append(leftover, cleanupTenantName) {
 				ok, _, err := orgByName(ctx, t)
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(ok).To(BeFalse(), "org %q should not exist before test", t)

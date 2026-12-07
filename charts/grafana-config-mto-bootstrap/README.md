@@ -19,8 +19,12 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 
 - `grafana-config-operator`, with its CRDs, at a version that has
   `GrafanaOrgDashboard.spec.aggregatedViewOnly` (its PR #8) when
-  `aggregatedViews.gitOpsViewDashboards` is on. An older CRD drops the field,
-  and a view-only dashboard then goes into every tenant organization.
+  `aggregatedViews.gitOpsViewDashboards` is on. With an older CRD the API
+  server refuses the field, and Template Operator applies nothing of the
+  parent instance until the CRD is updated. Update the operator's CRDs first.
+- `grafana-config-operator`'s CRDs with
+  `GrafanaOrgDatasource.spec.grafanaDatasourceRef` (its PR #12), installed
+  before this chart: see "Secure values of upstream data sources".
 - template-operator-v2 with PR #91 (no finalizer on rendered resources) — a
   build from `main` until a release contains it. `values.yaml`
   `templateOperator` names its ServiceAccount.
@@ -33,7 +37,7 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 
 | From | What |
 |---|---|
-| every `Tenant` | `GrafanaOrganization <tenant>`, labelled `stakater.com/tenant: <tenant>`; ConfigMap `grafana-tenant-<tenant>` with the tenant header value |
+| every `Tenant` | `GrafanaOrganization <tenant>`, labelled `stakater.com/tenant: <tenant>`; ConfigMap `grafana-tenant-<tenant>` with the tenant header value; with `datasources.readerTokens`, ServiceAccount `grafana-reader-<tenant>` |
 | every `Tenant` × eligible upstream `GrafanaDatasource` | `GrafanaOrgDatasource <datasource>-<tenant>-<hash>` (the hash keeps `tempo-eu` in `dev` apart from `tempo` in `eu-dev`): same UID in every organization, the tenant in the `X-Scope-OrgID` header slot, the Loki path's last segment replaced by the tenant |
 | all `Tenant`s | one `GrafanaSSOSettings`: `org_mapping` from the role patterns, an exact server-admin match |
 | every eligible upstream `GrafanaDashboard` | `GrafanaOrgDashboard <dashboard>`, selecting the tenants' organizations, in its folder |
@@ -116,6 +120,93 @@ itself goes after `aggregatedViews.deletionGracePeriod` (default `5m`; checked
 at install, from `"0s"` to `"720h"`), unless it holds a dashboard they made by
 hand. A disabled user's view is kept as it is. Turning the feature off keeps
 every view (`deletionPolicy: Retain`).
+
+## Secure values of upstream data sources
+
+A tenant's copy of an upstream `GrafanaDatasource` gets that data source's
+secure values, as grafana-operator computes them and as the current extension
+copies them:
+
+- its inline `secureJsonData`;
+- its `valuesFrom`: the value of a Secret or ConfigMap key replaces `${KEY}`
+  or `$KEY` in the target field (`secureJsonData.<key>`, `jsonData.<key>`,
+  `url`, `user`, `basicAuthUser` or `database`).
+
+The chart copies no secret. It names the upstream data source in the copy
+(`grafanaDatasourceRef`), and `grafana-config-operator` reads the values from
+it and from its Secrets, which are in this namespace.
+
+This needs the CRDs of `grafana-config-operator` with `grafanaDatasourceRef`
+(its PR #12). Install them before this chart version. An older CRD doesn't
+know the field, and Template Operator's server-side apply then refuses the
+copy (`field not declared in schema`). Template Operator checks every
+resource of a tenant before it applies one, so it applies nothing of that
+tenant until the CRD is there. What the tenant has already stays. Only a
+tenant that gets a copy of an upstream data source with `secureJsonData` or
+`valuesFrom` is held up. An older operator with the new CRD ignores the field,
+and the copies have no upstream secure values.
+
+The tenant header, and the reader token when it is on, win over an upstream
+value in the same header slot.
+
+Limits:
+
+- A Loki data source whose `valuesFrom` has the target `url` gets no copy. The
+  tenant replaces the last path segment of the final `url`, and the chart
+  can't know that `url`. The current extension makes such a copy.
+- A target `name`, `type`, `uid`, `access`, or a nested `jsonData` path is
+  not supported: the copy reports `InvalidSpec` and is not written.
+- A key with an empty value is `CredentialsMissing`.
+- A change of the upstream data source's Secret or ConfigMap reaches Grafana
+  within the operator's resync interval, not at once. A copy that is not
+  `Ready` looks again after one minute (`CredentialsMissing`) or five minutes
+  (`SourceNotFound`, `InvalidSpec`).
+
+## One reader token per tenant
+
+With `datasources.readerTokens.enabled: true`, every tenant gets its own
+ServiceAccount, `grafana-reader-<tenant>`, in this namespace. Each data source
+of the tenant then sends `Authorization: Bearer <token>`, with a short-lived
+token of that ServiceAccount. No two tenants hold the same token. A gateway
+that checks tokens can so refuse a data source whose tenant header someone
+changed to another tenant.
+
+```yaml
+datasources:
+  readerTokens:
+    enabled: true
+    audience: mto-gateways     # the audience the gateways check
+    expirationSeconds: 3600    # 600 to 86400; a new token after 80% of it
+```
+
+What it needs:
+
+- `grafana-config-operator` with `valuesFrom.serviceAccountToken` (its PR
+  #11), running with `--allowed-token-audiences=<audience>`. Without the flag
+  the operator makes no token, and the tenant's data sources report
+  `CredentialsMissing` and are not written.
+- The gateways must allow each reader to read its own tenant only. This chart
+  doesn't render that RBAC: it belongs to the gateways.
+
+The token goes into the header slot that already names `Authorization`, or
+into the first free slot. Grafana reads the slots `httpHeaderName1`, `2`, `3`
+and stops at the first one that is missing, so a gap is filled first.
+`datasources.tenantHeader` can't be `Authorization` with reader tokens: the
+install fails.
+
+In an aggregated view, the copy of a tenant's data source carries that
+tenant's token. The union data source reads several tenants, so it carries no
+token: a gateway that requires a token refuses it.
+
+Template Operator may list ServiceAccounts in the cluster and write them in
+this namespace, also with reader tokens off. It keeps listing a kind that it
+rendered once, and needs the rights to delete the readers again.
+
+Turning reader tokens off deletes the reader ServiceAccounts, and the API
+server then refuses their tokens. `grafana-config-operator` keeps what a
+resource no longer names: each data source in Grafana keeps the
+`Authorization` header name and the last token until someone removes them
+there. A gateway that still checks tokens refuses that token.
 
 ## Deleting a tenant
 
@@ -223,5 +314,4 @@ Operator applies nothing of the parent instance.
 
 ## Not yet
 
-Nested folders in tenant organizations, per-tenant reader tokens, secure values of
-upstream data sources, the per-tenant chart over OCI.
+Nested folders in tenant organizations, the per-tenant chart over OCI.

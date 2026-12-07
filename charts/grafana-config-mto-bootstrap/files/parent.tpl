@@ -67,6 +67,11 @@ spec:
        server-admin match (P16). Patterns are translated with Sprig; any
        template syntax beyond the documented forms fails the render (X8). */ -}}
 {{- if get $sso "enabled" }}
+{{- /* The current extension's role names, in any case. It writes GrafanaAdmin
+       for grafanaadmin, which is no organization role: Grafana then gives
+       Viewer, so Viewer is written here (P18; the chart's notes warn). A
+       value the chart let through goes on as written, for the CRD to refuse. */ -}}
+{{- $roleNames := dict "none" "None" "viewer" "Viewer" "editor" "Editor" "admin" "Admin" "grafanaadmin" "Viewer" }}
 {{- $entries := list }}
 {{- range $t := $tenants }}
 {{- range $roleName, $rp := (get $sso "rolePatterns" | default dict) }}
@@ -80,7 +85,8 @@ spec:
 {{- fail (printf "role pattern %q uses template syntax other than {{ .Tenant }}, {{ .Role }}, upper and lower" (get $rp "pattern")) }}
 {{- end }}
 {{- if $g }}
-{{- $entries = append $entries (dict "group" $g "org" $t "role" (get $rp "role")) }}
+{{- $role := get $rp "role" | toString }}
+{{- $entries = append $entries (dict "group" $g "org" $t "role" (get $roleNames (lower $role) | default $role)) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -224,6 +230,7 @@ spec:
   {{- with get $dsh "folderPermissions" }}
   permissions: {{ toJson . }}
   {{- end }}
+  deletionPolicy: {{ get $dsh "deletionPolicy" | default "Delete" }}
 {{- end }}
 {{- range $d := $dashes }}
 ---
@@ -253,6 +260,7 @@ spec:
   {{- with get $dsh "tags" }}
   tags: {{ toJson . }}
   {{- end }}
+  deletionPolicy: {{ get $dsh "deletionPolicy" | default "Delete" }}
 {{- end }}
 {{- end }}
 

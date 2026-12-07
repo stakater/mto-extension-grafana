@@ -16,6 +16,22 @@
 {{- if not (has (lower $fr) (list "deny" "allow" "viewer" "editor" "admin")) -}}
 {{- fail (printf "sso.fallbackRole must be deny, allow, viewer, editor or admin, got %q" $fr) -}}
 {{- end -}}
+{{- /* The current extension's role names, in any case. A role that is not one
+       of them would make the CRD refuse the whole sign-in resource, which
+       holds every tenant's mapping (P18). */ -}}
+{{- $patterns := get $sso "rolePatterns" -}}
+{{- if and $patterns (not (kindIs "map" $patterns)) -}}
+{{- fail "sso.rolePatterns must be a map of names to a pattern and a role, such as owner: {pattern: ..., role: admin}" -}}
+{{- end -}}
+{{- range $name, $rp := ($patterns | default dict) -}}
+{{- if not (kindIs "map" $rp) -}}
+{{- fail (printf "sso.rolePatterns.%s must have a pattern and a role" $name) -}}
+{{- end -}}
+{{- $role := get $rp "role" | default "" | toString -}}
+{{- if not (has (lower $role) (list "none" "viewer" "editor" "admin" "grafanaadmin")) -}}
+{{- fail (printf "sso.rolePatterns.%s.role must be none, viewer, editor, admin or grafanaadmin, got %q" $name $role) -}}
+{{- end -}}
+{{- end -}}
 {{- $fp := get (.Values.aggregatedViews | default dict) "folderPrefix" | default "" | toString -}}
 {{- if contains "{{" (regexReplaceAll `\{\{\s*\.Tenant\s*\}\}` $fp "") -}}
 {{- fail (printf "aggregatedViews.folderPrefix %q may use only {{ .Tenant }}: other template syntax is not translated" $fp) -}}

@@ -71,6 +71,16 @@ field of a listed object with `get`: an object without annotations, `spec` or
 Role patterns are translated with Sprig, not executed: `{{ .Tenant }}`,
 `{{ .Role }}`, `{{ .Tenant | upper }}`, `{{ .Tenant | lower }}`, and `||`
 between alternatives. Any other template syntax fails the render.
+A pattern's `role` is the role in the tenant's organization: `admin`,
+`editor`, `viewer` or `none`, as the current extension names them, in any
+case. `grafanaadmin` is accepted too. It is no role of an organization: the
+current extension writes `GrafanaAdmin` into `org_mapping` and Grafana then
+gives Viewer, so the chart writes `Viewer` and the install notes warn. Any
+other role fails `helm install`. Server admins come from
+`sso.serverAdminGroups`. `helm template` and GitOps tools do not show the
+notes, so check the role there yourself. One difference from today: when two
+patterns give one group in one tenant, `sso.onDuplicate` compares
+`grafanaadmin` as Viewer; the current extension ranks it above Admin.
 `sso.onDuplicate` (highest, lowest, deny), `sso.fallbackRole` (deny, allow,
 viewer, editor, admin) and `aggregatedViews.folderPrefix` (only
 `{{ .Tenant }}`) are checked at install: a typo fails `helm install` instead
@@ -138,6 +148,46 @@ On a cluster that runs the current extension, use the scripts in
 [`hack/grafana-config-demo`](../../hack/grafana-config-demo/README.md). They
 stop the current extension, rename its clashing data sources, install the
 operator and this chart, and roll it all back again.
+
+Known differences from the current extension:
+
+- **No OLM bundle.** The current extension has an OLM bundle and catalog. The
+  operator and this chart install with Helm only in this first version, so an
+  install through OperatorHub changes to a Helm install.
+
+### The sign-in Secret
+
+The current extension reads every sign-in value from one Secret
+(`sso.secretRef`). This chart reads only the client secret from a Secret. All
+other values are chart values, because they are not confidential: the browser
+shows them in each sign-in.
+
+1. Keep the old Secret, in the namespace of this release, and point the chart
+   at its key:
+   `sso.clientSecretRef: {name: <the old Secret>, key: clientSecret}`. A
+   change of that key is applied on the next pass.
+2. Move the other keys into the chart values, as this table shows.
+3. After the move, the chart reads no other key of the old Secret. A change
+   of one of them has no effect.
+4. Sign-in is on by default (`sso.enabled: true`). The current extension has
+   it off when `sso` is not set.
+
+| Key in the old Secret | In this chart |
+|---|---|
+| `clientSecret` | Stays in the Secret: `sso.clientSecretRef` |
+| `clientId` | `sso.settings.clientId` |
+| `issuer` | No value. Write the three URLs in full |
+| `authUrl`, `tokenUrl`, `apiUrl` | `sso.settings.authUrl`, `.tokenUrl`, `.apiUrl`. The current extension fills an empty one with `<issuer>/dex/auth`, `/dex/token` and `/dex/api` |
+| `scope` | `sso.settings.scopes`. It must hold `openid email profile groups`. The old default also has `offline_access`; add it if the provider needs it for refresh tokens |
+| `roleAttributeName`, `orgAttributeName` | `sso.attributePath`, one value for both (default `groups`) |
+| `emailAttributePath`, `loginAttributePath`, `nameAttributePath` | `sso.defaultSettings`, written only when Grafana has no value, as today. The default of `loginAttributePath` is `email` here and `preferred_username` in the current extension; a Grafana that has a value keeps it |
+| `redirectUri` | No value. The current extension requires the key but does not send it to Grafana. Grafana makes the redirect address from its own `root_url`: `<root_url>/login/generic_oauth` |
+| `idTokenAttributeName`, `emailAttributeName` | No value. The current extension does not send them to Grafana. To set them, use the same names under `sso.settings` |
+
+Differences from the current extension: `sso.settings.scopes` is written on
+every pass, where the current extension writes the scopes only when Grafana
+has none. The login button text of a new Grafana is `OAuth`
+(`sso.defaultSettings.name`), not `Sign in with OAuth2`.
 
 ## Deleted dashboards and folders
 

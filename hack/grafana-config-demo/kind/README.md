@@ -73,7 +73,7 @@ browser.
    ```sh
    kubectl --context kind-grafana-demo get tenants
    kubectl --context kind-grafana-demo -n observability get \
-     grafanaorganizations,grafanaorgdatasources,grafanaorgdashboards,grafanassosettings
+     grafanaorganizations,grafanaorgdatasources,grafanaorgfolders,grafanaorgdashboards,grafanassosettings,grafanaaggregatedviews
    ```
 
 1. **`eli` signs in**: Grafana goes straight to Dex (`autoLogin`, as today;

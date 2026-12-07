@@ -9,7 +9,7 @@
 #   ./scenarios.sh --disruptive    also membership, restarts and deleting the
 #                                  GrafanaAggregatedView
 #
-# Scenarios: isolation viewer clickops handmade sources churn; disruptive:
+# Scenarios: isolation viewer clickops handmade sources folders churn; disruptive:
 # membership restart-operator restart-grafana view-resource.
 
 # shellcheck source-path=SCRIPTDIR
@@ -29,7 +29,7 @@ OPERATOR_DEPLOY=grafana-config-operator-controller-manager
 TIMEOUT=60
 CHURN_SECONDS="${CHURN_SECONDS:-60}"
 
-SAFE="isolation viewer clickops handmade sources churn"
+SAFE="isolation viewer clickops handmade sources folders churn"
 DISRUPTIVE="membership restart-operator restart-grafana view-resource"
 selected=""
 for arg in "$@"; do
@@ -253,6 +253,32 @@ scenario_clickops() {
 	converge "deleting the edited one brings the source's version back" dash_title_is "$view" "$uid" "Traces"
 }
 
+# org_id NAME prints an organization's ID.
+org_id() { ga GET /api/orgs | jq -r --arg n "$1" '.[] | select(.name == $n) | .id'; }
+folder_dashboards_are() { [[ $(ga GET "/api/search?type=dash-db&folderUIDs=$2" "$1" | jq -r '[.[].title] | sort | join(",")') == "$3" ]]; }
+
+scenario_folders() {
+	step "Folders in tenant organizations: changes in Grafana and upstream"
+	local a shop v
+	a=$(org_id team-a)
+	shop=$(k -n "$NS" get grafanaorgfolders.grafana.stakater.com folder-shop -o jsonpath='{.status.uid}')
+	if [[ -z $a || -z $shop ]]; then
+		blocker "no team-a organization ($a) or Shop folder ($shop)"
+		return
+	fi
+	v=$(ga GET "/api/folders/$shop" "$a" | jq -r .version)
+	gapi PUT "/api/folders/$shop" "$a" "{\"title\":\"renamed by hand\",\"version\":$v}"
+	converge "a folder renamed by hand gets its title back" folder_title_is "$a" "$shop" "Shop"
+	gapi DELETE "/api/folders/$shop" "$a"
+	expect "deleting Shop by hand (its dashboards go with it)" "$GAPI_CODE" 200
+	converge "the folder comes back" folder_title_is "$a" "$shop" "Shop"
+	converge "its dashboards come back into it" folder_dashboards_are "$a" "$shop" "Shop logs,Traces"
+	k -n "$NS" patch grafanafolders.grafana.integreatly.org shop --type merge -p '{"spec":{"title":"Shop v2"}}' >/dev/null
+	converge "an upstream rename reaches the tenant folder" folder_title_is "$a" "$shop" "Shop v2"
+	k -n "$NS" patch grafanafolders.grafana.integreatly.org shop --type merge -p '{"spec":{"title":"Shop"}}' >/dev/null
+	converge "and the old title comes back" folder_title_is "$a" "$shop" "Shop"
+}
+
 scenario_handmade() {
 	step "Dashboards made by hand in a view stay"
 	local view b
@@ -378,8 +404,14 @@ scenario_churn() {
 	[[ -z $changed ]] && ok "no mirror dashboard or folder changed" || blocker "pushed again: $changed"
 	writes=$(join "$WORK/before" "$WORK/after" | awk '$1 ~ /^datasource/ {n++; d += $3 - $2} END {printf "%.1f", n ? d / n : 0}')
 	info "each mirror data source was written $writes times (written every poll, as today)"
-	local errors
-	errors=$(k -n "$OPERATOR_NS" logs "deploy/$OPERATOR_DEPLOY" --since="$((CHURN_SECONDS + 5))s" | grep -c '"level":"error"' || true)
+	local errors logs
+	if ! logs=$(k -n "$OPERATOR_NS" logs "deploy/$OPERATOR_DEPLOY" --since="$((CHURN_SECONDS + 5))s"); then
+		blocker "reading the operator's log failed"
+		return
+	fi
+	# The operator logs in console format (zap's development mode): the level
+	# is a tab-separated ERROR field. "level":"error" covers --zap-encoder=json.
+	errors=$(grep -cE $'\tERROR\t|"level":"error"' <<<"$logs" || true)
 	expect "operator errors in the window" "$errors" 0
 }
 

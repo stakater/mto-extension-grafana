@@ -259,14 +259,18 @@ ready() {
 	k -n "$NS" get "$1" -o json | jq -e --argjson n "$2" '(.items | length) >= $n and ([.items[]
 		| (.status.conditions // [] | map(select(.type == "Ready"))[0].status) == "True"] | all)' >/dev/null
 }
+# The demo renders 2 folders ("Shop" and "Default"), 5 dashboards (one of
+# them view-only) and 1 aggregated view.
 everything_ready() {
 	ready grafanaorganizations.grafana.stakater.com 2 &&
 		ready grafanaorgdatasources.grafana.stakater.com 4 &&
-		ready grafanaorgdashboards.grafana.stakater.com 4 &&
-		ready grafanassosettings.grafana.stakater.com 1
+		ready grafanaorgfolders.grafana.stakater.com 2 &&
+		ready grafanaorgdashboards.grafana.stakater.com 5 &&
+		ready grafanassosettings.grafana.stakater.com 1 &&
+		ready grafanaaggregatedviews.grafana.stakater.com 1
 }
-wait_until "organizations, data sources, dashboard and sign-in to be Ready" everything_ready ||
-	die "not Ready; see: kubectl --context $CTX -n $NS get grafanaorganizations,grafanaorgdatasources,grafanaorgdashboards,grafanassosettings"
+wait_until "organizations, data sources, folders, dashboards, sign-in and views to be Ready" everything_ready ||
+	die "not Ready; see: kubectl --context $CTX -n $NS get grafanaorganizations,grafanaorgdatasources,grafanaorgfolders,grafanaorgdashboards,grafanassosettings,grafanaaggregatedviews"
 k -n "$NS" get grafanaorganizations.grafana.stakater.com | sed 's/^/   /'
 
 # data_flows: team-a's logs and traces are queryable, so the dashboards show

@@ -181,14 +181,18 @@ gapi() {
 	GAPI_BODY=$(cat "$WORK/resp" 2>/dev/null || true)
 }
 
-# org_id_by_name prints the organization's ID, or nothing when it is missing.
+# org_id_by_name prints the organization's ID, or nothing when Grafana says
+# it is missing (404). Any other answer stops the script: a 401 or a 500 read
+# as "missing" would skip the organization.
 org_id_by_name() {
 	local name=$1 enc
 	enc=$(jq -rn --arg n "$name" '$n|@uri')
 	gapi GET "/api/orgs/name/$enc"
-	if [[ $GAPI_CODE == 200 ]]; then
-		jq -r '.id' <<<"$GAPI_BODY"
-	fi
+	case $GAPI_CODE in
+	200) jq -r '.id' <<<"$GAPI_BODY" ;;
+	404) ;;
+	*) die "looking up organization $name: HTTP $GAPI_CODE" ;;
+	esac
 }
 
 # --- Cluster facts -------------------------------------------------------------
@@ -240,10 +244,20 @@ rename_datasource() {
 # current_extension prints "namespace name" for each Deployment that runs the
 # current extension's image.
 current_extension() {
-	k get deployments -A -o json |
-		jq -r --arg m "$EXT_IMAGE_MATCH" '.items[]
-		  | select(any(.spec.template.spec.containers[]; .image | contains($m)))
-		  | "\(.metadata.namespace) \(.metadata.name)"'
+	local json
+	json=$(k get deployments -A -o json) || return 1
+	jq -r --arg m "$EXT_IMAGE_MATCH" '.items[]
+	  | select(any(.spec.template.spec.containers[]; .image | contains($m)))
+	  | "\(.metadata.namespace) \(.metadata.name)"' <<<"$json"
+}
+
+# current_extension_or_die prints current_extension's lines, or stops the
+# script when the Deployments can't be listed: reading that as "no current
+# extension" would run the new stack beside the old one.
+current_extension_or_die() {
+	local list
+	list=$(current_extension) || die "listing Deployments to find the current extension failed"
+	printf '%s\n' "$list"
 }
 
 # csv_of NAMESPACE DEPLOYMENT prints the ClusterServiceVersion that owns the
@@ -258,7 +272,8 @@ csv_of() {
 # records the replicas it had. OLM puts a Deployment back from its CSV, so for
 # an OLM install the CSV is changed instead.
 stop_current_extension() {
-	local found=0 ns name csv replicas idx
+	local found=0 ns name csv replicas idx list
+	list=$(current_extension_or_die)
 	while read -r ns name; do
 		[[ -n $ns ]] || continue
 		found=1
@@ -290,14 +305,15 @@ stop_current_extension() {
 				die "the current extension $ns/$name did not stop"
 		fi
 		ok "current extension $ns/$name stopped (had $replicas replicas${csv:+, CSV $csv})"
-	done < <(current_extension)
+	done <<<"$list"
 	[[ $found -eq 1 ]] || ok "no current extension found"
 }
 
 # start_current_extension puts back the replicas stop_current_extension
 # recorded and waits until the Deployment is available.
 start_current_extension() {
-	local found=0 ns name csv replicas idx
+	local found=0 ns name csv replicas idx list
+	list=$(current_extension_or_die)
 	while read -r ns name; do
 		[[ -n $ns ]] || continue
 		found=1
@@ -322,7 +338,7 @@ start_current_extension() {
 				die "the current extension $ns/$name did not become available"
 		fi
 		ok "current extension $ns/$name started ($replicas replicas)"
-	done < <(current_extension)
+	done <<<"$list"
 	[[ $found -eq 1 ]] || ok "no current extension found"
 }
 
@@ -335,10 +351,20 @@ deployment_has_no_pods() {
 
 # --- The rename record ---------------------------------------------------------
 
-# renames_read prints the recorded renames as a JSON array.
+# renames_read prints the recorded renames as a JSON array: [] only when the
+# record doesn't exist. Any other failure stops the script, since an empty
+# record read by mistake would let the record be overwritten or deleted.
 renames_read() {
-	k -n "$NS" get configmap "$RENAMES_CM" -o json 2>/dev/null |
-		jq -c '.data["renames.json"] // "[]" | fromjson' || echo '[]'
+	local json
+	if ! json=$(k -n "$NS" get configmap "$RENAMES_CM" -o json 2>"$WORK/renames.err"); then
+		if grep -q "NotFound\|not found" "$WORK/renames.err"; then
+			echo '[]'
+			return 0
+		fi
+		die "reading ConfigMap $NS/$RENAMES_CM: $(cat "$WORK/renames.err")"
+	fi
+	jq -ce '.data["renames.json"] // "[]" | fromjson' <<<"$json" ||
+		die "ConfigMap $NS/$RENAMES_CM holds no valid rename record"
 }
 
 # renames_write JSON_ARRAY stores the record (created or replaced).

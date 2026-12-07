@@ -138,6 +138,10 @@ endif
 PKGS     := $(shell go list ./... | grep -v /e2e)
 COVDATA  := $(shell go tool -n covdata 2>/dev/null)
 
+.PHONY: test-chart
+test-chart: ## Render the bootstrap chart's gotemplates as Template Operator v2 does (needs helm).
+	cd hack/grafana-config-demo/render && go test -count=1 ./...
+
 .PHONY: test
 test: manifests generate fmt vet envtest
 ifdef COVDATA

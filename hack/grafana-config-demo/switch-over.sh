@@ -107,7 +107,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
 	exit 0
 fi
 
-KINDS="grafanaorganizations.grafana.stakater.com grafanaorgdatasources.grafana.stakater.com grafanaorgdashboards.grafana.stakater.com grafanassosettings.grafana.stakater.com"
+KINDS="grafanaorganizations.grafana.stakater.com grafanaorgdatasources.grafana.stakater.com grafanaorgfolders.grafana.stakater.com grafanaorgdashboards.grafana.stakater.com grafanassosettings.grafana.stakater.com grafanaaggregatedviews.grafana.stakater.com"
 
 # all_ready succeeds when there is one GrafanaOrganization per Tenant and every
 # resource of the operator's kinds in the namespace is Ready.

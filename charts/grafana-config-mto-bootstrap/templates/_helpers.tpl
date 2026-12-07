@@ -41,6 +41,15 @@
 {{- if and (hasKey $views "deletionGracePeriod") (not (kindIs "invalid" (get $views "deletionGracePeriod"))) -}}
 {{- $_ := include "grafana-config-mto.checkGrace" (dict "name" "aggregatedViews.deletionGracePeriod" "value" (get $views "deletionGracePeriod")) -}}
 {{- end -}}
+{{- $rt := get (.Values.datasources | default dict) "readerTokens" | default dict -}}
+{{- if and (get $rt "enabled") (not (get $rt "audience")) -}}
+{{- fail "datasources.readerTokens.audience must name the audience the gateways check when readerTokens is enabled" -}}
+{{- end -}}
+{{- /* The token is sent as Authorization: a tenant header of that name would
+       be sent twice, once with the tenant and once with the token. */ -}}
+{{- if and (get $rt "enabled") (eq (get (.Values.datasources | default dict) "tenantHeader" | toString | lower) "authorization") -}}
+{{- fail "datasources.tenantHeader can't be Authorization when readerTokens is enabled: the token is sent in that header" -}}
+{{- end -}}
 {{- dict
   "grafana" (dict "name" .Values.grafana.name "namespace" $ns)
   "organizations" (dict "deletionPolicy" $policy "deletionGracePeriod" $grace)

@@ -1,0 +1,75 @@
+{{- $sa := .Values.templateOperator.serviceAccountName }}
+{{- $saNs := .Values.templateOperator.namespace }}
+# Template Operator v2 reads Tenants and the upstream data sources and
+# dashboards it copies from.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: grafana-config-mto-reader
+rules:
+  - apiGroups: ["tenantoperator.stakater.com"]
+    resources: ["tenants"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["grafana.integreatly.org"]
+    resources: ["grafanadatasources", "grafanadashboards", "grafanafolders"]
+    verbs: ["get", "list", "watch"]
+  # Orphan discovery lists every kind an instance renders across the cluster
+  # (template-operator-v2 templateinstance_controller.go). List only; writes
+  # are limited to this namespace by the Role below. ServiceAccounts are the
+  # tenants' readers (datasources.readerTokens). The rules stay when that is
+  # turned off: Template Operator keeps listing a kind an instance rendered
+  # once, and without them it could neither delete the readers nor clean up
+  # after a deleted tenant.
+  - apiGroups: ["grafana.stakater.com"]
+    resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanaorgfolders", "grafanassosettings", "grafanaaggregatedviews"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["configmaps", "serviceaccounts"]
+    verbs: ["list"]
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templateinstances"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: grafana-config-mto-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: grafana-config-mto-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $saNs }}
+---
+# What Template Operator writes, only in the Grafana's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: grafana-config-mto-writer
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: ["grafana.stakater.com"]
+    resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanaorgfolders", "grafanassosettings", "grafanaaggregatedviews"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps", "serviceaccounts"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templateinstances"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: grafana-config-mto-writer
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: grafana-config-mto-writer
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $saNs }}

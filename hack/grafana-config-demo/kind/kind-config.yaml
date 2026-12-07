@@ -1,0 +1,11 @@
+# The demo cluster. Grafana and Dex are reached from the browser on
+# localhost through NodePorts, so the demo needs no port-forward.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: grafana-demo
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.33.4
+    extraPortMappings:
+      - {containerPort: 30300, hostPort: 3000, listenAddress: 127.0.0.1}   # Grafana
+      - {containerPort: 30556, hostPort: 5556, listenAddress: 127.0.0.1}   # Dex

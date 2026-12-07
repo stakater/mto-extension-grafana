@@ -1,0 +1,9 @@
+apiVersion: v2
+name: grafana-config-mto-bootstrap
+description: >-
+  Gives every Multi-Tenant Operator Tenant its own Grafana organization, sign-in
+  mapping, data sources and shared dashboards, through Template Operator v2 and
+  grafana-config-operator. Installed once, into the Grafana's namespace.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

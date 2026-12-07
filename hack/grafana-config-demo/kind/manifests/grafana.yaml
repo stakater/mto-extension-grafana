@@ -1,0 +1,254 @@
+# The upstream Grafana, one Loki data source and one dashboard, as a platform
+# team declares them for grafana-operator. The bootstrap chart copies the data
+# source into each tenant's organization (with the tenant's path and header)
+# and the dashboard into every tenant organization.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: Grafana
+metadata:
+  name: grafana
+  namespace: observability
+  labels: {dashboards: grafana}
+spec:
+  version: "13.2.7"
+  config:
+    server: {root_url: "http://localhost:3000"}
+    log: {mode: console}
+    users: {default_theme: light}
+    # Grafana 13 updates its bundled plugins from grafana.com at every start.
+    # The update stops the old plugin and then can't replace it (read-only
+    # plugin directory), so Tempo vanished after a restart (2026-12-04). The
+    # demo keeps the plugins its image ships.
+    plugins: {preinstall_disabled: "true"}
+  service:
+    spec:
+      type: NodePort
+      ports:
+        - {name: grafana, port: 3000, targetPort: grafana-http, protocol: TCP, nodePort: 30300}
+  # A volume: grafana-operator restarts the Grafana pod each time it restarts
+  # itself, and without one every organization and setting would be lost.
+  persistentVolumeClaim:
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources: {requests: {storage: 1Gi}}
+  deployment:
+    spec:
+      strategy: {type: Recreate}
+      template:
+        spec:
+          volumes:
+            - name: grafana-data
+              persistentVolumeClaim: {claimName: grafana-pvc}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: loki
+  namespace: observability
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  datasource:
+    uid: loki
+    name: Loki
+    type: loki
+    access: proxy
+    isDefault: true
+    # The tenant replaces "application" in each tenant's copy.
+    url: http://loki-gateway.observability.svc/api/logs/v1/application/
+    jsonData: {httpHeaderName1: X-Scope-OrgID, timeout: 60}
+---
+# A folder platform teams define upstream: the shared Shop dashboards go into
+# it in every tenant organization, as the current extension copies folders.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaFolder
+metadata:
+  name: shop
+  namespace: observability
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  title: Shop
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: shop-logs
+  namespace: observability
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  folderRef: shop
+  allowCrossNamespaceImport: true
+  json: |
+    {
+      "uid": "shop-logs",
+      "title": "Shop logs",
+      "tags": ["logs"],
+      "time": {"from": "now-15m", "to": "now"},
+      "refresh": "10s",
+      "panels": [
+        {
+          "type": "timeseries", "title": "Log lines per level",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                       "expr": "sum by (tenant, level) (count_over_time({app=~\".+\"}[1m]))",
+                       "legendFormat": "{{tenant}} {{level}}"}]
+        },
+        {
+          "type": "logs", "title": "Logs",
+          "gridPos": {"x": 0, "y": 8, "w": 24, "h": 14},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                       "expr": "{app=~\".+\"}"}]
+        }
+      ]
+    }
+---
+# Tempo: each tenant's copy sends its own X-Scope-OrgID; the URL stays as is.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: tempo
+  namespace: observability
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  datasource:
+    uid: tempo
+    name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo.observability.svc:3200
+    jsonData: {httpHeaderName1: X-Scope-OrgID}
+---
+# Shared: every tenant organization gets it.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: traces
+  namespace: observability
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  folderRef: shop
+  allowCrossNamespaceImport: true
+  json: |
+    {
+      "uid": "traces",
+      "title": "Traces",
+      "tags": ["traces"],
+      "time": {"from": "now-15m", "to": "now"},
+      "refresh": "10s",
+      "panels": [
+        {
+          "type": "table", "title": "Recent traces",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 16},
+          "datasource": {"type": "tempo", "uid": "tempo"},
+          "targets": [{"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"},
+                       "queryType": "traceql", "query": "{}", "limit": 20, "tableType": "traces"}]
+        }
+      ]
+    }
+---
+# View-only (aggregatedViews.gitOpsViewDashboards): in no tenant organization,
+# only in the views of team-a's and team-b's members. Each reader's copy
+# searches their own traces: eli's the union Tempo (team-a and team-b), bob's
+# team-b's Tempo.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: platform-overview
+  namespace: observability
+  annotations:
+    mto.grafana/aggregate-view: "true"
+    mto.grafana/aggregate-view-folder: Platform Dashboards
+    mto.grafana/tenant: team-a,team-b
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  json: |
+    {
+      "uid": "platform-overview",
+      "title": "Platform overview",
+      "tags": ["platform"],
+      "time": {"from": "now-15m", "to": "now"},
+      "refresh": "30s",
+      "panels": [
+        {
+          "type": "table", "title": "Traces of every service you may read",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 16},
+          "datasource": {"type": "tempo", "uid": "tempo"},
+          "targets": [{"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"},
+                       "queryType": "traceql", "query": "{}", "limit": 20, "tableType": "traces"}]
+        }
+      ]
+    }
+---
+# Only for team-a: the allow-list annotation names the tenants that get it.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: payments
+  namespace: observability
+  annotations: {mto.grafana/tenant: team-a}
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  json: |
+    {
+      "uid": "payments",
+      "title": "Payments",
+      "tags": ["team-a"],
+      "time": {"from": "now-15m", "to": "now"},
+      "refresh": "10s",
+      "panels": [
+        {
+          "type": "timeseries", "title": "Payments per minute, by level",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                       "expr": "sum by (level) (count_over_time({app=\"payments\"}[1m]))", "legendFormat": "{{level}}"}]
+        },
+        {
+          "type": "logs", "title": "Warnings and errors",
+          "gridPos": {"x": 0, "y": 8, "w": 24, "h": 12},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                       "expr": "{app=\"payments\", level=~\"warn|error\"}"}]
+        }
+      ]
+    }
+---
+# Only for team-b.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: shipping
+  namespace: observability
+  annotations: {mto.grafana/tenant: team-b}
+spec:
+  instanceSelector: {matchLabels: {dashboards: grafana}}
+  allowCrossNamespaceImport: true
+  json: |
+    {
+      "uid": "shipping",
+      "title": "Shipping",
+      "tags": ["team-b"],
+      "time": {"from": "now-15m", "to": "now"},
+      "refresh": "10s",
+      "panels": [
+        {
+          "type": "timeseries", "title": "Parcels per minute, by level",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                       "expr": "sum by (level) (count_over_time({app=\"shipping\"}[1m]))", "legendFormat": "{{level}}"}]
+        },
+        {
+          "type": "logs", "title": "Warnings and errors",
+          "gridPos": {"x": 0, "y": 8, "w": 24, "h": 12},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                       "expr": "{app=\"shipping\", level=~\"warn|error\"}"}]
+        }
+      ]
+    }

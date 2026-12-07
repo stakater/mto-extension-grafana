@@ -1,0 +1,29 @@
+# Per-tenant Template: the tenant's organization and data sources. The parent
+# emits one child TemplateInstance per Tenant that references it.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: grafana-config-mto-tenant
+  namespace: {{ .Release.Namespace }}
+  # helm uninstall leaves this in place: deleting it would make Template
+  # Operator delete every tenant's resources, and every organization would
+  # be purged after the grace. Delete it by hand to remove everything.
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - {{ .Release.Namespace }}
+  {{- include "grafana-config-mto.sync" . | nindent 2 }}
+  parameters:
+    - name: tenant
+      required: true
+    - name: datasources
+      type: array
+    - name: config
+      type: object
+      value: {{ include "grafana-config-mto.config" . }}
+  gotemplate: |
+{{ .Files.Get "files/tenant.tpl" | indent 4 }}

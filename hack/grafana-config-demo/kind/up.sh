@@ -12,6 +12,17 @@
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 KIND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# wait_crd NAME waits until the CRD is Established. `kubectl wait` fails at
+# once while a new CRD has no status yet, so it is polled instead.
+wait_crd() {
+	local i
+	for i in $(seq 60); do
+		[[ $(k get crd "$1" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null) == True ]] && return 0
+		sleep 1
+	done
+	die "CRD $1 is not Established after 60 s"
+}
+
 REPO_ROOT="$(cd "$KIND_DIR/../../.." && pwd)"
 CLUSTER=grafana-demo
 OPERATOR_REPO="$REPO_ROOT/../grafana-config-operator"
@@ -99,6 +110,21 @@ fi
 load_image "$TOV2_IMAGE"
 ok "$TOV2_IMAGE (Template Operator $(git -C "$TOV2_REPO" rev-parse --short "$TOV2_REF"))"
 
+# The demo's other images are pulled into local Docker once and loaded from
+# there, so a new cluster downloads nothing: Grafana alone is 450 MB, and a
+# slow network made Grafana miss its start time (rehearsal, 2026-11-30). With
+# them in local Docker the demo also starts without a network. Keep the list
+# in step with manifests/ (and Grafana's version in manifests/grafana.yaml).
+for image in docker.io/grafana/grafana:13.2.7 docker.io/grafana/loki:3.4.2 docker.io/grafana/tempo:2.7.2 \
+	docker.io/library/nginx:1.27-alpine docker.io/curlimages/curl:8.11.1 docker.io/dexidp/dex:v2.46.1; do
+	if ! docker image inspect "$image" >/dev/null 2>&1; then
+		info "pulling $image (once)"
+		docker pull -q "$image" >/dev/null || die "cannot pull $image"
+	fi
+	load_image "$image"
+done
+ok "Grafana, Loki, Tempo, nginx, curl and Dex images"
+
 # --- Operators ------------------------------------------------------------------------------
 
 available() {
@@ -107,7 +133,7 @@ available() {
 
 step "grafana-operator v5.26.0"
 k apply --server-side --force-conflicts -f "$GRAFANA_OPERATOR_URL" >/dev/null
-k wait --for=condition=Established crd/grafanas.grafana.integreatly.org --timeout=60s >/dev/null
+wait_crd grafanas.grafana.integreatly.org
 gop=$(k get deployments -A -o json | jq -r '.items[] | select(.metadata.name | test("grafana-operator")) | "\(.metadata.namespace) \(.metadata.name)"' | head -1)
 read -r gop_ns gop_name <<<"$gop"
 wait_until "grafana-operator to be available" available "$gop_ns" "$gop_name" || die "grafana-operator is not available"
@@ -115,7 +141,7 @@ ok "$gop_ns/$gop_name"
 
 step "Tenant CRD"
 k apply --server-side -f "$REPO_ROOT/hack/e2e/tenant-crd.yaml" >/dev/null
-k wait --for=condition=Established crd/tenants.tenantoperator.stakater.com --timeout=60s >/dev/null
+wait_crd tenants.tenantoperator.stakater.com
 ok "tenants.tenantoperator.stakater.com"
 
 step "Template Operator v2"
@@ -139,9 +165,11 @@ wait_until "Template Operator to be available" available template-operator-v2-sy
 ok "template-operator-v2-system/template-operator-v2-controller-manager"
 
 step "grafana-config-operator"
+# Aggregated views are opt-in in the operator; the demo shows them.
 k kustomize "$OPERATOR_REPO/config/default" |
 	yq "(select(.kind == \"Deployment\") | .spec.template.spec.containers[0].image) = \"$OPERATOR_IMAGE\" |
-	    (select(.kind == \"Deployment\") | .spec.template.spec.containers[0].imagePullPolicy) = \"IfNotPresent\"" |
+	    (select(.kind == \"Deployment\") | .spec.template.spec.containers[0].imagePullPolicy) = \"IfNotPresent\" |
+	    (select(.kind == \"Deployment\") | .spec.template.spec.containers[0].args) += [\"--enable-aggregated-views\"]" |
 	k apply --server-side --force-conflicts -f - >/dev/null
 wait_until "grafana-config-operator to be available" available grafana-config-operator-system grafana-config-operator-controller-manager ||
 	die "grafana-config-operator is not available"
@@ -231,14 +259,18 @@ ready() {
 	k -n "$NS" get "$1" -o json | jq -e --argjson n "$2" '(.items | length) >= $n and ([.items[]
 		| (.status.conditions // [] | map(select(.type == "Ready"))[0].status) == "True"] | all)' >/dev/null
 }
+# The demo renders 2 folders ("Shop" and "Default"), 5 dashboards (one of
+# them view-only) and 1 aggregated view.
 everything_ready() {
 	ready grafanaorganizations.grafana.stakater.com 2 &&
 		ready grafanaorgdatasources.grafana.stakater.com 4 &&
-		ready grafanaorgdashboards.grafana.stakater.com 4 &&
-		ready grafanassosettings.grafana.stakater.com 1
+		ready grafanaorgfolders.grafana.stakater.com 2 &&
+		ready grafanaorgdashboards.grafana.stakater.com 5 &&
+		ready grafanassosettings.grafana.stakater.com 1 &&
+		ready grafanaaggregatedviews.grafana.stakater.com 1
 }
-wait_until "organizations, data sources, dashboard and sign-in to be Ready" everything_ready ||
-	die "not Ready; see: kubectl --context $CTX -n $NS get grafanaorganizations,grafanaorgdatasources,grafanaorgdashboards,grafanassosettings"
+wait_until "organizations, data sources, folders, dashboards, sign-in and views to be Ready" everything_ready ||
+	die "not Ready; see: kubectl --context $CTX -n $NS get grafanaorganizations,grafanaorgdatasources,grafanaorgfolders,grafanaorgdashboards,grafanassosettings,grafanaaggregatedviews"
 k -n "$NS" get grafanaorganizations.grafana.stakater.com | sed 's/^/   /'
 
 # data_flows: team-a's logs and traces are queryable, so the dashboards show

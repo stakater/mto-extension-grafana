@@ -47,11 +47,14 @@ service_of() {
 	team-c) echo billing ;;
 	esac
 }
+# Each dashboard as "Title [Folder]": the shared ones in the upstream "Shop"
+# folder, the tenant-only ones in "Default", as the current extension places
+# them.
 dashboards_of() {
 	case $1 in
-	team-a) echo "Payments, Shop logs, Traces" ;;
-	team-b) echo "Shipping, Shop logs, Traces" ;;
-	*) echo "Shop logs, Traces" ;;
+	team-a) echo "Payments [Default], Shop logs [Shop], Traces [Shop]" ;;
+	team-b) echo "Shipping [Default], Shop logs [Shop], Traces [Shop]" ;;
+	*) echo "Shop logs [Shop], Traces [Shop]" ;;
 	esac
 }
 
@@ -73,7 +76,8 @@ services_seen() {
 # dashboards_seen EMAIL prints the managed dashboards (tag mto-grafana-managed)
 # in the user's current organization; dashboards made by hand are left out.
 dashboards_seen() {
-	as "$1" GET "/api/search?type=dash-db&tag=mto-grafana-managed" | jq -r '[.[].title] | sort | join(", ")'
+	as "$1" GET "/api/search?type=dash-db&tag=mto-grafana-managed" |
+		jq -r '[.[] | "\(.title) [\(.folderTitle // "General")]"] | sort | join(", ")'
 }
 
 # check_org EMAIL ORG_ID NAME switches the user to the organization and checks
@@ -94,6 +98,79 @@ check_org() {
 	ORG_LINE="$name: logs [$logs], traces [$traces], dashboards [$boards]"
 }
 
+# The aggregated view each person should get: data sources, the services the
+# union Tempo data source finds, how many dashboards, and the data source the
+# view-only "Platform overview" reads (team-a and team-b only).
+view_of() {
+	case $1 in
+	eli@demo.local) echo "Loki (team-a), Loki (team-b), Tempo (all tenants), Tempo (team-a), Tempo (team-b)|payments,shipping|7|Tempo (all tenants)" ;;
+	bob@demo.local) echo "Loki (team-b), Tempo (team-b)||4|Tempo (team-b)" ;;
+	carol@demo.local) echo "Loki (team-c), Tempo (team-c)||2|" ;;
+	esac
+}
+
+# check_view EMAIL ORG_ID NAME switches the user to their aggregated view and
+# checks its data sources, cross-tenant traces and dashboards; it sets
+# ORG_LINE.
+check_view() {
+	local email=$1 id=$2 name=$3 want start=$SECONDS
+	want=$(view_of "$email")
+	# On a new cluster the first pass adds the person before it fills the
+	# view: wait for the content as for the membership.
+	view_content "$email" "$id"
+	while [[ $VIEW != "$want" ]] && ((SECONDS - start < 60)); do
+		sleep 3
+		view_content "$email" "$id"
+	done
+	[[ $VIEW == "$want" ]] || blocker "$email's view: $VIEW_LINE; expected $want"
+	ORG_LINE="view: $VIEW_LINE"
+}
+
+# view_content EMAIL ORG_ID reads the person's view: data sources, the
+# services the union Tempo data source finds, how many dashboards, and the
+# data source the view-only dashboard reads. It sets VIEW
+# ("ds|traces|count|platform") and VIEW_LINE.
+view_content() {
+	local email=$1 id=$2 list ds union traces="" boards now platform="" puid ref
+	as "$email" POST "/api/user/using/$id" >/dev/null
+	list=$(as "$email" GET /api/datasources)
+	ds=$(jq -r '[.[].name] | sort | join(", ")' <<<"$list" 2>/dev/null)
+	union=$(jq -r '.[] | select(.name | endswith("(all tenants)")) | .uid' <<<"$list" 2>/dev/null)
+	if [[ -n $union ]]; then
+		# The last minute only: with a small limit one tenant's traces fill the
+		# whole result.
+		now=$(date +%s)
+		traces=$(as "$email" GET "/api/datasources/proxy/uid/$union/api/search?limit=1000&start=$((now - 60))&end=$now" |
+			jq -r '[.traces[]?.rootServiceName] | unique | join(",")')
+	fi
+	boards=$(as "$email" GET "/api/search?type=dash-db" | jq -r 'length')
+	# The view-only copy carries the tag mto-gitops-view; its panel names a
+	# data source of this view by UID.
+	puid=$(as "$email" GET "/api/search?type=dash-db&tag=mto-gitops-view" | jq -r '.[0].uid // empty')
+	if [[ -n $puid ]]; then
+		ref=$(as "$email" GET "/api/dashboards/uid/$puid" | jq -r '.dashboard.panels[0].datasource.uid // empty')
+		platform=$(jq -r --arg u "$ref" '.[] | select(.uid == $u) | .name' <<<"$list" 2>/dev/null)
+		platform=${platform:-"unknown data source $ref"}
+	fi
+	VIEW="$ds|$traces|$boards|$platform"
+	VIEW_LINE="data sources [$ds], union traces [${traces:-none}], $boards dashboards, Platform overview reads [${platform:-none}]"
+}
+
+# orgs_of EMAIL prints the person's organizations with a role, "name:Role ..."
+# sorted.
+orgs_of() {
+	local body
+	body=$(as "$1" GET /api/user/orgs)
+	# Grafana can answer 401 "token needs to be rotated" for a session it means
+	# to renew; the UI then rotates it. A new sign-in would sync the person's
+	# organizations again, so rotate as the UI does.
+	if ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$body"; then
+		as "$1" POST /api/user/auth-tokens/rotate >/dev/null
+		body=$(as "$1" GET /api/user/orgs)
+	fi
+	jq -r '[.[] | select(.role != "None") | "\(.name):\(.role)"] | sort | join(" ")' <<<"$body"
+}
+
 # check EMAIL WANT_ORGS WANT_ADMIN: WANT_ORGS is "name:Role ..." (sorted).
 check() {
 	local email=$1 want=$2 want_admin=$3 got admin org_line lines=()
@@ -102,16 +179,35 @@ check() {
 		return
 	fi
 	admin=$(as "$email" GET /api/user | jq -r .isGrafanaAdmin)
-	got=$(as "$email" GET /api/user/orgs | jq -r '[.[] | select(.role != "None") | "\(.name):\(.role)"] | sort | join(" ")')
+	got=$(orgs_of "$email")
+	# A sign-in syncs the person's organizations to the sign-in mapping, which
+	# can't name per-person views: the view membership goes, and the operator
+	# adds it back at its next poll (10 s), as the current extension does.
+	local back=""
+	if [[ $want == *"Aggregate View — "* && $got != *"Aggregate View — "* ]]; then
+		local start=$SECONDS
+		# 60 s: one poll is 10 s, but just after the operator restarts (up.sh
+		# restarts it on a new image) the new pod waits up to about 30 s for
+		# the leader lease, as the current extension's does.
+		while [[ $got != *"Aggregate View — "* ]] && ((SECONDS - start < 60)); do
+			sleep 2
+			got=$(orgs_of "$email")
+		done
+		back=" (view membership back $((SECONDS - start)) s after sign-in)"
+	fi
 	if [[ $got == "$want" && $admin == "$want_admin" ]]; then
-		ok "$email → ${got:-no organization}$([[ $admin == true ]] && echo '; server admin')"
+		ok "$email → ${got:-no organization}$([[ $admin == true ]] && echo '; server admin')$back"
 	else
 		blocker "$email → '${got}' (server admin: $admin); expected '${want}' (server admin: $want_admin)"
 	fi
 	# Tenant organizations only: "Main Org." reads no tenant's data.
 	while read -r id name; do
 		[[ -n $id ]] || continue
-		check_org "$email" "$id" "$name"
+		if [[ $name == "Aggregate View — "* ]]; then
+			check_view "$email" "$id" "$name"
+		else
+			check_org "$email" "$id" "$name"
+		fi
 		lines+=("$ORG_LINE")
 	done < <(as "$email" GET /api/user/orgs | jq -r '.[] | select(.role != "None" and .orgId != 1) | "\(.orgId) \(.name)"')
 	for org_line in ${lines[@]+"${lines[@]}"}; do
@@ -120,15 +216,57 @@ check() {
 }
 
 step "Sign in as each user"
-check eli@demo.local "team-a:Editor team-b:Viewer" false
-check bob@demo.local "team-b:Admin" false
+# Everyone with a tenant also has their aggregated view, as Viewer.
+check eli@demo.local "Aggregate View — eli@demo.local:Viewer team-a:Editor team-b:Viewer" false
+check bob@demo.local "Aggregate View — bob@demo.local:Viewer team-b:Admin" false
 if kubectl --context "$CTX" get tenants.tenantoperator.stakater.com team-c >/dev/null 2>&1; then
-	check carol@demo.local "team-c:Viewer" false
+	check carol@demo.local "Aggregate View — carol@demo.local:Viewer team-c:Viewer" false
 else
 	check carol@demo.local "" false
 fi
 # Grafana makes a server admin Admin of the main organization.
 check olga@demo.local "Main Org.:Admin" true
+
+step "Folders in each tenant organization (as the admin)"
+# Today's extension gives every folder it fills Viewer View and Editor Edit,
+# and the "Default" folder the UID org-<id>-default.
+secret_json=$(kubectl --context "$CTX" -n observability get secret grafana-admin-credentials -o json)
+GF_USER=$(jq -r '.data.GF_SECURITY_ADMIN_USER' <<<"$secret_json" | base64 --decode)
+GF_PASS=$(jq -r '.data.GF_SECURITY_ADMIN_PASSWORD' <<<"$secret_json" | base64 --decode)
+secret_json=""
+GF_URL=$G
+tenant_orgs=""
+gapi GET /api/orgs
+if [[ $GAPI_CODE != 200 ]]; then
+	blocker "listing organizations as the admin: HTTP $GAPI_CODE"
+else
+	tenant_orgs=$(jq -r '.[] | select(.name | test("^team-")) | "\(.id) \(.name)"' <<<"$GAPI_BODY")
+	[[ -n $tenant_orgs ]] || blocker "no tenant organization (team-*) in Grafana"
+fi
+while read -r id name; do
+	[[ -n $id ]] || continue
+	gapi GET /api/folders "$id"
+	if [[ $GAPI_CODE != 200 ]]; then
+		blocker "$name: listing folders: HTTP $GAPI_CODE"
+		continue
+	fi
+	folders_json=$GAPI_BODY
+	folders=$(jq -r '[.[] | "\(.title)=\(.uid)"] | sort | join(" ")' <<<"$folders_json")
+	want="Default=org-$id-default"
+	[[ $name == team-c ]] && want=""
+	for f in $folders; do
+		title=${f%%=*} uid=${f#*=}
+		gapi GET "/api/folders/$uid/permissions" "$id"
+		perms=$(jq -r '[.[] | select(.inherited | not) | "\(.role // ("user" + (.userId | tostring))):\(.permission)"] | sort | join(",")' <<<"$GAPI_BODY")
+		[[ $perms == "Editor:2,Viewer:1" ]] || blocker "$name: folder $title has permissions [$perms], expected [Editor:2,Viewer:1]"
+	done
+	# jq, not grep -v: grep fails when Shop is the only folder (team-c),
+	# which stops the script under set -e.
+	got=$(jq -r '[.[] | select(.title != "Shop") | "\(.title)=\(.uid)"] | sort | join(" ")' <<<"$folders_json")
+	[[ $got == "$want" ]] || blocker "$name: folders other than Shop [$got], expected [$want]"
+	[[ $folders == *"Shop="* ]] || blocker "$name: no Shop folder"
+	ok "$name: folders $folders"
+done <<<"$tenant_orgs"
 
 printf '\n%d problem(s)\n' "$BLOCKERS"
 [[ $BLOCKERS -eq 0 ]]

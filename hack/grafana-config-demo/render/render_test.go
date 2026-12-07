@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,7 +183,9 @@ func TestParentToleratesObjectsWithMissingFields(t *testing.T) {
 }
 
 func TestParentPutsDashboardsInFoldersAsToday(t *testing.T) {
-	cfg := helmConfig(t)
+	t.Parallel()
+	// The kind values turn gitOpsViewDashboards on; this test needs it off.
+	cfg := withViews(t, func(av map[string]any) { av["gitOpsViewDashboards"] = false })
 	dash := func(name string, ann map[string]any, extra map[string]any) map[string]any {
 		spec := map[string]any{"allowCrossNamespaceImport": true}
 		for k, v := range extra {
@@ -242,10 +245,13 @@ func TestParentPutsDashboardsInFoldersAsToday(t *testing.T) {
 		t.Fatalf("permissions %v, want Viewer View and Editor Edit", perms)
 	}
 	dashes := ofKind(docs, "GrafanaOrgDashboard")
+	// With gitOpsViewDashboards off, an annotated dashboard is placed like
+	// any other, as today (P42).
 	want := map[string]string{"shop-logs": "folder-shop", "traces": "folder-shop", "payments": "default-folder",
-		"shipping": "default-folder", "ops": uidFolder, "broken": "default-folder", "named-default": "folder-default"}
+		"shipping": "default-folder", "ops": uidFolder, "broken": "default-folder", "named-default": "folder-default",
+		"view-only": "folder-shop"}
 	if len(dashes) != len(want) {
-		t.Fatalf("dashboards %v: view-only and other-namespace ones must be left out", sortedKeys(dashes))
+		t.Fatalf("dashboards %v: other-namespace ones must be left out", sortedKeys(dashes))
 	}
 	for name, folder := range want {
 		if got := dig(dashes[name], "spec", "folderRef", "name"); got != folder {
@@ -261,6 +267,42 @@ func TestParentChildNamesCantClashWithTheParent(t *testing.T) {
 			t.Fatal("a tenant named parent must not get the parent instance's name")
 		}
 	}
+}
+
+// Template Operator copies the child instance's name into a label on every
+// object it makes; a name over 63 characters fails every apply.
+func TestParentChildNamesFitALabelValue(t *testing.T) {
+	long63 := "edge-" + strings.Repeat("a", 58)
+	long63b := "edge-" + strings.Repeat("a", 57) + "b"
+	tests := []struct {
+		name   string
+		tenant string
+		want   string // "" when only the length and the uniqueness matter
+	}{
+		{name: "short_name_is_kept", tenant: "team-a", want: "grafana-config-mto-tenant-team-a"},
+		{name: "a_name_of_exactly_63_is_kept", tenant: strings.Repeat("a", 37),
+			want: "grafana-config-mto-tenant-" + strings.Repeat("a", 37)},
+		{name: "a_38_character_tenant_is_shortened", tenant: strings.Repeat("a", 38)},
+		{name: "a_63_character_tenant_is_shortened", tenant: long63},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := render(t, "parent.tpl", map[string]any{"config": helmConfig(t), "tenants": tenants(tc.tenant), "dashboards": []any{}})
+			names := sortedKeys(ofKind(docs, "TemplateInstance"))
+			if len(names) != 1 {
+				t.Fatalf("child instances %v, want one", names)
+			}
+			if got := names[0]; len(got) > 63 || (tc.want != "" && got != tc.want) {
+				t.Fatalf("child instance %q (%d characters), want %q and at most 63", got, len(got), tc.want)
+			}
+		})
+	}
+	t.Run("two_long_names_with_the_same_start_differ", func(t *testing.T) {
+		docs := render(t, "parent.tpl", map[string]any{"config": helmConfig(t), "tenants": tenants(long63, long63b), "dashboards": []any{}})
+		if names := sortedKeys(ofKind(docs, "TemplateInstance")); len(names) != 2 || names[0] == names[1] {
+			t.Fatalf("child instances %v, want two different names", names)
+		}
+	})
 }
 
 func TestParentPassesAnUnknownOnDuplicateToTheCRD(t *testing.T) {
@@ -328,5 +370,138 @@ func TestTenantDatasourceNamesDontClash(t *testing.T) {
 	a, b := nameIn("tempo-eu", "dev"), nameIn("tempo", "eu-dev")
 	if a == b {
 		t.Fatalf("tempo-eu in dev and tempo in eu-dev both render %s", a)
+	}
+}
+
+// helmTemplate renders the chart with the chart's own values plus sets.
+func helmTemplate(sets ...string) (string, error) {
+	args := []string{"template", "grafana-config-mto", chartDir, "--namespace", "observability"}
+	for _, s := range sets {
+		args = append(args, "--set", s)
+	}
+	out, err := exec.Command("helm", args...).CombinedOutput()
+	return string(out), err
+}
+
+func TestTenantOrganizationCarriesTheDeletionPolicyAndGrace(t *testing.T) {
+	org := func(cfg map[string]any) map[string]any {
+		t.Helper()
+		docs := render(t, "tenant.tpl", map[string]any{"config": cfg, "tenant": "team-a", "datasources": []any{}})
+		orgs := ofKind(docs, "GrafanaOrganization")
+		if len(orgs) != 1 {
+			t.Fatalf("want one organization, got %v", sortedKeys(orgs))
+		}
+		return orgs["team-a"]
+	}
+	kind := org(helmConfig(t))
+	if dig(kind, "spec", "deletionPolicy") != "Delete" || dig(kind, "spec", "deletionGracePeriod") != "1m" {
+		t.Fatalf("kind demo: got %v and %v, want Delete and 1m", dig(kind, "spec", "deletionPolicy"), dig(kind, "spec", "deletionGracePeriod"))
+	}
+	cfg := helmConfig(t)
+	delete(cfg, "organizations")
+	bare := org(cfg)
+	if dig(bare, "spec", "deletionPolicy") != "Retain" || dig(bare, "spec", "deletionGracePeriod") != "5m" {
+		t.Fatalf("without the setting: got %v and %v, want the fail-safe Retain and 5m",
+			dig(bare, "spec", "deletionPolicy"), dig(bare, "spec", "deletionGracePeriod"))
+	}
+}
+
+func TestChartDeletionValues(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		sets []string
+		want string
+		// wantErr is a message of the chart's own templates.
+		wantErr string
+		// wantSchemaErr is the value that values.schema.json must refuse. Helm
+		// words a schema error differently from version to version, so only
+		// the refusal and the value's name are checked.
+		wantSchemaErr string
+	}{
+		{name: "defaults", want: `"organizations":{"deletionGracePeriod":"5m","deletionPolicy":"Delete"}`},
+		{name: "retain", sets: []string{"organizations.deletionPolicy=Retain"},
+			want: `"organizations":{"deletionGracePeriod":"5m","deletionPolicy":"Retain"}`},
+		{name: "mixed_units", sets: []string{"organizations.deletionGracePeriod=1h30m"},
+			want: `"organizations":{"deletionGracePeriod":"1h30m","deletionPolicy":"Delete"}`},
+		{name: "policy_case_matters", sets: []string{"organizations.deletionPolicy=delete"},
+			wantSchemaErr: "deletionPolicy"},
+		{name: "words_are_no_duration", sets: []string{"organizations.deletionGracePeriod=5 minutes"},
+			wantSchemaErr: "deletionGracePeriod"},
+		{name: "negative", sets: []string{"organizations.deletionGracePeriod=-1s"},
+			wantSchemaErr: "deletionGracePeriod"},
+		{name: "the_crd_maximum", sets: []string{"organizations.deletionGracePeriod=720h"},
+			want: `"organizations":{"deletionGracePeriod":"720h","deletionPolicy":"Delete"}`},
+		{name: "over_the_crd_maximum", sets: []string{"organizations.deletionGracePeriod=800h"},
+			wantErr: "must be at most 720h"},
+		{name: "over_the_maximum_in_minutes", sets: []string{"organizations.deletionGracePeriod=43201m"},
+			wantErr: "must be at most 720h"},
+		{name: "empty_policy_is_no_delete", sets: []string{"organizations.deletionPolicy="},
+			wantSchemaErr: "deletionPolicy"},
+		{name: "misspelled_key", sets: []string{"organizations.deletionpolicy=Retain"},
+			wantSchemaErr: "deletionpolicy"},
+		{name: "null_organizations", sets: []string{"organizations=null"},
+			wantErr: "organizations must set deletionPolicy"},
+		{name: "uk_spelling", sets: []string{"organisations.deletionPolicy=Retain"},
+			wantErr: "not organisations"},
+		{name: "a_number_is_no_duration", sets: []string{"organizations.deletionGracePeriod=0"},
+			wantSchemaErr: "deletionGracePeriod"},
+		// The view's grace has the same CRD limit (0s to 720h).
+		{name: "view_grace_default", want: `"aggregatedViews":{"deletionGracePeriod":"5m"`},
+		{name: "view_grace_the_crd_maximum", sets: []string{"aggregatedViews.deletionGracePeriod=720h"},
+			want: `"aggregatedViews":{"deletionGracePeriod":"720h"`},
+		{name: "view_grace_over_the_crd_maximum", sets: []string{"aggregatedViews.deletionGracePeriod=721h"},
+			wantErr: "aggregatedViews.deletionGracePeriod must be at most 720h"},
+		{name: "view_grace_words_are_no_duration", sets: []string{"aggregatedViews.deletionGracePeriod=5 minutes"},
+			wantSchemaErr: "deletionGracePeriod"},
+		{name: "misspelled_view_option", sets: []string{"aggregatedViews.gitopsViewDashboards=true"},
+			wantSchemaErr: "gitopsViewDashboards"},
+		{name: "misspelled_union_option", sets: []string{"aggregatedViews.unionTraceDatasource.enable=true"},
+			wantSchemaErr: "enable"},
+		{name: "union_trace_datasource_is_known", sets: []string{"aggregatedViews.unionTraceDatasource.enabled=true"},
+			want: `"unionTraceDatasource":{"enabled":true}`},
+		{name: "view_grace_null_keeps_the_default", sets: []string{"aggregatedViews.deletionGracePeriod=null"},
+			want: `"aggregatedViews":{"enabled"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := helmTemplate(tc.sets...)
+			if tc.wantSchemaErr != "" {
+				const refused = "values don't meet the specifications of the schema"
+				if err == nil || !strings.Contains(out, refused) || !strings.Contains(out, tc.wantSchemaErr) {
+					t.Fatalf("want the schema to refuse %q, got %v:\n%s", tc.wantSchemaErr, err, out)
+				}
+				return
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(out, tc.wantErr) {
+					t.Fatalf("want %q, got %v:\n%s", tc.wantErr, err, out)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %s in the output (%v)", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestHelmUninstallKeepsWhatWouldDeleteEveryOrganization(t *testing.T) {
+	out, err := helmTemplate()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	kept := map[string]bool{}
+	for _, d := range splitDocs(t, out) {
+		if dig(d, "metadata", "annotations", "helm.sh/resource-policy") == "keep" {
+			kept[fmt.Sprint(d["kind"], "/", dig(d, "metadata", "name"))] = true
+		}
+	}
+	for _, want := range []string{"Template/grafana-config-mto-tenant", "Template/grafana-config-mto-parent",
+		"TemplateInstance/grafana-config-mto-parent"} {
+		if !kept[want] {
+			t.Fatalf("%s has no helm.sh/resource-policy: keep (kept: %v)", want, kept)
+		}
 	}
 }

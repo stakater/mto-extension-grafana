@@ -15,12 +15,16 @@ rules:
     verbs: ["get", "list", "watch"]
   # Orphan discovery lists every kind an instance renders across the cluster
   # (template-operator-v2 templateinstance_controller.go). List only; writes
-  # are limited to this namespace by the Role below.
+  # are limited to this namespace by the Role below. ServiceAccounts are the
+  # tenants' readers (datasources.readerTokens). The rules stay when that is
+  # turned off: Template Operator keeps listing a kind an instance rendered
+  # once, and without them it could neither delete the readers nor clean up
+  # after a deleted tenant.
   - apiGroups: ["grafana.stakater.com"]
     resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanaorgfolders", "grafanassosettings", "grafanaaggregatedviews"]
     verbs: ["list"]
   - apiGroups: [""]
-    resources: ["configmaps"]
+    resources: ["configmaps", "serviceaccounts"]
     verbs: ["list"]
   - apiGroups: ["templates.v2.stakater.com"]
     resources: ["templateinstances"]
@@ -50,7 +54,7 @@ rules:
     resources: ["grafanaorganizations", "grafanaorgdatasources", "grafanaorgdashboards", "grafanaorgfolders", "grafanassosettings", "grafanaaggregatedviews"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
-    resources: ["configmaps"]
+    resources: ["configmaps", "serviceaccounts"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["templates.v2.stakater.com"]
     resources: ["templateinstances"]

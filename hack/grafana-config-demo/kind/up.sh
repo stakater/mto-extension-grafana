@@ -259,12 +259,13 @@ ready() {
 	k -n "$NS" get "$1" -o json | jq -e --argjson n "$2" '(.items | length) >= $n and ([.items[]
 		| (.status.conditions // [] | map(select(.type == "Ready"))[0].status) == "True"] | all)' >/dev/null
 }
-# The demo renders 2 folders ("Shop" and "Default") and 1 aggregated view.
+# The demo renders 2 folders ("Shop" and "Default"), 5 dashboards (one of
+# them view-only) and 1 aggregated view.
 everything_ready() {
 	ready grafanaorganizations.grafana.stakater.com 2 &&
 		ready grafanaorgdatasources.grafana.stakater.com 4 &&
 		ready grafanaorgfolders.grafana.stakater.com 2 &&
-		ready grafanaorgdashboards.grafana.stakater.com 4 &&
+		ready grafanaorgdashboards.grafana.stakater.com 5 &&
 		ready grafanassosettings.grafana.stakater.com 1 &&
 		ready grafanaaggregatedviews.grafana.stakater.com 1
 }

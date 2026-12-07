@@ -1,0 +1,12 @@
+{{- $sso := .Values.sso | default dict }}
+{{- $patterns := get $sso "rolePatterns" }}
+{{- if and (get $sso "enabled") (kindIs "map" $patterns) }}
+{{- range $name, $rp := $patterns }}
+{{- if and (kindIs "map" $rp) (eq (get $rp "role" | default "" | toString | lower) "grafanaadmin") }}
+WARNING: sso.rolePatterns.{{ $name }}.role is grafanaadmin. That is no role of an
+organization, so the groups of this pattern get Viewer in the tenant's
+organization, as they do today. Set admin, editor, viewer or none. To make a
+group a Grafana server admin, use sso.serverAdminGroups.
+{{- end }}
+{{- end }}
+{{- end -}}

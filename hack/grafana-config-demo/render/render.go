@@ -1,5 +1,6 @@
 // Package render executes the bootstrap chart's gotemplates the way Template
 // Operator v2 does, so the chart's templates can be tested without a cluster.
+// Its tests also run the demo scripts' jq helpers in lib.sh (bash and jq).
 package render
 
 import (

@@ -139,7 +139,7 @@ PKGS     := $(shell go list ./... | grep -v /e2e)
 COVDATA  := $(shell go tool -n covdata 2>/dev/null)
 
 .PHONY: test-chart
-test-chart: ## Render the bootstrap chart's gotemplates as Template Operator v2 does (needs helm).
+test-chart: ## Render the bootstrap chart's gotemplates as Template Operator v2 does, and test the demo scripts' jq helpers (needs helm, bash, jq).
 	cd hack/grafana-config-demo/render && go test -count=1 ./...
 
 .PHONY: test

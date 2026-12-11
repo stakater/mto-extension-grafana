@@ -31,7 +31,67 @@ helm upgrade --install grafana-config-mto charts/grafana-config-mto-bootstrap \
 - The Multi-Tenant Operator `Tenant` CRD (`tenantoperator.stakater.com/v1beta3`).
 - `grafana-operator` v5.26 and Kubernetes 1.31 or later: its `GrafanaDashboard`
   CRD doesn't install on Kubernetes 1.29.
+- The upstream `Grafana` resource with `spec.client.headers` set to
+  `X-Grafana-Org-Id: "1"`: see "Keep the upstream content in the main
+  organization".
 - The OAuth client secret in a Secret in this namespace (`sso.clientSecretRef`).
+
+## Keep the upstream content in the main organization
+
+The chart expects the upstream dashboards, folders and data sources in the
+main organization. `grafana-operator` signs in to Grafana as the admin user and
+names no organization, so Grafana writes into the admin user's current
+organization. When someone signs in as that user and switches to a tenant's
+organization, the next sync of `grafana-operator` writes all upstream content
+into that organization. The tenant then sees dashboards meant for other
+tenants, and data sources that point at the upstream targets.
+`grafana-config-operator` puts back the tenant's own copy of a data source
+within seconds, until the next sync overwrites it again. A data source that the
+tenant has no copy of stays.
+
+Give `grafana-operator` the organization in a header:
+
+```yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: Grafana
+spec:
+  client:
+    headers:
+      X-Grafana-Org-Id: "1"
+```
+
+The header changes nobody's current organization, so the admin user can still
+switch organization in the UI. Header names are case-insensitive, so every
+spelling of it in `spec.client.headers` must say `"1"`. Set it where the
+`Grafana` resource comes from, such as Git or Helm values: a GitOps tool
+reverts a change made with `kubectl patch`. The chart doesn't check the header. A Helm
+`lookup` returns nothing under Argo CD, and a refused one stops the install.
+`hack/grafana-config-demo/preflight.sh` reports a missing or wrong header as a
+blocker.
+
+If it already happened, set the header first: until then each sync writes the
+copies again. `grafana-operator` does not remove what it wrote into the
+tenant's organization. Where the tenant has its own copy, with the same UID,
+`grafana-operator` overwrote that copy. `grafana-config-operator` puts back a
+data source, but not a dashboard: it pushes a dashboard again only when the
+dashboard changes or is missing. An overwritten dashboard doesn't have the
+chart's `dashboards.tags` (`mto-grafana-managed` by default). Delete it, and
+`grafana-config-operator` pushes the tenant's copy again at its next pass (30
+seconds by default). Also delete by hand what the tenant has no copy of:
+
+- dashboards, folders and data sources meant for other tenants;
+- everything else that `grafana-operator` syncs: alert rules, contact points,
+  notification policies, notification templates, mute timings, silences,
+  library panels and service accounts.
+
+Don't delete a folder that the tenant has a copy of: it can hold dashboards
+that the tenant's users made. Deleting a folder deletes the dashboards in it.
+A notification policy replaces the organization's whole policy tree, and a
+silence mutes the tenant's alerts, so set the tenant's alerting up again. Treat
+as exposed every token of a leaked service account, and every secret that a
+leaked data source or contact point held: an Admin of that organization can
+change its URL and so send the secret elsewhere. A dashboard that is the
+upstream home dashboard also became the organization's home dashboard.
 
 ## What it renders
 

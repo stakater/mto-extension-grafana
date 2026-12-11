@@ -74,10 +74,13 @@ copies again. `grafana-operator` does not remove what it wrote into the
 tenant's organization. Where the tenant has its own copy, with the same UID,
 `grafana-operator` overwrote that copy. `grafana-config-operator` puts back a
 data source, but not a dashboard: it pushes a dashboard again only when the
-dashboard changes or is missing. An overwritten dashboard doesn't have the
-chart's `dashboards.tags` (`mto-grafana-managed` by default). Delete it, and
-`grafana-config-operator` pushes the tenant's copy again at its next pass (30
-seconds by default). Also delete by hand what the tenant has no copy of:
+dashboard changes or is missing. An overwritten dashboard has the UID of an
+upstream dashboard, but not the chart's `dashboards.tags`
+(`mto-grafana-managed` by default). Delete it, and `grafana-config-operator`
+pushes the tenant's copy again at its next pass (30 seconds by default). Don't
+delete a dashboard only because it doesn't have the tag: the dashboards that
+the tenant's users made don't have it either. Also delete by hand what the
+tenant has no copy of:
 
 - dashboards, folders and data sources meant for other tenants;
 - everything else that `grafana-operator` syncs: alert rules, contact points,

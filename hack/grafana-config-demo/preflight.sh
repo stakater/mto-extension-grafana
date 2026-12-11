@@ -66,6 +66,17 @@ check_crd() {
 	fi
 }
 check_crd grafanas.grafana.integreatly.org v1beta1 required
+# The API server drops a field its CRD doesn't know: a patch of the header
+# would succeed and change nothing.
+headers_served=yes
+if grafana_crd=$(k get crd grafanas.grafana.integreatly.org -o json 2>/dev/null); then
+	headers_type=$(jq -r '.spec.versions[] | select(.name == "v1beta1")
+		| .schema.openAPIV3Schema.properties.spec.properties.client.properties.headers.type // ""' <<<"$grafana_crd")
+	if [[ $headers_type != object ]]; then
+		headers_served=no
+		blocker "the Grafana CRD has no spec.client.headers (issue #52): apply the CRDs of grafana-operator v5.26; its Helm chart doesn't update CRDs"
+	fi
+fi
 check_crd grafanadatasources.grafana.integreatly.org v1beta1 required
 check_crd grafanadashboards.grafana.integreatly.org v1beta1 required
 check_crd tenants.tenantoperator.stakater.com v1beta3 required
@@ -193,6 +204,15 @@ if [[ $db_type == sqlite3 && $data_volume != persistentVolumeClaim ]]; then
 else
 	ok "Grafana database: $db_type, data volume: ${data_volume:-unknown}"
 fi
+org_pinned=$(grafana_org_pinned <<<"$grafana_cr")
+if [[ $org_pinned == yes ]]; then
+	ok "Grafana $NS/$GRAFANA_NAME sets spec.client.headers X-Grafana-Org-Id: \"1\""
+elif [[ $headers_served == yes ]]; then
+	pin='{"spec":{"client":{"headers":{"X-Grafana-Org-Id":"1"}}}}'
+	printf -v fix "kubectl --context %q -n %q patch grafanas.grafana.integreatly.org %q --type merge -p '%s'" \
+		"$CTX" "$NS" "$GRAFANA_NAME" "$pin"
+	blocker "spec.client.headers of Grafana $NS/$GRAFANA_NAME must send X-Grafana-Org-Id: \"1\", or grafana-operator writes the upstream content into the admin user's current organization (issue #52, see the chart README). Set it where the resource comes from (Git, Helm values), or with: $fix. Remove any other spelling of the header"
+fi
 grafana_connect
 gapi GET /api/health
 if [[ $GAPI_CODE != 200 ]]; then
@@ -204,6 +224,10 @@ info "Grafana $(jq -r '.version' <<<"$GAPI_BODY")"
 gapi GET /api/user
 if [[ $GAPI_CODE == 200 && $(jq -r '.isGrafanaAdmin' <<<"$GAPI_BODY") == true ]]; then
 	ok "the admin credentials work and are a server admin"
+	current_org=$(jq -r '.orgId' <<<"$GAPI_BODY")
+	if [[ $current_org != 1 ]]; then
+		info "the admin user's current organization is $current_org: grafana-operator may have written upstream copies into it (see the chart README)"
+	fi
 else
 	blocker "the credentials in $NS/$ADMIN_SECRET are refused or not a server admin (HTTP $GAPI_CODE)"
 fi

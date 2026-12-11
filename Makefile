@@ -5,7 +5,7 @@ help: ## Show the targets.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 .PHONY: test-chart
-test-chart: ## Render the bootstrap chart's gotemplates as Template Operator v2 does (needs helm).
+test-chart: ## Render the bootstrap chart's gotemplates as Template Operator v2 does, and test the demo scripts' jq helpers (needs helm, bash, jq).
 	cd hack/grafana-config-demo/render && go test -count=1 ./...
 
 # The full-stack e2e suite (test/e2e/README.md) runs on its own kind cluster

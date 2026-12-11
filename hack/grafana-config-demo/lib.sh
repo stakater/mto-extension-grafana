@@ -195,6 +195,17 @@ org_id_by_name() {
 	esac
 }
 
+# --- The organization grafana-operator writes into ------------------------------
+
+# grafana_org_pinned reads a Grafana resource on standard input and prints yes
+# or no. Header names are case-insensitive and grafana-operator sends every
+# spelling in spec.client.headers, so each spelling must say "1".
+grafana_org_pinned() {
+	jq -r '[.spec.client.headers // {} | to_entries[]
+		| select(.key | ascii_downcase == "x-grafana-org-id") | .value]
+		| if length > 0 and all(. == "1") then "yes" else "no" end'
+}
+
 # --- Cluster facts -------------------------------------------------------------
 
 # tenant_names prints one Tenant name per line.

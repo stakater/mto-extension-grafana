@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # scenarios.sh — live checks of the aggregated views on the kind demo, beyond
 # check.sh: isolation through every mirror, what a Viewer can't do, ClickOps
-# on mirrors, hand-made content, changes upstream, and churn. Every scenario
-# puts back what it changed. Exit code 1 when anything differs.
+# on mirrors, hand-made content, changes upstream, churn, and the upstream
+# content staying in the main organization when the admin switches (issue #52).
+# Every scenario puts back what it changed. Exit code 1 when anything differs.
 #
 #   ./scenarios.sh                 every scenario that leaves Grafana running
 #   ./scenarios.sh clickops churn  only those
 #   ./scenarios.sh --disruptive    also membership, restarts and deleting the
 #                                  GrafanaAggregatedView
 #
-# Scenarios: isolation viewer clickops handmade sources folders churn; disruptive:
+# Scenarios: isolation viewer clickops handmade sources folders churn pin; disruptive:
 # membership restart-operator restart-grafana view-resource.
 
 # shellcheck source-path=SCRIPTDIR
@@ -29,14 +30,14 @@ OPERATOR_DEPLOY=grafana-config-operator-controller-manager
 TIMEOUT=60
 CHURN_SECONDS="${CHURN_SECONDS:-60}"
 
-SAFE="isolation viewer clickops handmade sources folders churn"
+SAFE="isolation viewer clickops handmade sources folders churn pin"
 DISRUPTIVE="membership restart-operator restart-grafana view-resource"
 selected=""
 for arg in "$@"; do
 	case $arg in
 	--disruptive) selected="$SAFE $DISRUPTIVE" ;;
 	-h | --help)
-		sed -n '2,14p' "$0"
+		sed -n '2,15p' "$0"
 		exit 0
 		;;
 	*) selected="$selected $arg" ;;
@@ -514,6 +515,55 @@ scenario_view-resource() {
 	converge "a new GrafanaAggregatedView is Ready" view_ready
 	expect "it uses the same organizations" \
 		"$(ga GET /api/orgs | jq -c '[.[] | select(.name | startswith("Aggregate View")) | {id, name}] | sort_by(.id)')" "$before"
+}
+
+search_uids() { ga GET '/api/search?limit=5000' "$1" | jq -r '[.[].uid] | sort | join(",")'; }
+# dashboard_synced_after NAME TIME: grafana-operator synced the dashboard's
+# current generation after TIME (its status.lastResync then).
+dashboard_synced_after() {
+	k -n "$NS" get grafanadashboards.grafana.integreatly.org "$1" -o json | jq -e --arg t "$2" '
+		.metadata.generation as $g | .status.lastResync != $t
+		and any(.status.conditions[]?; .type == "DashboardSynchronized" and .observedGeneration == $g)' >/dev/null
+}
+
+# grafana-operator skips every dashboard while its Grafana is not ready, for
+# example for a minute or two after the Grafana pod restarted.
+grafana_instance_ready() {
+	[[ $(k -n "$NS" get grafanas.grafana.integreatly.org grafana -o jsonpath='{.status.stageStatus}') == success ]]
+}
+
+# The admin user switches to team-b, as in the UI, and grafana-operator then
+# syncs Payments (team-a only). With spec.client.headers X-Grafana-Org-Id: "1"
+# on the Grafana resource it writes into the main organization; without it,
+# into team-b. Anything that appears in team-b is removed again.
+scenario_pin() {
+	step "Upstream content stays in the main organization when the admin switches (issue #52)"
+	local b before after last uid
+	converge "grafana-operator has the Grafana ready" grafana_instance_ready
+	b=$(org_id team-b)
+	before=$(search_uids "$b")
+	last=$(k -n "$NS" get grafanadashboards.grafana.integreatly.org payments -o jsonpath='{.status.lastResync}')
+	gapi POST "/api/user/using/$b"
+	expect "the admin user switches to team-b" "$GAPI_CODE" 200
+	k -n "$NS" patch grafanadashboards.grafana.integreatly.org payments --type merge -p '{"spec":{"resyncPeriod":"9m"}}' >/dev/null
+	converge "grafana-operator syncs Payments" dashboard_synced_after payments "$last"
+	info "waiting 20 s for a late write"
+	sleep 20
+	after=$(search_uids "$b")
+	expect "team-b's dashboards and folders are as before" "$after" "$before"
+	k -n "$NS" patch grafanadashboards.grafana.integreatly.org payments --type json \
+		-p '[{"op":"remove","path":"/spec/resyncPeriod"}]' >/dev/null
+	gapi POST /api/user/using/1
+	expect "the admin user switches back to the main organization" "$GAPI_CODE" 200
+	for uid in $(comm -13 <(tr ',' '\n' <<<"$before") <(tr ',' '\n' <<<"$after")); do
+		gapi DELETE "/api/dashboards/uid/$uid" "$b"
+		[[ $GAPI_CODE == 200 ]] || gapi DELETE "/api/folders/$uid" "$b"
+		if [[ $GAPI_CODE == 200 ]]; then
+			info "removed $uid from team-b"
+		else
+			info "$uid is gone from team-b (HTTP $GAPI_CODE: its folder went first)"
+		fi
+	done
 }
 
 for s in $selected; do

@@ -10,6 +10,10 @@ metadata:
   labels: {dashboards: grafana}
 spec:
   version: "13.2.7"
+  # Keeps grafana-operator in the main organization (issue #52): see the chart
+  # README, "Keep the upstream content in the main organization".
+  client:
+    headers: {X-Grafana-Org-Id: "1"}
   config:
     server: {root_url: "http://localhost:3000"}
     log: {mode: console}

@@ -1,0 +1,106 @@
+name: E2E Full Stack
+
+# The full-stack e2e suite (test/e2e/README.md): Tenants, Template Operator v2,
+# the bootstrap chart, grafana-config-operator, Grafana and Dex on a kind
+# cluster. It runs for every base branch, so a stacked pull request is
+# checked too. workflow_dispatch can try other commits of the two operators
+# than the ones test/e2e/refs.env pins.
+on:
+  pull_request:
+    paths:
+      - 'charts/**'
+      - 'test/e2e/**'
+      - 'Makefile'
+      - '.github/workflows/test-e2e.yaml'
+  workflow_dispatch:
+    inputs:
+      operator_ref:
+        description: 'grafana-config-operator commit, branch or tag (empty: test/e2e/refs.env)'
+        required: false
+        default: ''
+      tov2_ref:
+        description: 'template-operator-v2 commit, branch or tag (empty: test/e2e/refs.env)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  test-e2e:
+    name: Run the full-stack e2e suite
+    runs-on: ubuntu-latest
+    # The suite stops itself after E2E_TIMEOUT (45m in the Makefile), which
+    # leaves time for the image builds and the cluster before it, and the
+    # cluster delete and the diagnostics upload after it.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # refs.env is the one place that names the operators' commits.
+      - name: Read the pinned commits
+        env:
+          OPERATOR_INPUT: ${{ inputs.operator_ref }}
+          TOV2_INPUT: ${{ inputs.tov2_ref }}
+        run: |
+          grep -E '^[A-Z0-9_]+=' test/e2e/refs.env >> "$GITHUB_ENV"
+          if [ -n "$OPERATOR_INPUT" ]; then echo "OPERATOR_REF=$OPERATOR_INPUT" >> "$GITHUB_ENV"; fi
+          if [ -n "$TOV2_INPUT" ]; then echo "TOV2_REF=$TOV2_INPUT" >> "$GITHUB_ENV"; fi
+
+      - uses: actions/checkout@v4
+        with:
+          repository: stakater-ab/grafana-config-operator
+          ref: ${{ env.OPERATOR_REF }}
+          token: ${{ secrets.STAKATER_AB_REPOS }}
+          path: .e2e/grafana-config-operator
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: stakater-ab/template-operator-v2
+          ref: ${{ env.TOV2_REF }}
+          token: ${{ secrets.STAKATER_AB_REPOS }}
+          path: .e2e/template-operator-v2
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/e2e/go.mod
+          cache-dependency-path: test/e2e/go.sum
+
+      - uses: azure/setup-helm@v4
+
+      # kind v0.30.0 publishes the kindest/node:v1.33.4 image that
+      # test/e2e/kind-config.yaml pins.
+      - name: Install kind
+        env:
+          KIND_VERSION: v0.30.0
+        run: |
+          curl -fsSLo ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-$(go env GOARCH)"
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+          kind version
+
+      - name: Run the guard, run and token-reader unit tests
+        run: make test-e2e-unit
+
+      # A branch or tag from workflow_dispatch is passed on as the commit the
+      # checkout resolved it to, so the image tag names a commit.
+      - name: Run the e2e suite
+        run: |
+          make test-e2e \
+            OPERATOR_REPO="$PWD/.e2e/grafana-config-operator" \
+            OPERATOR_REF="$(git -C .e2e/grafana-config-operator rev-parse HEAD)" \
+            TOV2_REPO="$PWD/.e2e/template-operator-v2" \
+            TOV2_REF="$(git -C .e2e/template-operator-v2 rev-parse HEAD)"
+
+      - name: Upload the diagnostics of failed specs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diagnostics
+          path: test/e2e/diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14

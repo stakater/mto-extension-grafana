@@ -11,6 +11,7 @@ renders them for each tenant.
 |---|---|
 | [`charts/grafana-config-mto-bootstrap`](charts/grafana-config-mto-bootstrap/README.md) | The chart. Its README gives the requirements, the values and the install steps. |
 | [`hack/grafana-config-demo`](hack/grafana-config-demo/README.md) | Scripts that move a cluster from the old extension to the chart and back, a rehearsal on `kind`, and the chart render tests. |
+| [`test/e2e`](test/e2e/README.md) | The full-stack e2e suite: Tenants, Template Operator v2, the chart, `grafana-config-operator`, Grafana and Dex on a kind cluster. |
 | [`docs/smoke`](docs/smoke) | Records of smoke tests on a live cluster. |
 
 ## Test the chart
@@ -20,6 +21,15 @@ needs Go and `helm`.
 
 ```bash
 make test-chart
+```
+
+The e2e suite installs the whole stack on a kind cluster and signs in as each
+person of its fixture. It needs Docker, `kind`, `kubectl`, `helm`, Go and
+checkouts of `grafana-config-operator` and `template-operator-v2` next to
+this repository. See [`test/e2e/README.md`](test/e2e/README.md).
+
+```bash
+make test-e2e
 ```
 
 ## The old extension

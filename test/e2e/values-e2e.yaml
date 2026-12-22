@@ -1,0 +1,29 @@
+# The bootstrap chart's values for the e2e suite. Everything not set here
+# comes from the chart's values.yaml. A spec that needs other values runs
+# helm upgrade with them and puts these back when it ends.
+grafana:
+  name: grafana
+organizations:
+  deletionPolicy: Delete
+  deletionGracePeriod: 5m
+sso:
+  serverAdminGroups: [cluster-admin]
+  clientSecretRef: {name: grafana-oauth, key: client-secret}
+  settings:
+    name: Dex
+    clientId: grafana
+    # The browser (the suite, on the host) goes to authUrl; Grafana calls the
+    # other two from inside the cluster.
+    authUrl: http://localhost:36556/dex/auth
+    tokenUrl: http://dex.observability.svc:5556/dex/token
+    apiUrl: http://dex.observability.svc:5556/dex/userinfo
+datasources:
+  readerTokens:
+    enabled: true
+    # The operator runs with --allowed-token-audiences=e2e-gateways.
+    audience: e2e-gateways
+aggregatedViews:
+  enabled: true
+  unionTraceDatasource:
+    enabled: true
+  gitOpsViewDashboards: true

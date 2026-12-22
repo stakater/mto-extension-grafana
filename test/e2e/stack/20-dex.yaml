@@ -1,0 +1,55 @@
+# Dex, the identity provider the people of the fixture sign in with. Browsers
+# (the suite, on the host) reach it at localhost:36556; Grafana reaches it in
+# the cluster. Its configuration, with the people, their groups and a
+# password the suite makes for each run, is the Secret dex-config, which the
+# suite writes before this Deployment starts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dex
+  namespace: observability
+spec:
+  replicas: 1
+  # Dex keeps its state in memory: never run two.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dex
+  template:
+    metadata:
+      labels:
+        app: dex
+    spec:
+      containers:
+        - name: dex
+          image: dexidp/dex:v2.46.1
+          imagePullPolicy: IfNotPresent
+          args: [dex, serve, /etc/dex/config.yaml]
+          ports:
+            - containerPort: 5556
+          readinessProbe:
+            httpGet:
+              path: /dex/.well-known/openid-configuration
+              port: 5556
+          volumeMounts:
+            - name: config
+              mountPath: /etc/dex
+      volumes:
+        - name: config
+          secret:
+            secretName: dex-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dex
+  namespace: observability
+spec:
+  type: NodePort
+  selector:
+    app: dex
+  ports:
+    - port: 5556
+      targetPort: 5556
+      nodePort: 30556

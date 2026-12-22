@@ -1,0 +1,22 @@
+# The e2e cluster. Grafana and Dex are NodePort services; the ports below
+# reach them from the host, where the suite runs and signs in like a browser.
+# They differ from the operator suite's (33000, 35556) and the kind demo's
+# (3000, 5556), so the three clusters can run side by side.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    # grafana-operator v5.26.0's GrafanaDashboard CRD doesn't install on 1.29.
+    image: kindest/node:v1.33.4@sha256:25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2
+    # The mark of a cluster made from this file. The suite and the Makefile
+    # install into, and delete, no cluster whose nodes lack it
+    # (check-cluster.sh, ownCluster in guard_test.go).
+    labels:
+      mto-extension-grafana.stakater.com/e2e: "true"
+    extraPortMappings:
+      - containerPort: 30300 # Grafana
+        hostPort: 34000
+        listenAddress: 127.0.0.1
+      - containerPort: 30556 # Dex
+        hostPort: 36556
+        listenAddress: 127.0.0.1

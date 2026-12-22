@@ -106,6 +106,29 @@ before it writes anything (`ownCluster` in `guard_test.go`), and
 The suite never uses your current kubeconfig context: it asks kind for the
 cluster's kubeconfig.
 
+## Measured times
+
+From the CI run on the pull request that added the suite (GitHub's
+`ubuntu-latest`, no image cache), 41 of 41 specs passed:
+
+| Step | Time |
+|---|---|
+| Both operator image builds and loads | 7m55s |
+| The rest of the setup (grafana-operator, the stack, both operators, the chart) | 1m50s |
+| The 41 specs | 7m35s |
+| The suite, setup included | 17m21s |
+| The whole CI job | 24m53s |
+
+| Bound the specs check | Bound | Measured |
+|---|---|---|
+| A new tenant to a working sign-in | 1m | 13s, 16s, 16s |
+| Template Operator puts back a hand edit | 1m | 1s |
+| A deleted tenant's data sources go | 1m | 9s |
+| A deleted tenant's organization goes, with a grace of 1m | 1m to 1m + 3m | 1m3s |
+
+A local run builds the images only once per commit, so later runs skip the
+builds.
+
 ## The pinned commits
 
 [`refs.env`](refs.env) pins the commits of `grafana-config-operator` and

@@ -99,13 +99,24 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	phase(ctx, "apply the upstream content", applyUpstreamContent)
 	phase(ctx, "install the bootstrap chart", func(ctx context.Context) { helmUpgrade(ctx) })
 	phase(ctx, "apply the tenants", applyTenants)
+	setupDone = true
 }, NodeTimeout(40*time.Minute))
 
-var _ = AfterSuite(func() {
+// setupDone is true once BeforeSuite has installed everything. ReportAfterEach
+// doesn't run for BeforeSuite, so AfterSuite collects the diagnostics of a
+// failed setup, while workDir still holds the kubeconfig.
+var setupDone bool
+
+var _ = AfterSuite(func(ctx SpecContext) {
+	if !setupDone && k8s != nil {
+		dir := filepath.Join(diagnosticsDir(), "BeforeSuite")
+		collectDiagnostics(ctx, dir)
+		_, _ = fmt.Fprintf(GinkgoWriter, "diagnostics of the failed setup are in %s\n", dir)
+	}
 	if workDir != "" {
 		Expect(os.RemoveAll(workDir)).To(Succeed())
 	}
-})
+}, NodeTimeout(5*time.Minute))
 
 // The specs run in this order: Ordered keeps Ginkgo from sorting them by file,
 // and ContinueOnFailure runs the rest after a failure. The ones that change
@@ -495,11 +506,15 @@ var _ = ReportAfterEach(func(ctx SpecContext, report SpecReport) {
 	if !report.Failed() || k8s == nil {
 		return
 	}
-	dir := filepath.Join(envOr("E2E_DIAGNOSTICS_DIR", filepath.Join(projectDir(), "test", "e2e", "diagnostics")),
-		safeName(report.FullText()))
+	dir := filepath.Join(diagnosticsDir(), safeName(report.FullText()))
 	collectDiagnostics(ctx, dir)
 	_, _ = fmt.Fprintf(GinkgoWriter, "diagnostics of the failed spec are in %s\n", dir)
 }, NodeTimeout(5*time.Minute))
+
+// diagnosticsDir is where the diagnostics of failed specs go.
+func diagnosticsDir() string {
+	return envOr("E2E_DIAGNOSTICS_DIR", filepath.Join(projectDir(), "test", "e2e", "diagnostics"))
+}
 
 var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -525,6 +540,8 @@ func collectDiagnostics(ctx context.Context, dir string) {
 	}
 	for _, d := range []struct{ file, ns, app string }{
 		{"operator", operatorNS, operatorApp}, {"template-operator", tov2NS, tov2App},
+		{"grafana-operator", grafanaOperatorNS, "grafana-operator-controller-manager"},
+		{"grafana", ns, grafanaName + "-deployment"},
 	} {
 		out, err := kubectl(ctx, "-n", d.ns, "logs", "deployment/"+d.app, "--all-containers", "--tail=-1")
 		save(d.file+".log", out, err)
@@ -533,7 +550,8 @@ func collectDiagnostics(ctx context.Context, dir string) {
 	}
 	kinds := "tenants,templates.templates.v2.stakater.com,templateinstances.templates.v2.stakater.com," +
 		"grafanaorganizations,grafanassosettings,grafanaorgdatasources,grafanaorgfolders,grafanaorgdashboards," +
-		"grafanaaggregatedviews,grafanadatasources,grafanadashboards,grafanafolders,configmaps,serviceaccounts"
+		"grafanaaggregatedviews,grafanas,grafanadatasources,grafanadashboards,grafanafolders,configmaps,serviceaccounts," +
+		"persistentvolumeclaims"
 	out, err := kubectl(ctx, "get", kinds, "-A", "-o", "yaml")
 	save("resources.yaml", out, err)
 	out, err = kubectl(ctx, "-n", operatorNS, "get", "configmaps", "-l", "grafana.stakater.com/purge-record",
@@ -545,6 +563,8 @@ func collectDiagnostics(ctx context.Context, dir string) {
 	save("events.txt", out, err)
 	out, err = kubectl(ctx, "get", "pods", "-A", "-o", "wide")
 	save("pods.txt", out, err)
+	out, err = kubectl(ctx, "-n", ns, "describe", "pods")
+	save("describe-pods.txt", out, err)
 	if admin != nil {
 		save("grafana.txt", grafanaSnapshot(ctx), nil)
 	}

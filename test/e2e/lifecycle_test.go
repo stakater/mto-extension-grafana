@@ -4,20 +4,19 @@ package e2e
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 )
 
 // newTenantBound bounds the time from a new Tenant to its organization, data
 // sources, dashboards and a working sign-in for its people
 // (test/e2e/README.md has the times measured).
-const newTenantBound = 3 * time.Minute
+const newTenantBound = time.Minute
 
 // The organizations' grace periods the lifecycle specs set with helm upgrade:
 // a short one to see the organization go, and a long one to bring the tenant
@@ -109,6 +108,7 @@ func lifecycleSpecs() {
 				expectGrace(ctx, lateTenant, shortGrace)
 				id := orgID(ctx, lateTenant)
 
+				expectRecorded(ctx)
 				deleted := time.Now()
 				deleteAndWait(ctx, tenant(lateTenant))
 				Eventually(func() ([]Datasource, error) {
@@ -139,6 +139,7 @@ func lifecycleSpecs() {
 				Expect(admin.createDashboard(ctx, id, hand, "Made by hand "+hand, "")).To(Succeed())
 
 				By("deleting the tenant until its GrafanaOrganization is gone")
+				expectRecorded(ctx)
 				deleteAndWait(ctx, tenant(lateTenant))
 				Eventually(func() (bool, error) {
 					return gone(ctx, object(gcoGroup, "GrafanaOrganization", ns, lateTenant))
@@ -153,20 +154,27 @@ func lifecycleSpecs() {
 	})
 }
 
+// purgeEntry is one organization in a purge record's pending list.
+type purgeEntry struct {
+	OrgID int64  `json:"orgId"`
+	State string `json:"state"`
+}
+
 // expectPurgeScheduled waits until a purge record of grafana-config-operator
-// lists organization id.
+// lists organization id as pending.
 func expectPurgeScheduled(ctx context.Context, id int64) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
 		records, err := list(ctx, coreGroup, "ConfigMap", operatorNS, client.HasLabels{"grafana.stakater.com/purge-record"})
 		g.Expect(err).NotTo(HaveOccurred())
-		var all strings.Builder
+		var pending []purgeEntry
 		for _, r := range records {
-			data, _, _ := unstructured.NestedStringMap(r.Object, "data")
-			for _, v := range data {
-				all.WriteString(v)
-			}
+			text, _, err := unstructured.NestedString(r.Object, "data", "pending")
+			g.Expect(err).NotTo(HaveOccurred())
+			var entries []purgeEntry
+			g.Expect(yaml.Unmarshal([]byte(text), &entries)).To(Succeed(), "the pending list of %s", r.GetName())
+			pending = append(pending, entries...)
 		}
-		g.Expect(all.String()).To(ContainSubstring(fmt.Sprintf(`"orgId":%d,`, id)), "the purge records")
+		g.Expect(pending).To(ContainElement(purgeEntry{OrgID: id, State: "pending"}))
 	}).WithContext(ctx).Should(Succeed(), "a purge record of organization %d", id)
 }

@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // dashboardByName returns the row of upstreamDashboards called name.
@@ -142,6 +143,19 @@ func dashboardSpecs() {
 					g.Expect(found).To(BeTrue())
 					folderUIDs[t] = f.UID
 				}).WithContext(ctx).Should(Succeed(), "the copy of %s in %s", dashName, t)
+			}
+
+			// A copy deleted before the operator records it in its status
+			// may stay in Grafana (grafana-config-operator issue #19).
+			By("waiting until the operator records the copies and the folders")
+			for _, o := range []*unstructured.Unstructured{
+				object(gcoGroup, "GrafanaOrgDashboard", ns, dashName),
+				object(gcoGroup, "GrafanaOrgFolder", ns, "folder-"+folderName),
+			} {
+				Eventually(func(g Gomega) {
+					g.Expect(get(ctx, o)).To(Succeed())
+					g.Expect(readiness(*o, "Ready")).To(Equal("True"))
+				}).WithContext(ctx).Should(Succeed(), "%s %s", o.GetKind(), o.GetName())
 			}
 
 			keeper := startTenants[0]

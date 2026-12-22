@@ -112,6 +112,7 @@ var _ = AfterSuite(func() {
 // the stack for everyone (tenant lifecycle, helm uninstall) come last.
 var _ = Describe("grafana-config-mto-bootstrap", Ordered, ContinueOnFailure, func() {
 	installSpecs()
+	signInSpecs()
 })
 
 // How long the setup steps that wait for something may take.

@@ -35,6 +35,15 @@ jobs:
     # cluster delete and the diagnostics upload after it.
     timeout-minutes: 90
     steps:
+      # The two operator builds and the kind node's copies of every image
+      # fill the runner's disk: Grafana's image failed to unpack with "no
+      # space left on device". The suite uses none of these toolchains.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

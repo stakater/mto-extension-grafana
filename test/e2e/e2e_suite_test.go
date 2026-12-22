@@ -113,6 +113,8 @@ var _ = AfterSuite(func() {
 var _ = Describe("grafana-config-mto-bootstrap", Ordered, ContinueOnFailure, func() {
 	installSpecs()
 	signInSpecs()
+	datasourceSpecs()
+	readerTokenSpecs()
 })
 
 // How long the setup steps that wait for something may take.

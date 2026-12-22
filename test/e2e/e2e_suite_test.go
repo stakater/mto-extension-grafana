@@ -115,6 +115,7 @@ var _ = Describe("grafana-config-mto-bootstrap", Ordered, ContinueOnFailure, fun
 	signInSpecs()
 	datasourceSpecs()
 	readerTokenSpecs()
+	dashboardSpecs()
 })
 
 // How long the setup steps that wait for something may take.

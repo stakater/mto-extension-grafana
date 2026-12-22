@@ -1,0 +1,7 @@
+# The namespace of the Grafana, its identity provider, the echo backend, the
+# upstream content and the bootstrap chart: the chart renders into the
+# namespace of the upstream Grafana resource.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability

@@ -118,6 +118,7 @@ var _ = Describe("grafana-config-mto-bootstrap", Ordered, ContinueOnFailure, fun
 	dashboardSpecs()
 	aggregatedViewSpecs()
 	syncSpecs()
+	lifecycleSpecs()
 	uninstallSpecs()
 })
 

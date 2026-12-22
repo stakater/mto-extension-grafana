@@ -60,8 +60,9 @@ func viewDatasources(tenants []string) []string {
 	return out
 }
 
-// datasourceNames lists the data source names of organization orgID as the
-// caller sees them, sorted.
+// datasourceNames lists the data source names of organization orgID, sorted.
+// Only an organization Admin may list data sources, so the specs list them as
+// the Grafana admin and query them as the person.
 func datasourceNames(ctx context.Context, g *grafanaAPI, orgID int64) ([]string, error) {
 	all, err := g.datasources(ctx, orgID)
 	if err != nil {
@@ -76,7 +77,7 @@ func datasourceNames(ctx context.Context, g *grafanaAPI, orgID int64) ([]string,
 }
 
 // datasourceUID returns the UID of the data source called name in
-// organization orgID, as the caller sees it.
+// organization orgID.
 func datasourceUID(ctx context.Context, g *grafanaAPI, orgID int64, name string) (string, error) {
 	all, err := g.datasources(ctx, orgID)
 	if err != nil {
@@ -97,7 +98,7 @@ func aggregatedViewSpecs() {
 			g, id := expectView(ctx, email)
 			Eventually(func(gm Gomega) {
 				gm.Expect(g.dashboardPaths(ctx, id, "")).To(Equal(viewDashboards(tenants)), "the dashboards in the view")
-				gm.Expect(datasourceNames(ctx, g, id)).To(Equal(viewDatasources(tenants)), "the data sources in the view")
+				gm.Expect(datasourceNames(ctx, admin, id)).To(Equal(viewDatasources(tenants)), "the data sources in the view")
 			}).WithContext(ctx).Should(Succeed(), "the view of %s", email)
 		}}
 		var without []any
@@ -138,7 +139,7 @@ func aggregatedViewSpecs() {
 			g, id := expectView(ctx, email)
 
 			Eventually(func(gm Gomega) {
-				uid, err := datasourceUID(ctx, g, id, unionTitle)
+				uid, err := datasourceUID(ctx, admin, id, unionTitle)
 				gm.Expect(err).NotTo(HaveOccurred())
 				gm.Expect(g.echo(ctx, id, uid)).To(And(
 					HaveField("XScopeOrgID", strings.Join(tenants, unionSeparator)),
@@ -149,7 +150,7 @@ func aggregatedViewSpecs() {
 			for _, t := range tenants {
 				name := fmt.Sprintf("%s (%s)", datasourceByName("tempo").title, t)
 				Eventually(func(gm Gomega) {
-					uid, err := datasourceUID(ctx, g, id, name)
+					uid, err := datasourceUID(ctx, admin, id, name)
 					gm.Expect(err).NotTo(HaveOccurred())
 					e, err := g.echo(ctx, id, uid)
 					gm.Expect(err).NotTo(HaveOccurred())

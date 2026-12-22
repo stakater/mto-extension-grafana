@@ -29,16 +29,7 @@ const (
 
 // graceValues sets organizations.deletionGracePeriod.
 func graceValues(grace time.Duration) string {
-	return valuesFile("grace-"+grace.String(), "organizations:\n  deletionGracePeriod: \""+shortDuration(grace)+"\"\n")
-}
-
-// shortDuration prints 1m for a minute, as values.yaml writes it; Go prints
-// 1m0s.
-func shortDuration(d time.Duration) string {
-	if d%time.Minute == 0 {
-		return (d / time.Minute).String() + "m"
-	}
-	return d.String()
+	return valuesFile("grace-"+grace.String(), "organizations:\n  deletionGracePeriod: \""+grace.String()+"\"\n")
 }
 
 // expectGrace waits until the tenant's GrafanaOrganization has the grace

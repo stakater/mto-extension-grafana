@@ -116,6 +116,22 @@ func datasourceSpecs() {
 				}).WithContext(ctx).Should(BeTrue(), "a copy of %s in %s", name, t)
 			}
 
+			// A copy deleted before the operator records it in its status
+			// stays in Grafana (grafana-config-operator issue #19), so the
+			// spec deletes the upstream once every copy is recorded.
+			By("waiting until the operator records every copy")
+			Eventually(func(g Gomega) {
+				all, err := list(ctx, gcoGroup, "GrafanaOrgDatasource", ns)
+				g.Expect(err).NotTo(HaveOccurred())
+				var recorded []string
+				for _, u := range all {
+					if str(u, "spec", "datasource", "uid") == name && str(u, "status", "uid") == name {
+						recorded = append(recorded, u.GetName())
+					}
+				}
+				g.Expect(recorded).To(HaveLen(len(startTenants)))
+			}).WithContext(ctx).Should(Succeed(), "the GrafanaOrgDatasources of %s", name)
+
 			By("deleting the upstream data source")
 			deleteAndWait(ctx, up)
 			for _, t := range startTenants {

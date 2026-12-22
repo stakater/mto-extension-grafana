@@ -137,6 +137,9 @@ the diagnostics as the artifact `e2e-diagnostics`.
   `aggregatedViews.folderPrefix` ends in a space. Grafana trims folder titles,
   so the operator writes the view folders again on every pass. The suite
   doesn't assert that views are written once.
+- `grafana-config-operator` issue #19: a data source deleted before the
+  operator records it in its status stays in Grafana. The delete specs
+  wait until the operator records every copy, then delete the upstream.
 - `mto-extension-grafana` issue #54: a tenant that comes back gets a new,
   empty organization when Template Operator renders it after the grace. The
   suite brings the tenant back with a grace of 10 minutes.

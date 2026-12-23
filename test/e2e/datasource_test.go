@@ -153,7 +153,7 @@ func datasourceSpecs() {
 
 func readerTokenSpecs() {
 	Describe("Reader tokens", func() {
-		It("sends each tenant's data sources a token of that tenant's own reader, for the gateways' audience",
+		It("sends each tenant's data sources a token of that tenant's own reader, for the gateways' audience only",
 			func(ctx SpecContext) {
 				subjects := map[string]string{}
 				for _, t := range startTenants {
@@ -172,7 +172,10 @@ func readerTokenSpecs() {
 						Expect(err).NotTo(HaveOccurred(), "the token %s sends in %s", d.name, t)
 						Expect(c.Subject).To(Equal("system:serviceaccount:"+ns+":"+reader),
 							"whose token %s sends in %s", d.name, t)
-						Expect(c.Audience).To(ContainElement(tokenAudience), "the audience of the token %s sends in %s", d.name, t)
+						// Only the gateways' audience: a token that also named the
+						// API server's would work against it too.
+						Expect(c.Audience).To(Equal([]string{tokenAudience}),
+							"the audience of the token %s sends in %s", d.name, t)
 						if other, seen := subjects[c.Subject]; seen && other != t {
 							Fail(fmt.Sprintf("tenants %s and %s send the same subject %s", other, t, c.Subject))
 						}

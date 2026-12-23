@@ -62,6 +62,10 @@ var people = []person{
 	// Groups that name a tenant but match no pattern.
 	{email: "nora@e2e.test", groups: []string{"tenant-team-a-guests", "team-a"},
 		orgs: map[string]string{}},
+	// Groups that hold the server-admin group's name but are not it:
+	// sso.serverAdminGroups is an exact match.
+	{email: "sam@e2e.test", groups: []string{"cluster-admins", "not-cluster-admin"},
+		orgs: map[string]string{}},
 	// Matches only patternValues' "{{ .Tenant | upper }}-ADMINS".
 	{email: "uma@e2e.test", groups: []string{"TEAM-B-ADMINS"},
 		orgs: map[string]string{}},

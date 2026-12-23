@@ -119,6 +119,30 @@ func datasourceSpecs() {
 				}
 			})
 
+		It("sends the tenant and the tenant's reader token in place of an upstream's own values in those header slots",
+			func(ctx SpecContext) {
+				checked := 0
+				for _, d := range upstreamDatasources {
+					if !d.ownHeaders {
+						continue
+					}
+					for _, t := range startTenants {
+						if !d.reach.has(t) {
+							continue
+						}
+						checked++
+						e := expectEcho(ctx, orgID(ctx, t), d.uid, And(
+							HaveField("XScopeOrgID", t),
+							HaveField("Authorization", Not(Equal(platformToken))),
+						))
+						c, err := bearerClaims(e.Authorization)
+						Expect(err).NotTo(HaveOccurred(), "the token %s sends in %s", d.name, t)
+						Expect(c.Subject).To(Equal(readerSubject(t)), "whose token %s sends in %s", d.name, t)
+					}
+				}
+				Expect(checked).To(BeNumerically(">", 0), "copies of an upstream with its own header values")
+			})
+
 		It("removes every copy from Grafana when the upstream data source is deleted", func(ctx SpecContext) {
 			name := tempName("temp-ds")
 			up := datasourceObject(upstreamDatasource{name: name, uid: name, title: name, typ: "prometheus"})
@@ -170,8 +194,7 @@ func readerTokenSpecs() {
 						e := expectEcho(ctx, id, d.uid, HaveField("Authorization", HavePrefix("Bearer ")))
 						c, err := bearerClaims(e.Authorization)
 						Expect(err).NotTo(HaveOccurred(), "the token %s sends in %s", d.name, t)
-						Expect(c.Subject).To(Equal("system:serviceaccount:"+ns+":"+reader),
-							"whose token %s sends in %s", d.name, t)
+						Expect(c.Subject).To(Equal(readerSubject(t)), "whose token %s sends in %s", d.name, t)
 						// Only the gateways' audience: a token that also named the
 						// API server's would work against it too.
 						Expect(c.Audience).To(Equal([]string{tokenAudience}),

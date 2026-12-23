@@ -146,8 +146,8 @@ func (r reach) String() string {
 	return strings.Join(r.only, " and ") + " only"
 }
 
-// upstreamDatasource is a GrafanaDatasource the platform team writes, with an
-// X-Scope-OrgID header slot, pointing at the echo backend.
+// upstreamDatasource is a GrafanaDatasource the platform team writes,
+// pointing at the echo backend.
 type upstreamDatasource struct {
 	name, uid, title, typ string
 	// path is the URL path on the echo backend.
@@ -161,7 +161,14 @@ type upstreamDatasource struct {
 	// upstreamSecret also sends X-Upstream-Secret, whose value comes from a
 	// Secret through the upstream valuesFrom.
 	upstreamSecret bool
-	reach          reach
+	// ownHeaders gives the upstream inline values of its own in its
+	// X-Scope-OrgID slot (platformTenant) and in an Authorization slot
+	// (platformToken). A tenant's copy must send the tenant and the
+	// tenant's reader token instead.
+	ownHeaders bool
+	// noTenantSlot leaves out the X-Scope-OrgID header slot.
+	noTenantSlot bool
+	reach        reach
 	// why says, for a spec's name, what gives it its reach.
 	why string
 }
@@ -181,11 +188,27 @@ var upstreamDatasources = []upstreamDatasource{
 		why: `mto.grafana/disabled: "true"`},
 	{name: "private", uid: "private", title: "Private", typ: "prometheus", echoPath: "/echo",
 		private: true, reach: nobody, why: "no allowCrossNamespaceImport"},
+	{name: "gateway", uid: "gateway", title: "Gateway", typ: "prometheus", echoPath: "/echo",
+		ownHeaders: true, reach: everyTenant, why: "its own X-Scope-OrgID and Authorization values"},
+	{name: "plain", uid: "plain", title: "Plain", typ: "prometheus", echoPath: "/echo",
+		noTenantSlot: true, reach: nobody, why: "no X-Scope-OrgID header slot"},
 }
 
 // upstreamSecretValue is what the Secret behind the metrics data source
 // holds: a fixture value, no credential.
 const upstreamSecretValue = "e2e-upstream-value"
+
+// The values an upstream with ownHeaders sends itself: fixture values, no
+// credential.
+const (
+	platformTenant = "platform"
+	platformToken  = "Bearer e2e-platform-token"
+)
+
+// readerSubject is the token subject of tenant's reader ServiceAccount.
+func readerSubject(tenant string) string {
+	return "system:serviceaccount:" + ns + ":grafana-reader-" + tenant
+}
 
 // unionTitle is the name of the union trace data source in a view; its
 // X-Scope-OrgID joins the person's tenants, sorted, with unionSeparator, the

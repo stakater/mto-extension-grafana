@@ -157,7 +157,7 @@ func aggregatedViewSpecs() {
 					gm.Expect(e.XScopeOrgID).To(Equal(t))
 					c, err := bearerClaims(e.Authorization)
 					gm.Expect(err).NotTo(HaveOccurred())
-					gm.Expect(c.Subject).To(Equal("system:serviceaccount:" + ns + ":grafana-reader-" + t))
+					gm.Expect(c.Subject).To(Equal(readerSubject(t)))
 				}).WithContext(ctx).Should(Succeed(), "what %s sends in the view of %s", name, email)
 			}
 		})

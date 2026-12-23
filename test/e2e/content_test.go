@@ -97,7 +97,17 @@ func applyUpstreamContent(ctx context.Context) {
 func datasourceObject(d upstreamDatasource) *unstructured.Unstructured {
 	u := object(upstreamGroup, "GrafanaDatasource", ns, d.name)
 	u.SetAnnotations(d.annotations)
-	jsonData := map[string]any{"httpHeaderName1": "X-Scope-OrgID"}
+	jsonData, secure := map[string]any{}, map[string]any{}
+	// header puts a header into the next slot, 1, 2, 3: Grafana stops at the
+	// first missing one. value, when not "", is the upstream's own value.
+	header := func(name, value string) string {
+		slot := fmt.Sprint(len(jsonData) + 1)
+		jsonData["httpHeaderName"+slot] = name
+		if value != "" {
+			secure["httpHeaderValue"+slot] = value
+		}
+		return slot
+	}
 	ds := map[string]any{
 		"uid": d.uid, "name": d.title, "type": d.typ, "access": "proxy", "url": echoURL + d.path,
 		"jsonData": jsonData,
@@ -106,13 +116,25 @@ func datasourceObject(d upstreamDatasource) *unstructured.Unstructured {
 	if !d.private {
 		spec["allowCrossNamespaceImport"] = true
 	}
+	if !d.noTenantSlot {
+		value := ""
+		if d.ownHeaders {
+			value = platformTenant
+		}
+		header("X-Scope-OrgID", value)
+	}
+	if d.ownHeaders {
+		header("Authorization", platformToken)
+	}
 	if d.upstreamSecret {
-		jsonData["httpHeaderName2"] = "X-Upstream-Secret"
-		ds["secureJsonData"] = map[string]any{"httpHeaderValue2": "${UPSTREAM_KEY}"}
+		slot := header("X-Upstream-Secret", "${UPSTREAM_KEY}")
 		spec["valuesFrom"] = []any{map[string]any{
-			"targetPath": "secureJsonData.httpHeaderValue2",
+			"targetPath": "secureJsonData.httpHeaderValue" + slot,
 			"valueFrom":  map[string]any{"secretKeyRef": map[string]any{"name": upstreamSecretName, "key": "UPSTREAM_KEY"}},
 		}}
+	}
+	if len(secure) > 0 {
+		ds["secureJsonData"] = secure
 	}
 	u.Object["spec"] = spec
 	return u

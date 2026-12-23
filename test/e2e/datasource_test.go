@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // datasourceByName returns the row of upstreamDatasources called name.
@@ -49,22 +50,36 @@ func expectEcho(ctx context.Context, orgID int64, uid string, check OmegaMatcher
 	return e
 }
 
-// expectRecorded waits until grafana-config-operator records each
-// GrafanaOrgDatasource's copy in its status. A GrafanaOrgDatasource deleted
-// before that leaves its copy in Grafana (grafana-config-operator issue #19),
-// so a spec that deletes copies waits for this first.
-func expectRecorded(ctx context.Context) {
+// expectRecorded waits until grafana-config-operator records, in the status
+// of each GrafanaOrgDatasource that match selects, the UID of its copy and
+// the organization. A GrafanaOrgDatasource deleted before that leaves its
+// copy in Grafana (stakater-ab/grafana-config-operator#19), so a spec waits
+// for this before it deletes copies. want is how many match selects: a
+// renamed field then fails the wait, never passes it.
+func expectRecorded(ctx context.Context, want int, match func(unstructured.Unstructured) bool) {
 	GinkgoHelper()
-	Eventually(func() ([]string, error) {
+	Eventually(func(g Gomega) {
 		all, err := list(ctx, gcoGroup, "GrafanaOrgDatasource", ns)
-		var unrecorded []string
+		g.Expect(err).NotTo(HaveOccurred())
+		var selected, unrecorded []string
 		for _, u := range all {
-			if str(u, "status", "uid") != str(u, "spec", "datasource", "uid") {
+			if !match(u) {
+				continue
+			}
+			selected = append(selected, u.GetName())
+			uid := str(u, "status", "uid")
+			if uid == "" || uid != str(u, "spec", "datasource", "uid") || num(u, "status", "orgId") == 0 {
 				unrecorded = append(unrecorded, u.GetName())
 			}
 		}
-		return unrecorded, err
-	}).WithContext(ctx).Should(BeEmpty(), "GrafanaOrgDatasources whose copy the operator hasn't recorded")
+		g.Expect(selected).To(HaveLen(want), "the GrafanaOrgDatasources the spec deletes")
+		g.Expect(unrecorded).To(BeEmpty(), "GrafanaOrgDatasources whose copy the operator hasn't recorded")
+	}).WithContext(ctx).Should(Succeed())
+}
+
+// ofTenant selects the GrafanaOrgDatasources of tenant.
+func ofTenant(tenant string) func(unstructured.Unstructured) bool {
+	return func(u unstructured.Unstructured) bool { return u.GetLabels()[tenantLabel] == tenant }
 }
 
 // tempName returns a name no fixture row and no earlier run uses.
@@ -159,8 +174,10 @@ func datasourceSpecs() {
 			}
 
 			// A copy deleted before the operator records it in its status
-			// stays in Grafana (grafana-config-operator issue #19).
-			expectRecorded(ctx)
+			// stays in Grafana (stakater-ab/grafana-config-operator#19).
+			expectRecorded(ctx, len(startTenants), func(u unstructured.Unstructured) bool {
+				return str(u, "spec", "datasource", "uid") == name
+			})
 
 			By("deleting the upstream data source")
 			deleteAndWait(ctx, up)

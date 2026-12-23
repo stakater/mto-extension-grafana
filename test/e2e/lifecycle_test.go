@@ -26,6 +26,10 @@ const (
 	longGrace  = 10 * time.Minute
 )
 
+// quickTenant is made and deleted at once by the spec of
+// stakater-ab/grafana-config-operator#19.
+const quickTenant = "team-q"
+
 // graceValues sets organizations.deletionGracePeriod.
 func graceValues(grace time.Duration) string {
 	return valuesFile("grace-"+grace.String(), "organizations:\n  deletionGracePeriod: \""+grace.String()+"\"\n")
@@ -108,7 +112,7 @@ func lifecycleSpecs() {
 				expectGrace(ctx, lateTenant, shortGrace)
 				id := orgID(ctx, lateTenant)
 
-				expectRecorded(ctx)
+				expectRecorded(ctx, len(datasourceUIDs(lateTenant)), ofTenant(lateTenant))
 				deleted := time.Now()
 				deleteAndWait(ctx, tenant(lateTenant))
 				Eventually(func() ([]Datasource, error) {
@@ -139,7 +143,7 @@ func lifecycleSpecs() {
 				Expect(admin.createDashboard(ctx, id, hand, "Made by hand "+hand, "")).To(Succeed())
 
 				By("deleting the tenant until its GrafanaOrganization is gone")
-				expectRecorded(ctx)
+				expectRecorded(ctx, len(datasourceUIDs(lateTenant)), ofTenant(lateTenant))
 				deleteAndWait(ctx, tenant(lateTenant))
 				Eventually(func() (bool, error) {
 					return gone(ctx, object(gcoGroup, "GrafanaOrganization", ns, lateTenant))
@@ -151,6 +155,35 @@ func lifecycleSpecs() {
 				Expect(expectTenantReady(ctx, lateTenant, newTenantBound)).To(Equal(id), "the organization ID of %s", lateTenant)
 				Expect(orgHasDashboard(ctx, id, "Made by hand "+hand)).To(BeTrue(), "the dashboard made by hand in %s", lateTenant)
 			})
+
+		// Pending until the operator fixes #19: a GrafanaOrgDatasource deleted
+		// before the operator records its copy in its status leaves the copy
+		// in Grafana, and the other specs wait for that record before they
+		// delete. Make it an It when #19 is fixed.
+		PIt("removes the data sources of a tenant deleted as soon as they are in Grafana "+
+			"(stakater-ab/grafana-config-operator#19)", func(ctx SpecContext) {
+			apply(ctx, tenant(quickTenant))
+			DeferCleanup(deleteAndWait, tenant(quickTenant))
+			var id int64
+			Eventually(func(g Gomega) {
+				o, err := admin.orgByName(ctx, quickTenant)
+				g.Expect(err).NotTo(HaveOccurred())
+				id = o.ID
+				all, err := admin.datasources(ctx, id)
+				g.Expect(err).NotTo(HaveOccurred())
+				uids := make([]string, 0, len(all))
+				for _, d := range all {
+					uids = append(uids, d.UID)
+				}
+				g.Expect(uids).To(ConsistOf(datasourceUIDs(quickTenant)), "the data sources of %s", quickTenant)
+			}).WithContext(ctx).WithTimeout(newTenantBound).WithPolling(pollInterval / 4).Should(Succeed())
+
+			By("deleting the tenant at once")
+			deleteAndWait(ctx, tenant(quickTenant))
+			Eventually(func() ([]Datasource, error) {
+				return admin.datasources(ctx, id)
+			}).WithContext(ctx).WithTimeout(shortGrace).Should(BeEmpty(), "the data sources of %s", quickTenant)
+		})
 	})
 }
 

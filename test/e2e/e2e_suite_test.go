@@ -471,12 +471,15 @@ func valuesFile(name, values string) string {
 }
 
 // applyTenants makes the start tenants and removes what an interrupted run on
-// a kept cluster left: the late tenant and the upstream resources specs made.
+// a kept cluster left: the tenants specs add and the upstream resources specs
+// made.
 func applyTenants(ctx context.Context) {
 	for _, t := range startTenants {
 		apply(ctx, tenant(t))
 	}
-	deleteAndWait(ctx, tenant(lateTenant))
+	for _, t := range []string{lateTenant, quickTenant} {
+		deleteAndWait(ctx, tenant(t))
+	}
 	for _, kind := range []string{"GrafanaDashboard", "GrafanaFolder", "GrafanaDatasource"} {
 		items, err := list(ctx, upstreamGroup, kind, ns, client.MatchingLabels{tempLabel: "true"})
 		Expect(err).NotTo(HaveOccurred())

@@ -19,18 +19,21 @@ the operator's internals again: the operator has its own real-Grafana suite.
 | Group | Promise | File |
 |---|---|---|
 | Install | Both Templates and the parent TemplateInstance are applied; one child TemplateInstance per tenant; every rendered resource is `Ready`; each tenant has an organization from a `GrafanaOrganization` labelled `stakater.com/tenant` | `install_test.go` |
-| Sign-in | Each person sees exactly the organizations and roles that their Dex groups give, and browses each tenant's dashboards and data; `upper`, `lower`, `\|\|` and role names in any case after a `helm upgrade` | `signin_test.go` |
-| Data sources | A copy of each eligible upstream data source in each tenant it names, with the same UID; `mto.grafana/tenant`, `mto.grafana/disabled` and `allowCrossNamespaceImport`; the tenant's `X-Scope-OrgID` and Loki path; an upstream `valuesFrom` Secret value; deleting the upstream removes the copies | `datasource_test.go` |
-| Reader tokens | Each tenant's data sources send `Authorization: Bearer` with a token of `grafana-reader-<tenant>` for the gateways' audience; no two tenants share a subject | `datasource_test.go` |
-| Dashboards and folders | A copy in each tenant it names, in its upstream folder or in "Default" (`org-<id>-default`); folder permissions; deleting the upstream removes the copies and keeps a folder that holds a hand-made dashboard | `dashboard_test.go` |
-| Aggregated views | `Aggregate View — <login>` as Viewer, with a folder per tenant, the view-only dashboards, the mirrored data sources and the union trace data source; no view without a tenant | `view_test.go` |
+| Sign-in | Each person sees exactly the organizations and roles that their Dex groups give, and browses each tenant's dashboards and data; an exact server-admin match (`cluster-admins` is no server admin); `upper`, `lower`, `\|\|` and role names in any case after a `helm upgrade` | `signin_test.go` |
+| Data sources | A copy of each eligible upstream data source in each tenant it names, with the same UID; `mto.grafana/tenant`, `mto.grafana/disabled`, `allowCrossNamespaceImport` and the `X-Scope-OrgID` slot; the tenant's `X-Scope-OrgID` and Loki path; an upstream `valuesFrom` Secret value; the tenant and the reader token win over an upstream's own values in their slots; deleting the upstream removes the copies | `datasource_test.go` |
+| Reader tokens | Each tenant's data sources send `Authorization: Bearer` with a token of `grafana-reader-<tenant>` for the gateways' audience only; no two tenants share a subject | `datasource_test.go` |
+| Dashboards and folders | A copy in each tenant it names, in its upstream folder or in "Default" (`org-<id>-default`); `dashboards.folderPermissions` replaces each folder's list, also after a `helm upgrade` to a list Grafana never makes by itself; deleting the upstream removes the copies and keeps a folder that holds a hand-made dashboard | `dashboard_test.go` |
+| Aggregated views | `Aggregate View — <login>` as Viewer, with a folder per tenant, the view-only dashboards, the mirrored data sources and the union trace data source; each dashboard in a view reads the reader's copy, or the union data source; no view without a tenant | `view_test.go` |
 | Template Operator sync | `sync.mode: revert` puts back a hand edit of a rendered resource | `sync_test.go` |
 | Tenant lifecycle | A new tenant gets its organization, content and a working sign-in within a measured bound; a deleted tenant's data sources go at once and its organization after the grace; a tenant that comes back before the grace keeps its organization ID and content | `lifecycle_test.go` |
 | `helm uninstall` | The Templates and the parent TemplateInstance stay, so no organization or data source goes | `sync_test.go` |
 
-The specs run in this order. Each one puts back what it changes. A spec that
-needs other chart values runs `helm upgrade` with them, as a user does, and
-puts the suite's values back when it ends.
+The suite has 46 specs and 1 pending spec. They run in this order. Each one
+puts back what it changes. A spec that needs other chart values runs `helm
+upgrade` with them, as a user does, and puts the suite's values back when it
+ends. [`values-e2e.yaml`](values-e2e.yaml) sets
+`aggregatedViews.deletionGracePeriod` to `"0s"`, so a view that a spec gives
+someone for a moment goes at the operator's next pass.
 
 ## The fixture
 
@@ -108,8 +111,8 @@ cluster's kubeconfig.
 
 ## Measured times
 
-From the CI run on the pull request that added the suite (GitHub's
-`ubuntu-latest`, no image cache), 41 of 41 specs passed:
+From a CI run of the first version of the suite, with 41 specs (GitHub's
+`ubuntu-latest`, no image cache); all 41 passed:
 
 | Step | Time |
 |---|---|
@@ -151,8 +154,10 @@ the suite on each pull request that changes `charts/`, `test/e2e/`, the
 `Makefile` or the workflow, for every base branch. It checks out both
 operators at the pinned commits with the organization secret
 `STAKATER_AB_REPOS`. Run it by hand (workflow_dispatch) with `operator_ref`
-and `tov2_ref` to try other commits, branches or tags. A failed run uploads
-the diagnostics as the artifact `e2e-diagnostics`.
+and `tov2_ref` to try other commits. Each must be a full 40-character commit
+SHA, as in `refs.env`: the workflow passes no other value on. Every action is
+pinned to a commit, and Helm to v4.3.3. A failed or cancelled run uploads the
+diagnostics as the artifact `e2e-diagnostics`.
 
 ## Known operator issues
 
@@ -162,7 +167,9 @@ the diagnostics as the artifact `e2e-diagnostics`.
   doesn't assert that views are written once.
 - `grafana-config-operator` issue #19: a data source deleted before the
   operator records it in its status stays in Grafana. The delete specs
-  wait until the operator records every copy, then delete the upstream.
+  wait until the operator records each copy that they delete. The pending
+  spec "removes the data sources of a tenant deleted as soon as they are in
+  Grafana" checks the promise itself. Make it an `It` when #19 is fixed.
 - `mto-extension-grafana` issue #54: a tenant that comes back gets a new,
   empty organization when Template Operator renders it after the grace. The
   suite brings the tenant back with a grace of 10 minutes.

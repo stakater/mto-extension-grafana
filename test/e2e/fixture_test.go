@@ -9,6 +9,7 @@ package e2e
 // A new tenant, person or upstream resource is one row.
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -243,6 +244,10 @@ type upstreamDashboard struct {
 // aggregate-view-folder annotation.
 const viewOnlyFolder = "Platform Dashboards"
 
+// panelDatasource is the upstream data source the one panel of every
+// upstream dashboard reads.
+const panelDatasource = "tempo"
+
 var upstreamDashboards = []upstreamDashboard{
 	{name: "shop-logs", uid: "shop-logs", title: "Shop logs", folder: "shop", reach: everyTenant,
 		why: "no annotation"},
@@ -290,13 +295,18 @@ func tenantDashboards(tenant string) []string {
 }
 
 // viewDashboards returns what the aggregated view of a person in tenants
-// holds, as dashboardPaths prints it: one top folder per tenant, titled
-// "[<tenant>]" (folderPrefix with Grafana's trim), holding that tenant's
-// dashboards; a dashboard of the "Default" folder straight in it, one of
-// another folder in a sub-folder of that title; and the view-only
-// dashboards of those tenants in their own folder.
-func viewDashboards(tenants []string) []string {
-	var out []string
+// holds, as dashboardPaths prints it, each with the name of the data source
+// its panel reads there (chart README, "Aggregated views"):
+//   - one top folder per tenant, titled "[<tenant>]" (folderPrefix with
+//     Grafana's trim), holding that tenant's dashboards: one of the "Default"
+//     folder straight in it, one of another folder in a sub-folder of that
+//     title. Each reads that tenant's copy.
+//   - the view-only dashboards of those tenants in their own folder. Each
+//     reads the person's copy when its tenants give them one tenant, and the
+//     union data source when they give two or more.
+func viewDashboards(tenants []string) map[string]string {
+	source := datasourceByName(panelDatasource)
+	out := map[string]string{}
 	for _, t := range tenants {
 		for _, d := range upstreamDashboards {
 			if d.viewOnly || !d.reach.has(t) {
@@ -306,16 +316,33 @@ func viewDashboards(tenants []string) []string {
 			if d.folder != "" {
 				p += upstreamFolders[d.folder] + "/"
 			}
-			out = append(out, p+d.title)
+			out[p+d.title] = viewCopyName(source, t)
 		}
 	}
 	for _, d := range upstreamDashboards {
-		if d.viewOnly && slices.ContainsFunc(tenants, d.reach.has) {
-			out = append(out, viewOnlyFolder+"/"+d.title)
+		if !d.viewOnly {
+			continue
+		}
+		var audience []string
+		for _, t := range tenants {
+			if d.reach.has(t) {
+				audience = append(audience, t)
+			}
+		}
+		switch len(audience) {
+		case 0:
+		case 1:
+			out[viewOnlyFolder+"/"+d.title] = viewCopyName(source, audience[0])
+		default:
+			out[viewOnlyFolder+"/"+d.title] = unionTitle
 		}
 	}
-	sort.Strings(out)
 	return out
+}
+
+// viewCopyName is the name of tenant's copy of d in an aggregated view.
+func viewCopyName(d upstreamDatasource, tenant string) string {
+	return fmt.Sprintf("%s (%s)", d.title, tenant)
 }
 
 // viewOrgName is the name of the aggregated view of the person who signs in

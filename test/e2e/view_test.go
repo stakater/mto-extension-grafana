@@ -5,6 +5,8 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,7 +51,7 @@ func viewDatasources(tenants []string) []string {
 	for _, t := range tenants {
 		for _, d := range upstreamDatasources {
 			if d.reach.has(t) {
-				out = append(out, fmt.Sprintf("%s (%s)", d.title, t))
+				out = append(out, viewCopyName(d, t))
 			}
 		}
 	}
@@ -95,10 +97,21 @@ func aggregatedViewSpecs() {
 	Describe("Aggregated views", func() {
 		withView := []any{func(ctx SpecContext, email string) {
 			tenants := personByEmail(email).tenantsWith(startTenants)
+			want := viewDashboards(tenants)
 			g, id := expectView(ctx, email)
 			Eventually(func(gm Gomega) {
-				gm.Expect(g.dashboardPaths(ctx, id, "")).To(Equal(viewDashboards(tenants)), "the dashboards in the view")
+				gm.Expect(g.dashboardPaths(ctx, id, "")).To(Equal(slices.Sorted(maps.Keys(want))), "the dashboards in the view")
 				gm.Expect(datasourceNames(ctx, admin, id)).To(Equal(viewDatasources(tenants)), "the data sources in the view")
+				entries, err := g.dashboardEntries(ctx, id, "")
+				gm.Expect(err).NotTo(HaveOccurred())
+				for _, e := range entries {
+					uid, err := datasourceUID(ctx, admin, id, want[e.Path])
+					gm.Expect(err).NotTo(HaveOccurred())
+					model, err := g.dashboardModel(ctx, id, e.UID)
+					gm.Expect(err).NotTo(HaveOccurred())
+					gm.Expect(panelDatasourceUIDs(model)).To(Equal([]string{uid}),
+						"the data sources %s reads: %s's UID", e.Path, want[e.Path])
+				}
 			}).WithContext(ctx).Should(Succeed(), "the view of %s", email)
 		}}
 		var without []any
@@ -114,8 +127,8 @@ func aggregatedViewSpecs() {
 				without = append(without, Entry(p.email, p.email))
 			}
 		}
-		DescribeTable("gives everyone with a tenant a view of their tenants, as Viewer, with a folder per tenant",
-			withView...)
+		DescribeTable("gives everyone with a tenant a view of their tenants, as Viewer, with a folder per tenant "+
+			"and each dashboard reading their own data sources", withView...)
 
 		DescribeTable("gives no view to a person without a tenant", append([]any{func(ctx SpecContext, email string) {
 			signInAs(ctx, email)

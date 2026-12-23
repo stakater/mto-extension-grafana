@@ -4,7 +4,8 @@ name: E2E Full Stack
 # the bootstrap chart, grafana-config-operator, Grafana and Dex on a kind
 # cluster. It runs for every base branch, so a stacked pull request is
 # checked too. workflow_dispatch can try other commits of the two operators
-# than the ones test/e2e/refs.env pins.
+# than the ones test/e2e/refs.env pins. Every action is pinned to a commit,
+# with its release in a comment: the job holds the STAKATER_AB_REPOS token.
 on:
   pull_request:
     paths:
@@ -15,11 +16,11 @@ on:
   workflow_dispatch:
     inputs:
       operator_ref:
-        description: 'grafana-config-operator commit, branch or tag (empty: test/e2e/refs.env)'
+        description: 'grafana-config-operator commit, a full 40-character SHA (empty: test/e2e/refs.env)'
         required: false
         default: ''
       tov2_ref:
-        description: 'template-operator-v2 commit, branch or tag (empty: test/e2e/refs.env)'
+        description: 'template-operator-v2 commit, a full 40-character SHA (empty: test/e2e/refs.env)'
         required: false
         default: ''
 
@@ -30,9 +31,11 @@ jobs:
   test-e2e:
     name: Run the full-stack e2e suite
     runs-on: ubuntu-latest
-    # The suite stops itself after E2E_TIMEOUT (45m in the Makefile), which
-    # leaves time for the image builds and the cluster before it, and the
-    # cluster delete and the diagnostics upload after it.
+    # The suite stops itself after E2E_TIMEOUT (45m in the Makefile). The
+    # two operator image builds run inside it, in its BeforeSuite (8m
+    # uncached on CI, the specs 8m more). The rest of the 90 minutes is for
+    # the steps before the suite and for the cluster delete and the
+    # diagnostics upload after it.
     timeout-minutes: 90
     steps:
       # The two operator builds and the kind node's copies of every image
@@ -44,21 +47,32 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      # refs.env is the one place that names the operators' commits.
+      # refs.env is the one place that names the operators' commits. The
+      # pull request and the person who runs the workflow write refs.env and
+      # the inputs, so only OPERATOR_REF and TOV2_REF, each a full commit
+      # SHA, reach $GITHUB_ENV, never another variable.
       - name: Read the pinned commits
         env:
           OPERATOR_INPUT: ${{ inputs.operator_ref }}
           TOV2_INPUT: ${{ inputs.tov2_ref }}
         run: |
-          grep -E '^[A-Z0-9_]+=' test/e2e/refs.env >> "$GITHUB_ENV"
-          if [ -n "$OPERATOR_INPUT" ]; then echo "OPERATOR_REF=$OPERATOR_INPUT" >> "$GITHUB_ENV"; fi
-          if [ -n "$TOV2_INPUT" ]; then echo "TOV2_REF=$TOV2_INPUT" >> "$GITHUB_ENV"; fi
+          set -euo pipefail
+          pinned() { grep -E "^$1=" test/e2e/refs.env | cut -d= -f2- || true; }
+          operator="${OPERATOR_INPUT:-$(pinned OPERATOR_REF)}"
+          tov2="${TOV2_INPUT:-$(pinned TOV2_REF)}"
+          for pair in "OPERATOR_REF:$operator" "TOV2_REF:$tov2"; do
+            if ! [[ "${pair#*:}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::${pair%%:*} must be one full 40-character commit SHA"
+              exit 1
+            fi
+          done
+          { echo "OPERATOR_REF=$operator"; echo "TOV2_REF=$tov2"; } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: stakater-ab/grafana-config-operator
           ref: ${{ env.OPERATOR_REF }}
@@ -66,7 +80,7 @@ jobs:
           path: .e2e/grafana-config-operator
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: stakater-ab/template-operator-v2
           ref: ${{ env.TOV2_REF }}
@@ -74,12 +88,16 @@ jobs:
           path: .e2e/template-operator-v2
           persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: test/e2e/go.mod
           cache-dependency-path: test/e2e/go.sum
 
-      - uses: azure/setup-helm@v4
+      # The Helm the suite last passed with: a new Helm is a change to try,
+      # not one a run picks up by itself.
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.3.3
 
       # kind v0.30.0 publishes the kindest/node:v1.33.4 image that
       # test/e2e/kind-config.yaml pins.
@@ -95,19 +113,18 @@ jobs:
       - name: Run the guard, run and token-reader unit tests
         run: make test-e2e-unit
 
-      # A branch or tag from workflow_dispatch is passed on as the commit the
-      # checkout resolved it to, so the image tag names a commit.
+      # The Makefile's include of refs.env would win over the environment, so
+      # the commits go on the command line.
       - name: Run the e2e suite
         run: |
           make test-e2e \
-            OPERATOR_REPO="$PWD/.e2e/grafana-config-operator" \
-            OPERATOR_REF="$(git -C .e2e/grafana-config-operator rev-parse HEAD)" \
-            TOV2_REPO="$PWD/.e2e/template-operator-v2" \
-            TOV2_REF="$(git -C .e2e/template-operator-v2 rev-parse HEAD)"
+            OPERATOR_REPO="$PWD/.e2e/grafana-config-operator" OPERATOR_REF="$OPERATOR_REF" \
+            TOV2_REPO="$PWD/.e2e/template-operator-v2" TOV2_REF="$TOV2_REF"
 
+      # Also when the job timeout cancels the run.
       - name: Upload the diagnostics of failed specs
-        if: failure()
-        uses: actions/upload-artifact@v4
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-diagnostics
           path: test/e2e/diagnostics/

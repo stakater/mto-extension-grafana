@@ -255,9 +255,13 @@ func (g *grafanaAPI) folders(ctx context.Context, orgID int64) ([]Folder, error)
 	return out, err
 }
 
-// FolderPermission is one entry of a folder's permission list.
+// FolderPermission is one entry of a folder's permission list: for a role,
+// a user or a team.
 type FolderPermission struct {
 	Role       string `json:"role"`
+	UserID     int64  `json:"userId"`
+	UserLogin  string `json:"userLogin"`
+	TeamID     int64  `json:"teamId"`
 	Permission int    `json:"permission"`
 	Inherited  bool   `json:"inherited"`
 }

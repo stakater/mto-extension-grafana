@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -278,6 +280,27 @@ func (g *grafanaAPI) folderPermissions(ctx context.Context, orgID int64, uid str
 // "folder/sub-folder/title", sorted, with every folder on the way: what a
 // person sees when they browse. A dashboard at the top is just its title.
 func (g *grafanaAPI) dashboardPaths(ctx context.Context, orgID int64, tag string) ([]string, error) {
+	entries, err := g.dashboardEntries(ctx, orgID, tag)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Path)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// DashboardEntry is a dashboard's path, as dashboardPaths prints it, and its
+// UID.
+type DashboardEntry struct {
+	Path, UID string
+}
+
+// dashboardEntries lists the dashboards of organization orgID as
+// dashboardPaths does, each with its UID.
+func (g *grafanaAPI) dashboardEntries(ctx context.Context, orgID int64, tag string) ([]DashboardEntry, error) {
 	hits, err := g.dashboards(ctx, orgID, tag)
 	if err != nil {
 		return nil, err
@@ -298,7 +321,7 @@ func (g *grafanaAPI) dashboardPaths(ctx context.Context, orgID int64, tag string
 		}
 		return strings.Join(parts, "/"), nil
 	}
-	out := make([]string, 0, len(hits))
+	out := make([]DashboardEntry, 0, len(hits))
 	for _, h := range hits {
 		p, err := path(h.FolderUID)
 		if err != nil {
@@ -307,10 +330,41 @@ func (g *grafanaAPI) dashboardPaths(ctx context.Context, orgID int64, tag string
 		if p != "" {
 			p += "/"
 		}
-		out = append(out, p+h.Title)
+		out = append(out, DashboardEntry{Path: p + h.Title, UID: h.UID})
 	}
-	sort.Strings(out)
 	return out, nil
+}
+
+// dashboardModel reads the model of dashboard uid in organization orgID.
+func (g *grafanaAPI) dashboardModel(ctx context.Context, orgID int64, uid string) (map[string]any, error) {
+	var out struct {
+		Dashboard map[string]any `json:"dashboard"`
+	}
+	err := g.do(ctx, http.MethodGet, "/api/dashboards/uid/"+url.PathEscape(uid), orgID, nil, &out)
+	return out.Dashboard, err
+}
+
+// panelDatasourceUIDs returns the data source UIDs that the panels of a
+// dashboard model, and their queries, read: each once, sorted.
+func panelDatasourceUIDs(model map[string]any) []string {
+	uids := map[string]bool{}
+	ref := func(node any) {
+		m, _ := node.(map[string]any)
+		ds, _ := m["datasource"].(map[string]any)
+		if uid, _ := ds["uid"].(string); uid != "" {
+			uids[uid] = true
+		}
+	}
+	panels, _ := model["panels"].([]any)
+	for _, p := range panels {
+		ref(p)
+		panel, _ := p.(map[string]any)
+		targets, _ := panel["targets"].([]any)
+		for _, t := range targets {
+			ref(t)
+		}
+	}
+	return slices.Sorted(maps.Keys(uids))
 }
 
 // OrgMembership is one organization a user belongs to.

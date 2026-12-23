@@ -149,17 +149,18 @@ func folderObject(name, title string) *unstructured.Unstructured {
 }
 
 // dashboardObject is the GrafanaDashboard of d: one panel that reads the
-// tempo data source.
+// panelDatasource data source.
 func dashboardObject(d upstreamDashboard) *unstructured.Unstructured {
 	u := object(upstreamGroup, "GrafanaDashboard", ns, d.name)
 	u.SetAnnotations(d.annotations)
+	source := datasourceByName(panelDatasource)
+	ref := func() map[string]any { return map[string]any{"type": source.typ, "uid": source.uid} }
 	model, err := json.Marshal(map[string]any{
 		"uid": d.uid, "title": d.title, "schemaVersion": 39,
 		"panels": []any{map[string]any{
 			"type": "table", "title": "Traces", "gridPos": map[string]any{"x": 0, "y": 0, "w": 24, "h": 8},
-			"datasource": map[string]any{"type": "tempo", "uid": "tempo"},
-			"targets": []any{map[string]any{"refId": "A", "datasource": map[string]any{"type": "tempo", "uid": "tempo"},
-				"queryType": "traceql", "query": "{}"}},
+			"datasource": ref(),
+			"targets":    []any{map[string]any{"refId": "A", "datasource": ref(), "queryType": "traceql", "query": "{}"}},
 		}},
 	})
 	if err != nil {

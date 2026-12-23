@@ -91,7 +91,24 @@ func signInSpecs() {
 			DeferCleanup(func(ctx SpecContext) {
 				helmUpgrade(ctx)
 				By("waiting until the default patterns are back in Grafana")
-				expectAccessEventually(ctx, personByEmail("uma@e2e.test"), map[string]string{})
+				for email := range underPatterns {
+					p := personByEmail(email)
+					expectAccessEventually(ctx, p, p.orgsWith(startTenants))
+				}
+				// A view pass that ran under the new patterns may have given a
+				// changed person a view. With no tenant left, it goes at the
+				// next pass (aggregatedViews.deletionGracePeriod in
+				// values-e2e.yaml).
+				By("waiting until no one without a tenant keeps a view")
+				for email := range underPatterns {
+					if len(personByEmail(email).tenantsWith(startTenants)) > 0 {
+						continue
+					}
+					Eventually(func() error {
+						_, err := admin.orgByName(ctx, viewOrgName(email))
+						return err
+					}).WithContext(ctx).Should(Satisfy(isNotFound), "the view of %s", email)
+				}
 			})
 
 			By("waiting until the new patterns are in Grafana")

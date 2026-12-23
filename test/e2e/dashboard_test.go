@@ -52,17 +52,58 @@ func folderByTitle(ctx context.Context, orgID int64, title string) (Folder, bool
 	return Folder{}, false, nil
 }
 
-// rolePermissions prints a folder's own role permissions, sorted, as
-// "Role:permission" (1 View, 2 Edit, 4 Admin).
-func rolePermissions(perms []FolderPermission) []string {
-	var out []string
+// ownPermissions prints a folder's own permission entries, sorted: a role's
+// as "Role:<permission>", a user's as "user <login>:<permission>" and a
+// team's as "team <id>:<permission>" (1 View, 2 Edit, 4 Admin).
+func ownPermissions(perms []FolderPermission) []string {
+	out := make([]string, 0, len(perms))
 	for _, p := range perms {
-		if !p.Inherited && p.Role != "" {
-			out = append(out, fmt.Sprintf("%s:%d", p.Role, p.Permission))
+		if p.Inherited {
+			continue
 		}
+		who := p.Role
+		switch {
+		case p.UserID != 0:
+			who = "user " + p.UserLogin
+		case p.TeamID != 0:
+			who = fmt.Sprintf("team %d", p.TeamID)
+		}
+		out = append(out, fmt.Sprintf("%s:%d", who, p.Permission))
 	}
 	sort.Strings(out)
 	return out
+}
+
+// The folder permissions of the chart's default dashboards.folderPermissions
+// (Viewer View, Editor Edit), and of otherFolderPermissions, which differ from
+// Grafana's own list for a new folder: Viewer Edit, and no Editor entry.
+var (
+	defaultFolderPermissions = []string{"Editor:2", "Viewer:1"}
+	otherFolderPermissions   = []string{"Viewer:2"}
+)
+
+const otherFolderPermissionValues = `dashboards:
+  folderPermissions:
+    - {role: Viewer, permission: Edit}
+`
+
+// expectFolderPermissions waits until every folder of every start tenant's
+// organization has exactly the own permission entries want.
+func expectFolderPermissions(ctx context.Context, want []string) {
+	GinkgoHelper()
+	for _, t := range startTenants {
+		id := orgID(ctx, t)
+		Eventually(func(g Gomega) {
+			folders, err := admin.folders(ctx, id)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(folders).NotTo(BeEmpty(), "the folders of %s", t)
+			for _, f := range folders {
+				perms, err := admin.folderPermissions(ctx, id, f.UID)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(ownPermissions(perms)).To(Equal(want), "the permissions of folder %s in %s", f.Title, t)
+			}
+		}).WithContext(ctx).Should(Succeed(), "the folder permissions of %s", t)
+	}
 }
 
 func dashboardSpecs() {
@@ -104,19 +145,18 @@ func dashboardSpecs() {
 				}
 			})
 
-		It("gives every folder it fills Viewer View and Editor Edit", func(ctx SpecContext) {
-			for _, t := range startTenants {
-				id := orgID(ctx, t)
-				folders, err := admin.folders(ctx, id)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(folders).NotTo(BeEmpty(), "the folders of %s", t)
-				for _, f := range folders {
-					perms, err := admin.folderPermissions(ctx, id, f.UID)
-					Expect(err).NotTo(HaveOccurred())
-					Expect(rolePermissions(perms)).To(Equal([]string{"Editor:2", "Viewer:1"}),
-						"the role permissions of folder %s in %s", f.Title, t)
-				}
-			}
+		It("replaces the permission list of every folder it fills with dashboards.folderPermissions, "+
+			"also after a helm upgrade", func(ctx SpecContext) {
+			expectFolderPermissions(ctx, defaultFolderPermissions)
+
+			By("changing dashboards.folderPermissions to a list Grafana never makes by itself")
+			DeferCleanup(func(ctx SpecContext) {
+				helmUpgrade(ctx)
+				By("waiting until the default folder permissions are back in Grafana")
+				expectFolderPermissions(ctx, defaultFolderPermissions)
+			})
+			helmUpgrade(ctx, valuesFile("folder-permissions", otherFolderPermissionValues))
+			expectFolderPermissions(ctx, otherFolderPermissions)
 		})
 
 		It("removes the copies when the upstream dashboard is deleted, and keeps a folder that holds a "+

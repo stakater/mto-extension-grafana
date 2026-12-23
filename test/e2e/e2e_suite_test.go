@@ -454,7 +454,7 @@ func waitForLeader(ctx context.Context, namespace, deployment string) {
 func helmUpgrade(ctx context.Context, extraValues ...string) {
 	GinkgoHelper()
 	args := []string{"upgrade", "--install", release, "charts/grafana-config-mto-bootstrap",
-		"--namespace", ns, "-f", "test/e2e/values-e2e.yaml"}
+		"--namespace", ns, "--timeout", helmWaitTimeout.String(), "-f", "test/e2e/values-e2e.yaml"}
 	for _, v := range extraValues {
 		args = append(args, "-f", v)
 	}

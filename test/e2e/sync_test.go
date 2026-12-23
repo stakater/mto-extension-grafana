@@ -57,7 +57,7 @@ func uninstallSpecs() {
 					before[t] = ds
 				}
 
-				_, err := helm(ctx, "uninstall", release, "--namespace", ns, "--wait")
+				_, err := helm(ctx, "uninstall", release, "--namespace", ns, "--wait", "--timeout", helmWaitTimeout.String())
 				Expect(err).NotTo(HaveOccurred())
 				DeferCleanup(func(ctx SpecContext) {
 					helmUpgrade(ctx)

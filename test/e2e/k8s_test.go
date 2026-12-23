@@ -37,6 +37,14 @@ const (
 	pollInterval   = time.Second
 	// commandTimeout bounds a command that waits for nothing.
 	commandTimeout = time.Minute
+	// helmWaitTimeout is the --timeout of a helm command that waits. helm
+	// gives up after it and is killed commandTimeout later, so a release is
+	// never left pending by the kill.
+	helmWaitTimeout = 2 * time.Minute
+	// apiTimeout bounds one Kubernetes API request: a hung request would
+	// otherwise block an Eventually's poll function, which Gomega can't
+	// interrupt, until the suite's timeout.
+	apiTimeout = 30 * time.Second
 	// waitDelay is how long run waits for a command's output to close once
 	// the command is killed or has exited.
 	waitDelay = 10 * time.Second
@@ -61,6 +69,7 @@ func connectCluster(ctx context.Context, dir string) {
 	cfg, err := clientcmd.RESTConfigFromKubeConfig([]byte(out))
 	Expect(err).NotTo(HaveOccurred())
 	cfg.QPS, cfg.Burst = 50, 100
+	cfg.Timeout = apiTimeout
 	s := runtime.NewScheme()
 	Expect(clientgoscheme.AddToScheme(s)).To(Succeed())
 	c, err := client.New(cfg, client.Options{Scheme: s})
@@ -126,10 +135,12 @@ func clusterArgs() []string {
 	return []string{"--kubeconfig", kubeconfigPath, "--context", "kind-" + clusterName}
 }
 
-// helm runs helm against the e2e cluster, whatever the current context.
+// helm runs helm against the e2e cluster, whatever the current context. A
+// command that may wait (install, upgrade, uninstall) passes --timeout
+// helmWaitTimeout.
 func helm(ctx context.Context, args ...string) (string, error) {
 	args = append([]string{"--kubeconfig", kubeconfigPath, "--kube-context", "kind-" + clusterName}, args...)
-	return run(ctx, 3*commandTimeout, "helm", args...)
+	return run(ctx, helmWaitTimeout+commandTimeout, "helm", args...)
 }
 
 // Group, versions and kinds the suite reads and writes, all as unstructured

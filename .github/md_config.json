@@ -3,6 +3,7 @@
     { "pattern": "^http://localhost" },
     { "pattern": "^http://127\\.0\\.0\\.1" },
     { "pattern": "^https?://docs\\.openshift\\.com/" },
-    { "pattern": "^https://github\\.com/stakater-ab/" }
+    { "pattern": "^https://github\\.com/stakater-ab/" },
+    { "pattern": "^\\.\\./\\.\\./guides/" }
   ]
 }

@@ -13,6 +13,7 @@ renders them for each tenant.
 | [`hack/grafana-config-demo`](hack/grafana-config-demo/README.md) | Scripts that move a cluster from the old extension to the chart and back, a rehearsal on `kind`, and the chart render tests. |
 | [`test/e2e`](test/e2e/README.md) | The full-stack e2e suite: Tenants, Template Operator v2, the chart, `grafana-config-operator`, Grafana and Dex on a kind cluster. |
 | [`docs/smoke`](docs/smoke) | Records of smoke tests on a live cluster. |
+| [`content`](content) | The user guide. [`stakater/mto-docs`](https://github.com/stakater/mto-docs) merges it into the MTO docs site at build time. It describes [the old extension](#the-old-extension) until the chart is released. Update it when a change alters what users see. |
 
 ## Test the chart
 

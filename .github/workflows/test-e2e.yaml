@@ -6,6 +6,7 @@ name: E2E Full Stack
 # checked too. workflow_dispatch can try other commits of the two operators
 # than the ones test/e2e/refs.env pins. Every action is pinned to a commit,
 # with its release in a comment: the job holds the STAKATER_AB_REPOS token.
+# A repository without that secret skips the suite: run it locally instead.
 on:
   pull_request:
     paths:
@@ -28,8 +29,30 @@ permissions:
   contents: read
 
 jobs:
+  # The suite checks out two private stakater-ab repositories with the
+  # STAKATER_AB_REPOS secret. A job's `if` can't read secrets, so this job
+  # tells test-e2e whether the repository has it.
+  token:
+    name: Look for the STAKATER_AB_REPOS secret
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.look.outputs.present }}
+    steps:
+      - id: look
+        env:
+          TOKEN: ${{ secrets.STAKATER_AB_REPOS }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No STAKATER_AB_REPOS secret: the e2e suite is skipped. Run it locally with make test-e2e (test/e2e/README.md)."
+          fi
+
   test-e2e:
     name: Run the full-stack e2e suite
+    needs: token
+    if: needs.token.outputs.present == 'true'
     runs-on: ubuntu-latest
     # The suite stops itself after E2E_TIMEOUT (45m in the Makefile). The
     # two operator image builds run inside it, in its BeforeSuite (8m

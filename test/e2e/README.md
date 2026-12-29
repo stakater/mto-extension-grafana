@@ -152,8 +152,10 @@ make test-e2e OPERATOR_REF=<commit> TOV2_REF=<commit>
 [`.github/workflows/test-e2e.yaml`](../../.github/workflows/test-e2e.yaml) runs
 the suite on each pull request that changes `charts/`, `test/e2e/`, the
 `Makefile` or the workflow, for every base branch. It checks out both
-operators at the pinned commits with the organization secret
-`STAKATER_AB_REPOS`. Run it by hand (workflow_dispatch) with `operator_ref`
+operators at the pinned commits with the secret `STAKATER_AB_REPOS`, because
+both repositories are private in `stakater-ab`. When the repository has no
+such secret, the workflow skips the suite and writes a notice: run the suite
+locally (see [Run it locally](#run-it-locally)). Run it by hand (workflow_dispatch) with `operator_ref`
 and `tov2_ref` to try other commits. Each must be a full 40-character commit
 SHA, as in `refs.env`: the workflow passes no other value on. Every action is
 pinned to a commit, and Helm to v4.3.3. A failed or cancelled run uploads the

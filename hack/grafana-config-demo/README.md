@@ -103,7 +103,7 @@ sources and dashboards again.
 
 The rehearsal used kind 1.33, `grafana-operator` v5.26.0, Grafana 13.2.7,
 Template Operator `main` (a07748b), and the current extension at `main`
-(895c156). The current extension started with two tenants.
+(00550d3). The current extension started with two tenants.
 
 | Step | Result |
 |---|---|

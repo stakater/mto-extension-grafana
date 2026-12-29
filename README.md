@@ -35,5 +35,5 @@ make test-e2e
 ## The old extension
 
 The Go operator that this repository held before is removed. Its last commit on
-`main` is `895c156`, and the tags `v0.0.1` to `v0.0.4` mark its releases. To fix
+`main` is `00550d3`, and the tags `v0.0.1` to `v0.0.4` mark its releases. To fix
 the old extension, make a branch from that commit.

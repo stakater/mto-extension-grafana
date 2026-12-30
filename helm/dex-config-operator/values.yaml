@@ -1,9 +1,0 @@
-controllerManager:
-  manager:
-    env:
-      DEX_ISSUER: https://dex-multi-tenant-operator.apps.example.com
-      DEX_NAMESPACE: dex
-      DEX_DEPLOYMENT: "dex"
-      DEX_CONFIG_SECRET: "dex"
-    image:
-      tag: v0.0.2-SNAPSHOT-PR-5-18026f93

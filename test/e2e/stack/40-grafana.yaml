@@ -1,0 +1,53 @@
+# The upstream Grafana, run by grafana-operator. The admin credentials are the
+# Secret grafana-operator makes, grafana-admin-credentials.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: Grafana
+metadata:
+  name: grafana
+  namespace: observability
+  labels:
+    dashboards: grafana
+spec:
+  version: "13.2.7"
+  # grafana-operator otherwise writes its own resources into the admin's
+  # current organization, which aggregated views switch (grafana-config-operator
+  # issue #52).
+  client:
+    headers:
+      X-Grafana-Org-Id: "1"
+  config:
+    server:
+      root_url: http://localhost:34000
+    log:
+      mode: console
+    # Grafana 13 updates its bundled plugins at every start, and a failed
+    # update removed the Tempo plugin after a restart (kind demo, 2026-12-04).
+    plugins:
+      preinstall_disabled: "true"
+  service:
+    spec:
+      type: NodePort
+      ports:
+        - name: grafana
+          port: 3000
+          protocol: TCP
+          targetPort: grafana-http
+          nodePort: 30300
+  # grafana-operator rolls the Grafana pod twice each time it restarts; the
+  # volume keeps every organization and setting through the rolls.
+  persistentVolumeClaim:
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests:
+          storage: 1Gi
+  deployment:
+    spec:
+      strategy:
+        type: Recreate
+      template:
+        spec:
+          volumes:
+            - name: grafana-data
+              persistentVolumeClaim:
+                claimName: grafana-pvc

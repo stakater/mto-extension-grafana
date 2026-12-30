@@ -1,6 +1,0 @@
-{
-  "datasource": "{{PAYLOAD}}",
-  "id": 1,
-  "message": "Datasource added",
-  "name": "{{PAYLOAD.name}}"
-}

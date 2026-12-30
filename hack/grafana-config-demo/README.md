@@ -8,7 +8,7 @@ new parts. The rollback runs the reverse order.
 
 | Script | Changes | What it does |
 |---|---|---|
-| `preflight.sh` | nothing | Checks versions, CRDs, Template Operator (PR #91), Grafana access and storage. It lists the data sources to rename, sends a server-side dry run of a new `Tenant`, and prints chart values made from the current extension's settings. It exits with 1 when it finds a blocker |
+| `preflight.sh` | nothing | Checks versions, CRDs, Template Operator (PR #91), Grafana access and storage, and that the `Grafana` resource sets `spec.client.headers` `X-Grafana-Org-Id: "1"` (issue #52). It lists the data sources to rename, sends a server-side dry run of a new `Tenant`, and prints chart values made from the current extension's settings. It exits with 1 when it finds a blocker |
 | `switch-over.sh` | cluster, Grafana | Stops the current extension. Renames each clashing data source to `<name> (old)` and records the rename in ConfigMap `grafana-config-demo-renames`. Installs the operator, installs the chart, and waits until every resource is `Ready` |
 | `rollback.sh` | cluster, Grafana | Deletes the parent `TemplateInstance` and waits until the new data sources are gone. Uninstalls the chart and scales the operator to 0. Names the recorded data sources back, then starts the current extension |
 
@@ -103,7 +103,7 @@ sources and dashboards again.
 
 The rehearsal used kind 1.33, `grafana-operator` v5.26.0, Grafana 13.2.7,
 Template Operator `main` (a07748b), and the current extension at `main`
-(895c156). The current extension started with two tenants.
+(00550d3). The current extension started with two tenants.
 
 | Step | Result |
 |---|---|
